@@ -1,0 +1,627 @@
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Result, YafaError};
+use crate::model::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag};
+
+const SCHEMA_VERSION: i32 = 1;
+
+/// Fast change-detection fingerprint stored in `local_files`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFingerprint {
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+    pub sha256: String,
+}
+
+/// Persisted record for a family in `local_families`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FamilyRecord {
+    pub slug: String,
+    pub name: String,
+    pub designer: Option<String>,
+    pub source: Option<String>,
+    pub source_url: Option<String>,
+    pub license: LicenseKind,
+    pub license_text_file: Option<String>,
+    pub is_variable: bool,
+    pub style_count: usize,
+    pub tags: BTreeSet<String>,
+    pub axes: Vec<AxisInfo>,
+}
+
+/// Persisted record for a single font file in `local_files`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndexedFontFile {
+    pub rel_path: String,
+    pub family_slug: String,
+    pub filename: String,
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+    pub sha256: String,
+    pub format: FontFormat,
+    pub subfamily: String,
+    pub full_name: Option<String>,
+    pub postscript_name: Option<String>,
+    pub weight: u16,
+    pub width: f32,
+    pub style: FontStyle,
+    pub is_variable: bool,
+    pub axes: Vec<AxisInfo>,
+}
+
+/// Lightweight family summary returned by list and search queries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FamilySummary {
+    pub slug: String,
+    pub name: String,
+    pub designer: Option<String>,
+    pub source: Option<String>,
+    pub source_url: Option<String>,
+    pub license: LicenseKind,
+    pub license_text_file: Option<String>,
+    pub is_variable: bool,
+    pub style_count: usize,
+    pub tags: BTreeSet<String>,
+    pub axes: Vec<AxisInfo>,
+}
+
+/// Full local family details including all indexed font files.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FamilyDetail {
+    pub family: FamilySummary,
+    pub files: Vec<IndexedFontFile>,
+}
+
+/// Filter parameters for searching local families via SQLite FTS5.
+#[derive(Debug, Default, Clone)]
+pub struct SearchQuery {
+    pub text: Option<String>,
+    pub tags: Vec<String>,
+    pub variable_only: bool,
+    pub commercial_safe_only: bool,
+    pub slugs: Option<BTreeSet<String>>,
+}
+
+/// Disposable SQLite + FTS5 cache index (`cache.db`).
+pub struct CacheDb {
+    conn: Connection,
+}
+
+impl CacheDb {
+    /// Opens or creates `cache.db` at `path`, rebuilding tables if schema version mismatches.
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| YafaError::io(parent, e))?;
+        }
+        let conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        let mut db = Self { conn };
+        db.ensure_schema()?;
+        Ok(db)
+    }
+
+    /// Opens an in-memory SQLite database initialized with the current schema.
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let mut db = Self { conn };
+        db.ensure_schema()?;
+        Ok(db)
+    }
+
+    fn ensure_schema(&mut self) -> Result<()> {
+        let version: i32 = self
+            .conn
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+
+        if version == SCHEMA_VERSION {
+            return Ok(());
+        }
+
+        let tx = self.conn.transaction()?;
+        tx.execute_batch(
+            "
+            DROP TABLE IF EXISTS families_fts;
+            DROP TABLE IF EXISTS local_files;
+            DROP TABLE IF EXISTS local_families;
+            DROP TABLE IF EXISTS catalog_entries;
+            DROP TABLE IF EXISTS provider_sync_state;
+            DROP TABLE IF EXISTS pending_cleanup;
+
+            CREATE TABLE local_families (
+                slug TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                designer TEXT,
+                source TEXT,
+                source_url TEXT,
+                license TEXT NOT NULL,
+                license_text_file TEXT,
+                is_variable INTEGER NOT NULL DEFAULT 0,
+                style_count INTEGER NOT NULL DEFAULT 0,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                axes_json TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE local_files (
+                rel_path TEXT PRIMARY KEY,
+                family_slug TEXT NOT NULL REFERENCES local_families(slug) ON DELETE CASCADE,
+                filename TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                mtime_secs INTEGER NOT NULL,
+                mtime_nanos INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                format TEXT NOT NULL,
+                subfamily TEXT NOT NULL,
+                full_name TEXT,
+                postscript_name TEXT,
+                weight INTEGER NOT NULL,
+                width REAL NOT NULL,
+                style TEXT NOT NULL,
+                is_variable INTEGER NOT NULL DEFAULT 0,
+                axes_json TEXT NOT NULL DEFAULT '[]'
+            );
+
+            CREATE INDEX idx_local_files_family_slug ON local_files(family_slug);
+            CREATE INDEX idx_local_files_sha256 ON local_files(sha256);
+
+            CREATE TABLE catalog_entries (
+                id TEXT PRIMARY KEY,
+                slug TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                name TEXT NOT NULL,
+                designer TEXT,
+                license TEXT NOT NULL,
+                is_variable INTEGER NOT NULL DEFAULT 0,
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                fetched_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE provider_sync_state (
+                provider TEXT PRIMARY KEY,
+                etag TEXT,
+                last_modified TEXT,
+                last_synced_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE pending_cleanup (
+                path TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE families_fts USING fts5(
+                slug UNINDEXED,
+                name,
+                designer,
+                tags,
+                subfamilies,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
+            ",
+        )?;
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+        tx.commit()?;
+
+        Ok(())
+    }
+
+    /// Loads `(size, mtime_secs, mtime_nanos, sha256)` for all indexed local files.
+    pub fn get_file_fingerprints(&self) -> Result<HashMap<String, FileFingerprint>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT rel_path, size, mtime_secs, mtime_nanos, sha256 FROM local_files")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                FileFingerprint {
+                    size: row.get::<_, i64>(1)? as u64,
+                    mtime_secs: row.get(2)?,
+                    mtime_nanos: row.get::<_, i64>(3)? as u32,
+                    sha256: row.get(4)?,
+                },
+            ))
+        })?;
+
+        let mut map = HashMap::new();
+        for row in rows {
+            let (rel_path, fp) = row?;
+            map.insert(rel_path, fp);
+        }
+        Ok(map)
+    }
+
+    /// Returns all distinct SHA-256 hashes currently indexed in `local_files`.
+    pub fn all_known_sha256(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT sha256 FROM local_files")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut set = HashSet::new();
+        for row in rows {
+            set.insert(row?);
+        }
+        Ok(set)
+    }
+
+    /// Looks up the first indexed file matching a given SHA-256 digest.
+    pub fn find_file_by_sha256(&self, sha256: &str) -> Result<Option<IndexedFontFile>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
+                    format, subfamily, full_name, postscript_name, weight, width, style,
+                    is_variable, axes_json
+             FROM local_files WHERE sha256 = ?1 LIMIT 1",
+        )?;
+        stmt.query_row([sha256], row_to_indexed_file)
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Inserts or updates a family record and refreshes its FTS5 index row.
+    pub fn upsert_family(&mut self, family: &FamilyRecord, subfamilies_text: &str) -> Result<()> {
+        let tags_json = serde_json::to_string(&family.tags)?;
+        let axes_json = serde_json::to_string(&family.axes)?;
+        let tags_text = family.tags.iter().cloned().collect::<Vec<_>>().join(" ");
+        let now = unix_now_secs();
+
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO local_families (
+                slug, name, designer, source, source_url, license, license_text_file,
+                is_variable, style_count, tags_json, axes_json, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(slug) DO UPDATE SET
+                name = excluded.name,
+                designer = excluded.designer,
+                source = excluded.source,
+                source_url = excluded.source_url,
+                license = excluded.license,
+                license_text_file = excluded.license_text_file,
+                is_variable = excluded.is_variable,
+                style_count = excluded.style_count,
+                tags_json = excluded.tags_json,
+                axes_json = excluded.axes_json,
+                updated_at = excluded.updated_at",
+            params![
+                family.slug,
+                family.name,
+                family.designer,
+                family.source,
+                family.source_url,
+                family.license.as_str(),
+                family.license_text_file,
+                i32::from(family.is_variable),
+                family.style_count as i64,
+                tags_json,
+                axes_json,
+                now,
+            ],
+        )?;
+
+        tx.execute("DELETE FROM families_fts WHERE slug = ?1", [&family.slug])?;
+        tx.execute(
+            "INSERT INTO families_fts (slug, name, designer, tags, subfamilies)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                family.slug,
+                family.name,
+                family.designer.as_deref().unwrap_or(""),
+                tags_text,
+                subfamilies_text,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Inserts or updates a single font file record in `local_files`.
+    pub fn upsert_file(&mut self, file: &IndexedFontFile) -> Result<()> {
+        let axes_json = serde_json::to_string(&file.axes)?;
+        self.conn.execute(
+            "INSERT INTO local_files (
+                rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
+                format, subfamily, full_name, postscript_name, weight, width, style,
+                is_variable, axes_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT(rel_path) DO UPDATE SET
+                family_slug = excluded.family_slug,
+                filename = excluded.filename,
+                size = excluded.size,
+                mtime_secs = excluded.mtime_secs,
+                mtime_nanos = excluded.mtime_nanos,
+                sha256 = excluded.sha256,
+                format = excluded.format,
+                subfamily = excluded.subfamily,
+                full_name = excluded.full_name,
+                postscript_name = excluded.postscript_name,
+                weight = excluded.weight,
+                width = excluded.width,
+                style = excluded.style,
+                is_variable = excluded.is_variable,
+                axes_json = excluded.axes_json",
+            params![
+                file.rel_path,
+                file.family_slug,
+                file.filename,
+                file.size as i64,
+                file.mtime_secs,
+                file.mtime_nanos as i64,
+                file.sha256,
+                file.format.as_str(),
+                file.subfamily,
+                file.full_name,
+                file.postscript_name,
+                file.weight as i64,
+                file.width as f64,
+                file.style.as_str(),
+                i32::from(file.is_variable),
+                axes_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes indexed file rows matching `rel_paths`.
+    pub fn delete_files(&mut self, rel_paths: &[String]) -> Result<usize> {
+        if rel_paths.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction()?;
+        let mut deleted = 0;
+        {
+            let mut stmt = tx.prepare("DELETE FROM local_files WHERE rel_path = ?1")?;
+            for rel_path in rel_paths {
+                deleted += stmt.execute([rel_path])?;
+            }
+        }
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Deletes families that have zero remaining files from both `local_families` and `families_fts`.
+    pub fn prune_empty_families(&mut self) -> Result<Vec<String>> {
+        let empty_slugs: Vec<String> = {
+            let mut stmt = self.conn.prepare(
+                "SELECT f.slug FROM local_families f
+                 LEFT JOIN local_files lf ON lf.family_slug = f.slug
+                 GROUP BY f.slug
+                 HAVING COUNT(lf.rel_path) = 0",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        if empty_slugs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let tx = self.conn.transaction()?;
+        for slug in &empty_slugs {
+            tx.execute("DELETE FROM local_families WHERE slug = ?1", [slug])?;
+            tx.execute("DELETE FROM families_fts WHERE slug = ?1", [slug])?;
+        }
+        tx.commit()?;
+        Ok(empty_slugs)
+    }
+
+    /// Lists all indexed files belonging to `family_slug`.
+    pub fn list_family_files(&self, family_slug: &str) -> Result<Vec<IndexedFontFile>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
+                    format, subfamily, full_name, postscript_name, weight, width, style,
+                    is_variable, axes_json
+             FROM local_files
+             WHERE family_slug = ?1
+             ORDER BY weight ASC, style ASC, filename ASC",
+        )?;
+        let rows = stmt.query_map([family_slug], row_to_indexed_file)?;
+        let mut files = Vec::new();
+        for row in rows {
+            files.push(row?);
+        }
+        Ok(files)
+    }
+
+    /// Returns a family and all of its indexed font files, if present.
+    pub fn get_family_detail(&self, slug: &str) -> Result<Option<FamilyDetail>> {
+        let summary = self
+            .conn
+            .query_row(
+                "SELECT slug, name, designer, source, source_url, license, license_text_file,
+                        is_variable, style_count, tags_json, axes_json
+                 FROM local_families WHERE slug = ?1",
+                [slug],
+                row_to_family_summary,
+            )
+            .optional()?;
+
+        let Some(family) = summary else {
+            return Ok(None);
+        };
+        let files = self.list_family_files(slug)?;
+        Ok(Some(FamilyDetail { family, files }))
+    }
+
+    /// Lists all local families sorted alphabetically by display name.
+    pub fn list_all_families(&self) -> Result<Vec<FamilySummary>> {
+        self.search_local_families(&SearchQuery::default())
+    }
+
+    /// Searches local families using SQLite FTS5 with safe prefix tokenization and filters.
+    pub fn search_local_families(&self, query: &SearchQuery) -> Result<Vec<FamilySummary>> {
+        let fts_match = query.text.as_deref().and_then(sanitize_fts_query);
+
+        let raw_results: Vec<FamilySummary> = if let Some(match_expr) = fts_match {
+            let mut stmt = self.conn.prepare(
+                "SELECT f.slug, f.name, f.designer, f.source, f.source_url, f.license,
+                        f.license_text_file, f.is_variable, f.style_count, f.tags_json, f.axes_json
+                 FROM families_fts
+                 JOIN local_families f ON f.slug = families_fts.slug
+                 WHERE families_fts MATCH ?1
+                 ORDER BY bm25(families_fts), f.name COLLATE NOCASE ASC",
+            )?;
+            let rows = stmt.query_map([match_expr], row_to_family_summary)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        } else if query.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            // Query contained only punctuation/operators that yield zero searchable tokens.
+            return Ok(Vec::new());
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT slug, name, designer, source, source_url, license,
+                        license_text_file, is_variable, style_count, tags_json, axes_json
+                 FROM local_families
+                 ORDER BY name COLLATE NOCASE ASC",
+            )?;
+            let rows = stmt.query_map([], row_to_family_summary)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        let required_tags: Vec<String> = query
+            .tags
+            .iter()
+            .map(|t| normalize_tag(t))
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let filtered = raw_results
+            .into_iter()
+            .filter(|family| {
+                if query.variable_only && !family.is_variable {
+                    return false;
+                }
+                if query.commercial_safe_only && !family.license.is_commercial_safe() {
+                    return false;
+                }
+                if let Some(allowed) = &query.slugs
+                    && !allowed.contains(&family.slug)
+                {
+                    return false;
+                }
+                required_tags.is_empty()
+                    || required_tags.iter().all(|tag| family.tags.contains(tag))
+            })
+            .collect();
+
+        Ok(filtered)
+    }
+
+    /// Records a path (e.g. a locked Windows font copy) to be deleted on next startup.
+    pub fn add_pending_cleanup(&self, path: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO pending_cleanup (path, created_at) VALUES (?1, ?2)",
+            params![path, unix_now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// Lists all paths queued in `pending_cleanup`.
+    pub fn list_pending_cleanup(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM pending_cleanup ORDER BY created_at ASC")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Removes a path from `pending_cleanup`.
+    pub fn remove_pending_cleanup(&self, path: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM pending_cleanup WHERE path = ?1", [path])?;
+        Ok(())
+    }
+}
+
+/// Converts arbitrary user input into a safe FTS5 prefix query (`"tok1"* "tok2"*`).
+pub fn sanitize_fts_query(raw: &str) -> Option<String> {
+    let tokens: Vec<String> = raw
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| format!("\"{tok}\"*"))
+        .collect();
+
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+fn row_to_family_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<FamilySummary> {
+    let license_str: String = row.get(5)?;
+    let tags_json: String = row.get(9)?;
+    let axes_json: String = row.get(10)?;
+
+    let tags: BTreeSet<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+    let axes: Vec<AxisInfo> = serde_json::from_str(&axes_json).unwrap_or_default();
+
+    Ok(FamilySummary {
+        slug: row.get(0)?,
+        name: row.get(1)?,
+        designer: row.get(2)?,
+        source: row.get(3)?,
+        source_url: row.get(4)?,
+        license: LicenseKind::from_str_lossy(&license_str),
+        license_text_file: row.get(6)?,
+        is_variable: row.get::<_, i32>(7)? != 0,
+        style_count: row.get::<_, i64>(8)? as usize,
+        tags,
+        axes,
+    })
+}
+
+fn row_to_indexed_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedFontFile> {
+    let format_str: String = row.get(7)?;
+    let style_str: String = row.get(13)?;
+    let axes_json: String = row.get(15)?;
+    let axes: Vec<AxisInfo> = serde_json::from_str(&axes_json).unwrap_or_default();
+
+    Ok(IndexedFontFile {
+        rel_path: row.get(0)?,
+        family_slug: row.get(1)?,
+        filename: row.get(2)?,
+        size: row.get::<_, i64>(3)? as u64,
+        mtime_secs: row.get(4)?,
+        mtime_nanos: row.get::<_, i64>(5)? as u32,
+        sha256: row.get(6)?,
+        format: FontFormat::from_str_lossy(&format_str),
+        subfamily: row.get(8)?,
+        full_name: row.get(9)?,
+        postscript_name: row.get(10)?,
+        weight: row.get::<_, i64>(11)? as u16,
+        width: row.get::<_, f64>(12)? as f32,
+        style: FontStyle::from_str_lossy(&style_str),
+        is_variable: row.get::<_, i32>(14)? != 0,
+        axes,
+    })
+}
+
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

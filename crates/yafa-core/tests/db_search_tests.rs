@@ -1,0 +1,167 @@
+mod common;
+
+use std::collections::BTreeSet;
+use std::fs;
+
+use common::{TestFontSpec, build_test_font};
+use rusqlite::Connection;
+use tempfile::TempDir;
+use yafa_core::{
+    CacheDb, CollisionPolicy, FamilyManifest, FontFormat, LicenseKind, SearchQuery, YafaPaths,
+    YafaState, reconcile_startup,
+};
+
+#[test]
+fn fts5_search_filters_and_special_characters() {
+    let tmp = TempDir::new().unwrap();
+    let paths = YafaPaths::from_roots(tmp.path().join("YafaFonts"), tmp.path().join("cache"));
+    paths.ensure_dirs().unwrap();
+
+    let font_a = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Clash Display")
+            .with_subfamily("Semibold")
+            .with_designer("Indian Type Foundry")
+            .with_format(FontFormat::Otf)
+            .with_license("ITF Free"),
+    );
+    let font_b = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Inter Variable")
+            .with_subfamily("Regular")
+            .with_designer("Rasmus Andersson")
+            .with_format(FontFormat::Ttf)
+            .with_license("SIL Open Font License 1.1")
+            .with_axis(b"wght", "Weight", 100.0, 400.0, 900.0),
+    );
+    let font_c = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Demo Script")
+            .with_subfamily("Italic")
+            .with_designer("Demo Author")
+            .with_format(FontFormat::Ttf)
+            .with_license("Personal Use Only"),
+    );
+
+    fs::write(paths.inbox.join("ClashDisplay.otf"), &font_a).unwrap();
+    fs::write(paths.inbox.join("Inter-VF.ttf"), &font_b).unwrap();
+    fs::write(paths.inbox.join("DemoScript.ttf"), &font_c).unwrap();
+
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+    state.add_custom_tag("inter-variable", "ui-friendly");
+
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+
+    // Verify manifest tags and custom tag merging are reflected in FTS5.
+    let mut manifest = FamilyManifest::load(&paths.family_manifest("clash-display")).unwrap();
+    manifest.tags.insert("sci-fi".to_string());
+    manifest
+        .save(&paths.family_manifest("clash-display"))
+        .unwrap();
+
+    // Force refresh via re-ingest? Actually update via db check for custom_tags already indexed.
+    let by_name = db
+        .search_local_families(&SearchQuery {
+            text: Some("cla".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_name.len(), 1);
+    assert_eq!(by_name[0].slug, "clash-display");
+
+    let by_designer = db
+        .search_local_families(&SearchQuery {
+            text: Some("Rasmus".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_designer.len(), 1);
+    assert_eq!(by_designer[0].slug, "inter-variable");
+
+    let by_subfamily = db
+        .search_local_families(&SearchQuery {
+            text: Some("semibold".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_subfamily.len(), 1);
+    assert_eq!(by_subfamily[0].slug, "clash-display");
+
+    let by_custom_tag = db
+        .search_local_families(&SearchQuery {
+            text: Some("ui-friendly".to_string()),
+            tags: vec!["ui-friendly".to_string()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_custom_tag.len(), 1);
+    assert_eq!(by_custom_tag[0].slug, "inter-variable");
+
+    let var_only = db
+        .search_local_families(&SearchQuery {
+            variable_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(var_only.len(), 1);
+    assert_eq!(var_only[0].slug, "inter-variable");
+
+    let commercial_safe = db
+        .search_local_families(&SearchQuery {
+            commercial_safe_only: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(commercial_safe.len(), 2);
+    assert!(
+        commercial_safe
+            .iter()
+            .all(|f| f.license != LicenseKind::PersonalOnly)
+    );
+
+    let scoped = db
+        .search_local_families(&SearchQuery {
+            slugs: Some(BTreeSet::from(["demo-script".to_string()])),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].slug, "demo-script");
+
+    // Special FTS5 operator characters must never return SQL errors.
+    for tricky in ["sans-serif", "foo*bar", "\"quoted\"", "c++", "((()))"] {
+        let res = db.search_local_families(&SearchQuery {
+            text: Some(tricky.to_string()),
+            ..Default::default()
+        });
+        assert!(res.is_ok(), "query '{tricky}' failed: {res:?}");
+    }
+}
+
+#[test]
+fn schema_version_mismatch_rebuilds_disposable_cache_db() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("cache.db");
+
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE stale_table (id INTEGER PRIMARY KEY);
+             PRAGMA user_version = 999;",
+        )
+        .unwrap();
+    }
+
+    let db = CacheDb::open(&db_path).expect("rebuild db on version mismatch");
+    assert!(db.list_all_families().unwrap().is_empty());
+
+    // Confirm pending_cleanup helpers work on fresh schema.
+    db.add_pending_cleanup("C:\\temp\\locked.ttf").unwrap();
+    assert_eq!(
+        db.list_pending_cleanup().unwrap(),
+        vec!["C:\\temp\\locked.ttf"]
+    );
+    db.remove_pending_cleanup("C:\\temp\\locked.ttf").unwrap();
+    assert!(db.list_pending_cleanup().unwrap().is_empty());
+}

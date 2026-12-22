@@ -1,0 +1,7 @@
+[package]
+name = "yafa-os"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
