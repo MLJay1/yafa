@@ -14,8 +14,8 @@ pub use config::{
     ActiveMode, ActiveSelection, AppConfig, FamilyManifest, UserPreferences, YafaState,
 };
 pub use db::{
-    CacheDb, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint, IndexedFontFile,
-    SearchQuery,
+    CacheDb, CatalogCacheRow, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint,
+    IndexedFontFile, ProviderSyncState, SearchQuery,
 };
 pub use error::{Result, YafaError};
 pub use ingest::{CollisionPolicy, FamilyCollision, IngestNotice, IngestReport, ingest_path};

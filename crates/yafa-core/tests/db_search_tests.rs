@@ -165,3 +165,86 @@ fn schema_version_mismatch_rebuilds_disposable_cache_db() {
     db.remove_pending_cleanup("C:\\temp\\locked.ttf").unwrap();
     assert!(db.list_pending_cleanup().unwrap().is_empty());
 }
+
+#[test]
+fn provider_sync_state_and_catalog_entries_round_trip_and_replace() {
+    use yafa_core::{CatalogCacheRow, ProviderSyncState};
+
+    let mut db = CacheDb::open_in_memory().unwrap();
+    assert!(
+        db.get_provider_sync_state("google_fonts")
+            .unwrap()
+            .is_none()
+    );
+
+    let sync_state = ProviderSyncState {
+        provider: "google_fonts".to_string(),
+        etag: Some("\"abc-123\"".to_string()),
+        last_modified: Some("Mon, 21 Dec 2026 00:00:00 GMT".to_string()),
+        last_synced_at: 1_797_800_000,
+    };
+    db.upsert_provider_sync_state(&sync_state).unwrap();
+    assert_eq!(
+        db.get_provider_sync_state("google_fonts").unwrap(),
+        Some(sync_state.clone())
+    );
+
+    let row_a = CatalogCacheRow {
+        id: "google_fonts:inter".to_string(),
+        slug: "inter".to_string(),
+        provider: "google_fonts".to_string(),
+        name: "Inter".to_string(),
+        designer: Some("Rasmus Andersson".to_string()),
+        license: LicenseKind::Ofl,
+        is_variable: true,
+        tags: BTreeSet::from(["sans-serif".to_string(), "modern".to_string()]),
+        metadata_json: "{}".to_string(),
+        fetched_at: 1_797_800_000,
+    };
+    let row_b = CatalogCacheRow {
+        id: "fontshare:satoshi".to_string(),
+        slug: "satoshi".to_string(),
+        provider: "fontshare".to_string(),
+        name: "Satoshi".to_string(),
+        designer: Some("Indian Type Foundry".to_string()),
+        license: LicenseKind::ItfFree,
+        is_variable: true,
+        tags: BTreeSet::from(["sans-serif".to_string()]),
+        metadata_json: "{}".to_string(),
+        fetched_at: 1_797_800_000,
+    };
+
+    db.replace_provider_catalog_entries("google_fonts", std::slice::from_ref(&row_a))
+        .unwrap();
+    db.replace_provider_catalog_entries("fontshare", std::slice::from_ref(&row_b))
+        .unwrap();
+    assert_eq!(db.list_catalog_entries().unwrap().len(), 2);
+    assert_eq!(
+        db.list_catalog_entries_by_provider("google_fonts").unwrap(),
+        vec![row_a]
+    );
+
+    // Replacing google_fonts drops old google_fonts rows without touching fontshare.
+    let row_c = CatalogCacheRow {
+        id: "google_fonts:syne".to_string(),
+        slug: "syne".to_string(),
+        provider: "google_fonts".to_string(),
+        name: "Syne".to_string(),
+        designer: Some("Bonjour Monde".to_string()),
+        license: LicenseKind::Ofl,
+        is_variable: true,
+        tags: BTreeSet::from(["display".to_string()]),
+        metadata_json: "{}".to_string(),
+        fetched_at: 1_797_800_100,
+    };
+    db.replace_provider_catalog_entries("google_fonts", std::slice::from_ref(&row_c))
+        .unwrap();
+    assert_eq!(
+        db.list_catalog_entries_by_provider("google_fonts").unwrap(),
+        vec![row_c]
+    );
+    assert_eq!(
+        db.list_catalog_entries_by_provider("fontshare").unwrap(),
+        vec![row_b]
+    );
+}

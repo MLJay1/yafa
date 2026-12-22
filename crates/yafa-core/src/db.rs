@@ -90,6 +90,30 @@ pub struct SearchQuery {
     pub slugs: Option<BTreeSet<String>>,
 }
 
+/// Persisted HTTP sync state for an online catalog provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSyncState {
+    pub provider: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_synced_at: i64,
+}
+
+/// Cached online catalog entry stored in `catalog_entries`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogCacheRow {
+    pub id: String,
+    pub slug: String,
+    pub provider: String,
+    pub name: String,
+    pub designer: Option<String>,
+    pub license: LicenseKind,
+    pub is_variable: bool,
+    pub tags: BTreeSet<String>,
+    pub metadata_json: String,
+    pub fetched_at: i64,
+}
+
 /// Disposable SQLite + FTS5 cache index (`cache.db`).
 pub struct CacheDb {
     conn: Connection,
@@ -553,6 +577,135 @@ impl CacheDb {
             .execute("DELETE FROM pending_cleanup WHERE path = ?1", [path])?;
         Ok(())
     }
+
+    /// Loads stored ETag / Last-Modified / timestamp state for `provider`.
+    pub fn get_provider_sync_state(&self, provider: &str) -> Result<Option<ProviderSyncState>> {
+        self.conn
+            .query_row(
+                "SELECT provider, etag, last_modified, last_synced_at
+                 FROM provider_sync_state WHERE provider = ?1",
+                [provider],
+                |row| {
+                    Ok(ProviderSyncState {
+                        provider: row.get(0)?,
+                        etag: row.get(1)?,
+                        last_modified: row.get(2)?,
+                        last_synced_at: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Inserts or updates sync state for an online catalog provider.
+    pub fn upsert_provider_sync_state(&mut self, state: &ProviderSyncState) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO provider_sync_state (provider, etag, last_modified, last_synced_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(provider) DO UPDATE SET
+                etag = excluded.etag,
+                last_modified = excluded.last_modified,
+                last_synced_at = excluded.last_synced_at",
+            params![
+                state.provider,
+                state.etag,
+                state.last_modified,
+                state.last_synced_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically replaces all cached catalog entries for `provider`.
+    pub fn replace_provider_catalog_entries(
+        &mut self,
+        provider: &str,
+        entries: &[CatalogCacheRow],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM catalog_entries WHERE provider = ?1",
+            [provider],
+        )?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO catalog_entries (
+                    id, slug, provider, name, designer, license, is_variable,
+                    tags_json, metadata_json, fetched_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )?;
+            for entry in entries {
+                let tags_json = serde_json::to_string(&entry.tags)?;
+                stmt.execute(params![
+                    entry.id,
+                    entry.slug,
+                    entry.provider,
+                    entry.name,
+                    entry.designer,
+                    entry.license.as_str(),
+                    i32::from(entry.is_variable),
+                    tags_json,
+                    entry.metadata_json,
+                    entry.fetched_at,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Lists all cached online catalog entries across all providers.
+    pub fn list_catalog_entries(&self) -> Result<Vec<CatalogCacheRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, provider, name, designer, license, is_variable,
+                    tags_json, metadata_json, fetched_at
+             FROM catalog_entries
+             ORDER BY slug ASC, provider ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_catalog_cache_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists all cached online catalog entries for a single `provider`.
+    pub fn list_catalog_entries_by_provider(&self, provider: &str) -> Result<Vec<CatalogCacheRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, slug, provider, name, designer, license, is_variable,
+                    tags_json, metadata_json, fetched_at
+             FROM catalog_entries
+             WHERE provider = ?1
+             ORDER BY slug ASC",
+        )?;
+        let rows = stmt.query_map([provider], row_to_catalog_cache_row)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+}
+
+fn row_to_catalog_cache_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogCacheRow> {
+    let license_str: String = row.get(5)?;
+    let tags_json: String = row.get(7)?;
+    let tags: BTreeSet<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+
+    Ok(CatalogCacheRow {
+        id: row.get(0)?,
+        slug: row.get(1)?,
+        provider: row.get(2)?,
+        name: row.get(3)?,
+        designer: row.get(4)?,
+        license: LicenseKind::from_str_lossy(&license_str),
+        is_variable: row.get::<_, i32>(6)? != 0,
+        tags,
+        metadata_json: row.get(8)?,
+        fetched_at: row.get(9)?,
+    })
 }
 
 /// Converts arbitrary user input into a safe FTS5 prefix query (`"tok1"* "tok2"*`).

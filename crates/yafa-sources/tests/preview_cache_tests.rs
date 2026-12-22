@@ -1,0 +1,74 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use tempfile::TempDir;
+use yafa_sources::{BoxFuture, HttpClient, HttpRequestHeaders, HttpResponse, PreviewCache, Result};
+
+struct CountingHttp {
+    hits: Arc<AtomicUsize>,
+    payload: Vec<u8>,
+}
+
+impl HttpClient for CountingHttp {
+    fn get<'a>(
+        &'a self,
+        _url: &'a str,
+        _headers: &'a HttpRequestHeaders,
+    ) -> BoxFuture<'a, Result<HttpResponse>> {
+        let hits = self.hits.clone();
+        let body = self.payload.clone();
+        Box::pin(async move {
+            hits.fetch_add(1, Ordering::Relaxed);
+            Ok(HttpResponse {
+                status: 200,
+                etag: None,
+                last_modified: None,
+                body,
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn preview_cache_hits_avoid_refetch_and_evicts_lru() {
+    let tmp = TempDir::new().unwrap();
+    let cache = PreviewCache::new(tmp.path().join("preview-cache"), 25);
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let http = CountingHttp {
+        hits: hits.clone(),
+        payload: vec![1u8; 10],
+    };
+
+    let p1 = cache
+        .get_or_fetch("font-a", "https://example.com/a.ttf", &http)
+        .await
+        .unwrap();
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+    // Second fetch is a cache hit and does not call HTTP again.
+    let p1_again = cache
+        .get_or_fetch("font-a", "https://example.com/a.ttf", &http)
+        .await
+        .unwrap();
+    assert_eq!(p1, p1_again);
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
+
+    thread::sleep(Duration::from_millis(25));
+    let p2 = cache.put("font-b", &[2u8; 10]).unwrap();
+    assert!(p2.exists());
+
+    // Touch font-a so font-b becomes oldest (LRU).
+    thread::sleep(Duration::from_millis(25));
+    assert!(cache.get("font-a").is_some());
+
+    // Adding font-c (10 bytes -> total 30 > 25) should evict font-b.
+    thread::sleep(Duration::from_millis(25));
+    let p3 = cache.put("font-c", &[3u8; 10]).unwrap();
+    assert!(p3.exists());
+    assert!(p1.exists(), "recently used font-a should stay cached");
+    assert!(!p2.exists(), "oldest font-b should be evicted");
+    assert!(cache.total_bytes() <= 25);
+}

@@ -1,3 +1,27 @@
-//! OS font activation, deactivation, and read-only system font discovery.
-//!
-//! Implemented in Phase 2.
+//! OS font activation, deactivation, and read-only system font discovery for Windows and Linux.
+
+pub mod error;
+pub mod sync;
+pub mod types;
+
+#[cfg(target_os = "windows")]
+pub mod windows;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+pub use error::{OsError, Result};
+pub use sync::{process_pending_cleanup, sync_active_fonts};
+pub use types::{
+    ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
+    SyncReport, SystemFontEntry,
+};
+
+#[cfg(target_os = "windows")]
+pub use windows::{
+    DEFAULT_FONTS_REG_SUBKEY, WindowsFontManager as PlatformFontManager, WindowsFontManager,
+    is_font_family_loaded_in_gdi,
+};
+
+#[cfg(target_os = "linux")]
+pub use linux::{LinuxFontManager as PlatformFontManager, LinuxFontManager};
