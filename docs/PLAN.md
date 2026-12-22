@@ -156,3 +156,36 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 - OpenType feature playground toggles (`liga`, `dlig`, `smcp`, `tnum`).
 - Optional `.woff` / `.woff2` auto-decompression on import.
 - Additional indie foundries, Nerd Fonts toggle, and optional community provider plugins.
+
+---
+
+## 9. Testing & Verification Strategy (Lean & Low-Overhead)
+
+Designed to catch real rendering and OS bugs while keeping test runs fast and low-overhead (no heavy harnesses or dozens of screenshots to inspect).
+
+### Compact Fixture Set (`tests/fixtures/`)
+Keep the test suite tiny (~5–6 open-licensed fonts + 2 synthetic edge cases):
+1. **Static `.ttf`** (TrueType curves + kerning pairs like `AV`, `To`).
+2. **Static `.otf`** (CFF cubic curves).
+3. **Variable `.ttf`** (multi-axis `wght` / `wdth` interpolation).
+4. **Ligature `.ttf`** (coding ligatures `->`, `!==` + Unicode diacritics).
+5. **Edge-case font** (Variable CFF2 `.otf` or multi-face `.ttc`).
+6. **Synthetic adversarial fixtures** (generated in tests: messy `.zip` with `__MACOSX`, dual `.otf`/`.ttf`, `.woff2`, `LICENSE.txt`; plus a truncated/corrupt `.ttf`).
+
+### Fast Automated Tests (`cargo test`, runs in seconds)
+- **`yafa-render` (Mathematical Invariants + Hash Regression):**
+  - Assert variable weight ink density increases monotonically (`ink(wght=100) < ink(400) < ink(900)`).
+  - Assert kerning narrows advance width (`w("AV") < w("A") + w("V")`) and ligatures merge into a single glyph ID.
+  - Assert no glyph clipping at texture edges and no `.notdef` (glyph ID 0) for known supported characters.
+  - Lock fast pixel-buffer checksums / snapshots to catch unintended regressions after updates.
+- **`yafa-core`:** `TempDir` integration tests for archive unpacking, dual-format dedupe, reconciliation (adds/deletes/collisions), `yafa.toml` round-trips, and SQLite FTS5 search.
+- **`yafa-sources`:** Small static JSON fixtures (mocked HTTP) for catalog parsing, ETag `304` handling, cross-source deduplication, and license filtering—plus one opt-in `#[ignore]` live smoke test.
+- **`yafa-os`:** Platform-native tests run locally / in CI matrix:
+  - **Windows:** Isolated `HKCU` + `AddFontResourceW` + verify DirectWrite sees the font + simulate an open file handle lock to verify `library/` stays unlocked and `pending_cleanup` clears it.
+  - **Linux:** Temp `XDG_DATA_HOME` symlinks + `fc-cache` + verify `fc-list` / `fc-match` reflects activation state.
+- **`yafa-gui`:** Pure unit tests on `iced` `Message -> update()` state transitions (no window required).
+
+### Reference Oracle Spot-Check (Single Contact Sheet)
+- To verify true rendering fidelity without churning through dozens of images, a single opt-in verification test (`--ignored`) renders **one composite contact-sheet PNG** showing all fixture fonts (including variable weights & ligatures) rendered by `yafa-render` directly next to a reference render (headless browser/Skia or OS reference) + a simple SSIM score per row.
+- Run once when `yafa-render` is built and whenever rendering dependencies (`skrifa` / `rustybuzz` / `swash`) are upgraded.
+
