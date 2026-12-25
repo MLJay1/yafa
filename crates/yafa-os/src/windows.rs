@@ -7,11 +7,17 @@ use std::ptr;
 
 use directories::BaseDirs;
 use walkdir::WalkDir;
-use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, LocalFree,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     AddFontResourceW, DEFAULT_CHARSET, EnumFontFamiliesExW, GetDC, LOGFONTW, ReleaseDC,
     RemoveFontResourceW, TEXTMETRICW,
 };
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+};
+use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW,
@@ -26,10 +32,15 @@ use crate::error::{OsError, Result};
 use crate::sync::remove_dir_if_empty;
 use crate::types::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    SystemFontEntry,
+    SystemFontEntry, SystemFontOrigin,
 };
 
 pub const DEFAULT_FONTS_REG_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+
+/// Well-known locale-independent SID for `NT SERVICE\TrustedInstaller`, which owns
+/// Windows OS-bundled fonts under `%WINDIR%\Fonts`.
+const TRUSTED_INSTALLER_SID: &str =
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
 /// Windows per-user font activation manager.
 ///
@@ -135,35 +146,50 @@ impl OsFontManager for WindowsFontManager {
         let hkey = create_or_open_reg_key(HKEY_CURRENT_USER, &self.registry_subkey)?;
         let _guard = RegKeyGuard(hkey);
 
+        let existing_reg_paths: HashSet<String> = enum_reg_string_values(hkey)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, val)| normalize_win_path(Path::new(&val)))
+            .collect();
+
         for target in targets {
             let family_dir = self.yafa_fonts_dir.join(&target.family_slug);
             fs::create_dir_all(&family_dir).map_err(|e| OsError::io(&family_dir, e))?;
 
             let active_path = family_dir.join(&target.filename);
-            if active_path.exists() {
+            let norm_active = normalize_win_path(&active_path);
+            let file_already_present = active_path.exists();
+
+            if file_already_present && existing_reg_paths.contains(&norm_active) {
                 report.skipped_already_active += 1;
                 continue;
             }
 
-            fs::copy(&target.source_path, &active_path)
-                .map_err(|e| OsError::io(&active_path, e))?;
+            if !file_already_present {
+                fs::copy(&target.source_path, &active_path)
+                    .map_err(|e| OsError::io(&active_path, e))?;
+            }
 
             let value_name = Self::registry_value_name(target);
             let value_data = active_path.to_string_lossy().into_owned();
             if let Err(err) = set_reg_sz(hkey, &value_name, &value_data) {
-                let _ = fs::remove_file(&active_path);
+                if !file_already_present {
+                    let _ = fs::remove_file(&active_path);
+                }
                 return Err(err);
             }
 
             let wide_path = to_wide_null(&active_path);
             let added = unsafe { AddFontResourceW(wide_path.as_ptr()) };
             if added == 0 {
-                // Roll back registry entry & copied file if Windows rejected the font.
+                // Roll back registry entry & newly copied file if Windows rejected the font.
                 let wide_name = to_wide_null(&value_name);
                 unsafe {
                     RegDeleteValueW(hkey, wide_name.as_ptr());
                 }
-                let _ = fs::remove_file(&active_path);
+                if !file_already_present {
+                    let _ = fs::remove_file(&active_path);
+                }
                 return Err(OsError::Win32 {
                     operation: "AddFontResourceW",
                     code: 0,
@@ -268,13 +294,16 @@ impl OsFontManager for WindowsFontManager {
 
     fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>> {
         let excluded_prefix = normalize_win_path(&self.yafa_fonts_dir);
-        let windows_fonts_dir = PathBuf::from(r"C:\Windows\Fonts");
+        let excluded_prefix_sep = format!("{excluded_prefix}\\");
+        let windows_fonts_dir = windows_system_fonts_dir();
+        let windows_fonts_norm = normalize_win_path(&windows_fonts_dir);
+        let windows_fonts_sep = format!("{windows_fonts_norm}\\");
         let mut candidate_paths: Vec<PathBuf> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
         let mut push_path = |path: PathBuf| {
             let norm = normalize_win_path(&path);
-            if norm.starts_with(&excluded_prefix) {
+            if norm == excluded_prefix || norm.starts_with(&excluded_prefix_sep) {
                 return;
             }
             let ext = path
@@ -342,15 +371,20 @@ impl OsFontManager for WindowsFontManager {
             let Ok(faces) = parse_font_file(&path) else {
                 continue;
             };
+            let origin = classify_windows_font_origin(&path, &windows_fonts_sep);
             for face in faces {
                 results.push(SystemFontEntry {
                     family_name: face.family_name,
                     subfamily_name: face.subfamily_name,
+                    designer: face.designer,
+                    foundry: face.manufacturer,
                     path: path.clone(),
                     format: face.format,
                     is_variable: face.is_variable,
+                    axes: face.axes,
                     weight: face.weight,
                     style: face.style,
+                    origin,
                 });
             }
         }
@@ -552,4 +586,79 @@ fn normalize_win_path(path: &Path) -> String {
         .replace('/', "\\")
         .trim_end_matches('\\')
         .to_ascii_lowercase()
+}
+
+fn windows_system_fonts_dir() -> PathBuf {
+    std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("Fonts")
+}
+
+/// Classifies a discovered Windows font as built-in OS (`OsBundled`) or pre-existing
+/// user/third-party (`UserInstalled`).
+///
+/// - Fonts outside `%WINDIR%\Fonts` (e.g. `%LOCALAPPDATA%\Microsoft\Windows\Fonts` or custom
+///   HKCU paths) are always `UserInstalled`.
+/// - Fonts inside `%WINDIR%\Fonts` owned by `NT SERVICE\TrustedInstaller` are `OsBundled`;
+///   files owned by users, Administrators, or third-party installers (`SYSTEM`) are `UserInstalled`.
+fn classify_windows_font_origin(path: &Path, windows_fonts_sep: &str) -> SystemFontOrigin {
+    let norm = normalize_win_path(path);
+    if !norm.starts_with(windows_fonts_sep) {
+        return SystemFontOrigin::UserInstalled;
+    }
+
+    match is_owned_by_trusted_installer(path) {
+        Some(true) | None => SystemFontOrigin::OsBundled,
+        Some(false) => SystemFontOrigin::UserInstalled,
+    }
+}
+
+fn is_owned_by_trusted_installer(path: &Path) -> Option<bool> {
+    let wide = to_wide_null(path);
+    let mut owner_sid: PSID = ptr::null_mut();
+    let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner_sid,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if status != ERROR_SUCCESS || sd.is_null() {
+        return None;
+    }
+
+    let result = if !owner_sid.is_null() {
+        let mut sid_str_ptr: *mut u16 = ptr::null_mut();
+        let ok = unsafe { ConvertSidToStringSidW(owner_sid, &mut sid_str_ptr) };
+        if ok != 0 && !sid_str_ptr.is_null() {
+            let mut len = 0usize;
+            unsafe {
+                while *sid_str_ptr.add(len) != 0 {
+                    len += 1;
+                }
+            }
+            let slice = unsafe { std::slice::from_raw_parts(sid_str_ptr, len) };
+            let sid_str = String::from_utf16_lossy(slice);
+            unsafe {
+                LocalFree(sid_str_ptr as _);
+            }
+            Some(sid_str.eq_ignore_ascii_case(TRUSTED_INSTALLER_SID))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    unsafe {
+        LocalFree(sd as _);
+    }
+    result
 }

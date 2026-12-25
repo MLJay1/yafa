@@ -14,7 +14,7 @@ pub use error::{OsError, Result};
 pub use sync::{process_pending_cleanup, sync_active_fonts};
 pub use types::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    SyncReport, SystemFontEntry,
+    SyncReport, SystemFontEntry, SystemFontOrigin,
 };
 
 #[cfg(target_os = "windows")]

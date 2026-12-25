@@ -3,10 +3,10 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use yafa_core::{
-    ActiveMode, ActiveSelection, AxisInfo, FamilySummary, IndexedFontFile, LicenseKind, YafaPaths,
-    YafaState, normalize_tag, slugify_family,
+    ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FormatPreference, IndexedFontFile,
+    LicenseKind, YafaPaths, YafaState, normalize_tag, slugify_family,
 };
-use yafa_os::SystemFontEntry;
+use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::FontInspection;
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
@@ -57,6 +57,22 @@ pub enum NavView {
     MyLibrary,
     Active,
     System,
+}
+
+/// Filter for distinguishing OS-bundled vs pre-existing user-installed fonts in System view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SystemOriginFilter {
+    #[default]
+    All,
+    UserInstalled,
+    OsBundled,
+}
+
+/// Result returned by a background online catalog sync.
+#[derive(Debug, Clone)]
+pub struct CatalogSyncResult {
+    pub families: Vec<MergedCatalogFamily>,
+    pub failed_providers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -237,6 +253,7 @@ pub struct FontCardItem {
     pub source_name: String,
     pub source_url: Option<String>,
     pub source_view: NavView,
+    pub system_origin: Option<SystemFontOrigin>,
     pub popularity_score: Option<f64>,
     pub date_added: Option<String>,
     pub updated_at: i64,
@@ -251,6 +268,8 @@ pub struct DrawerState {
     pub foundry: Option<String>,
     pub source_name: String,
     pub source_url: Option<String>,
+    pub source_view: NavView,
+    pub system_origin: Option<SystemFontOrigin>,
     pub license: LicenseKind,
     pub is_installed: bool,
     pub modal_text: String,
@@ -334,6 +353,8 @@ pub struct AppState {
     pub paths: Option<YafaPaths>,
     pub yafa_state: YafaState,
     pub active_view: NavView,
+    pub system_origin_filter: SystemOriginFilter,
+    pub has_bootstrapped: bool,
     pub favorites_only: bool,
     pub selected_collection: Option<String>,
     pub search_query: String,
@@ -382,6 +403,8 @@ impl AppState {
             paths: None,
             yafa_state: YafaState::default(),
             active_view: NavView::MyLibrary,
+            system_origin_filter: SystemOriginFilter::All,
+            has_bootstrapped: false,
             favorites_only: false,
             selected_collection: None,
             search_query: String::new(),
@@ -490,146 +513,284 @@ impl AppState {
             .contains(provider_id)
     }
 
+    /// Count of online families that have at least one enabled provider offer.
+    pub fn enabled_online_count(&self) -> usize {
+        let disabled = &self.yafa_state.preferences.disabled_providers;
+        self.online_families
+            .iter()
+            .filter(|fam| {
+                std::iter::once(&fam.primary_source)
+                    .chain(fam.alternative_sources.iter())
+                    .any(|o| !disabled.contains(o.provider.as_str()))
+            })
+            .count()
+    }
+
+    /// Count of local families currently active in the OS.
+    pub fn active_local_count(&self) -> usize {
+        self.local_families
+            .iter()
+            .filter(|f| self.yafa_state.active.contains_key(&f.slug))
+            .count()
+    }
+
+    /// Returns `(total_families, user_installed_families, os_bundled_families)` grouped by
+    /// canonical family slug so sidebar badges and filter pills stay 100% consistent.
+    pub fn system_family_counts(&self) -> (usize, usize, usize) {
+        let mut by_slug: HashMap<String, SystemFontOrigin> = HashMap::new();
+        for entry in &self.system_fonts {
+            let slug = slugify_family(&entry.family_name);
+            by_slug
+                .entry(slug)
+                .and_modify(|origin| {
+                    if entry.origin == SystemFontOrigin::UserInstalled {
+                        *origin = SystemFontOrigin::UserInstalled;
+                    }
+                })
+                .or_insert(entry.origin);
+        }
+        let total = by_slug.len();
+        let user_installed = by_slug
+            .values()
+            .filter(|&&o| o == SystemFontOrigin::UserInstalled)
+            .count();
+        let os_bundled = total.saturating_sub(user_installed);
+        (total, user_installed, os_bundled)
+    }
+
+    /// Returns true when the user has narrowed the current view via search, tags, or origin filter.
+    pub fn has_active_filters(&self) -> bool {
+        !self.search_query.trim().is_empty()
+            || !self.selected_tags.is_empty()
+            || (self.active_view == NavView::System
+                && !self.favorites_only
+                && self.selected_collection.is_none()
+                && self.system_origin_filter != SystemOriginFilter::All)
+    }
+
+    fn build_online_card(&self, fam: &MergedCatalogFamily) -> Option<FontCardItem> {
+        let disabled = &self.yafa_state.preferences.disabled_providers;
+        let mut all_offers =
+            std::iter::once(&fam.primary_source).chain(fam.alternative_sources.iter());
+        let active_offer = all_offers.find(|offer| !disabled.contains(offer.provider.as_str()))?;
+        let alts: Vec<FontSourceOffer> = std::iter::once(&fam.primary_source)
+            .chain(fam.alternative_sources.iter())
+            .filter(|o| !disabled.contains(o.provider.as_str()) && o.provider != active_offer.provider)
+            .cloned()
+            .collect();
+
+        let local_preview_path = self.local_preview_files.get(&fam.slug).cloned();
+        Some(FontCardItem {
+            id: format!("online:{}", fam.id),
+            slug: fam.slug.clone(),
+            name: fam.name.clone(),
+            designer: fam.designer.clone(),
+            foundry: fam.foundry.clone().or_else(|| fam.designer.clone()),
+            license: active_offer.license,
+            is_variable: fam.is_variable,
+            axes: fam.axes.clone(),
+            style_count: active_offer.styles.len().max(1),
+            tags: fam.tags.clone(),
+            local_status: fam.local_status,
+            is_favorite: self.yafa_state.favorites.contains(&fam.slug),
+            local_preview_path,
+            online_preview_url: active_offer.preview_font_url.clone(),
+            source_name: active_offer.provider.display_name().to_string(),
+            source_url: active_offer.homepage_url.clone(),
+            primary_offer: Some(active_offer.clone()),
+            alternative_sources: alts,
+            source_view: NavView::BrowseOnline,
+            system_origin: None,
+            popularity_score: fam.popularity_score,
+            date_added: fam.date_added.clone(),
+            updated_at: 0,
+        })
+    }
+
+    fn build_local_card(&self, fam: &FamilySummary, source_view: NavView) -> FontCardItem {
+        let is_active = self.yafa_state.active.contains_key(&fam.slug);
+        let mut tags = fam.tags.clone();
+        if let Some(custom) = self.yafa_state.custom_tags.get(&fam.slug) {
+            tags.extend(custom.iter().cloned());
+        }
+        let src_name = fam
+            .source
+            .as_deref()
+            .map(|id| ProviderKind::from_id(id).display_name().to_string())
+            .unwrap_or_else(|| "Local Library".to_string());
+        FontCardItem {
+            id: format!("local:{}", fam.slug),
+            slug: fam.slug.clone(),
+            name: fam.name.clone(),
+            designer: fam.designer.clone(),
+            foundry: fam.foundry.clone().or_else(|| fam.designer.clone()),
+            license: fam.license,
+            is_variable: fam.is_variable,
+            axes: fam.axes.clone(),
+            style_count: fam.style_count,
+            tags,
+            local_status: if is_active {
+                LocalStatus::Active
+            } else {
+                LocalStatus::InLibrary
+            },
+            is_favorite: self.yafa_state.favorites.contains(&fam.slug),
+            local_preview_path: self.local_preview_files.get(&fam.slug).cloned(),
+            online_preview_url: None,
+            primary_offer: None,
+            alternative_sources: Vec::new(),
+            source_name: src_name,
+            source_url: fam.source_url.clone(),
+            source_view,
+            system_origin: None,
+            popularity_score: None,
+            date_added: None,
+            updated_at: fam.updated_at,
+        }
+    }
+
+    fn build_system_cards(&self) -> Vec<FontCardItem> {
+        let mut grouped: BTreeMap<String, Vec<&SystemFontEntry>> = BTreeMap::new();
+        for entry in &self.system_fonts {
+            grouped
+                .entry(slugify_family(&entry.family_name))
+                .or_default()
+                .push(entry);
+        }
+        grouped
+            .into_iter()
+            .map(|(slug, mut entries)| {
+                entries.sort_by(|a, b| {
+                    a.weight
+                        .cmp(&b.weight)
+                        .then_with(|| a.style.cmp(&b.style))
+                        .then_with(|| a.subfamily_name.cmp(&b.subfamily_name))
+                });
+                let preview = entries
+                    .iter()
+                    .find(|e| e.is_variable && e.style == yafa_core::FontStyle::Normal)
+                    .or_else(|| {
+                        entries
+                            .iter()
+                            .find(|e| e.weight == 400 && e.style == yafa_core::FontStyle::Normal)
+                    })
+                    .copied()
+                    .unwrap_or(entries[0]);
+                let is_variable = entries.iter().any(|e| e.is_variable);
+                let origin = if entries
+                    .iter()
+                    .any(|e| e.origin == SystemFontOrigin::UserInstalled)
+                {
+                    SystemFontOrigin::UserInstalled
+                } else {
+                    SystemFontOrigin::OsBundled
+                };
+                let designer = entries.iter().find_map(|e| e.designer.clone());
+                let foundry = entries
+                    .iter()
+                    .find_map(|e| e.foundry.clone())
+                    .or_else(|| designer.clone())
+                    .or_else(|| Some(origin.label().to_string()));
+                let axes = entries
+                    .iter()
+                    .find(|e| !e.axes.is_empty())
+                    .map(|e| e.axes.clone())
+                    .unwrap_or_default();
+                let mut tags = BTreeSet::new();
+                if is_variable {
+                    tags.insert("variable".to_string());
+                }
+                if let Some(custom) = self.yafa_state.custom_tags.get(&slug) {
+                    tags.extend(custom.iter().cloned());
+                }
+                FontCardItem {
+                    id: format!("system:{slug}"),
+                    slug: slug.clone(),
+                    name: preview.family_name.clone(),
+                    designer,
+                    foundry,
+                    license: LicenseKind::Unknown,
+                    is_variable,
+                    axes,
+                    style_count: entries.len(),
+                    tags,
+                    local_status: LocalStatus::InLibrary,
+                    is_favorite: self.yafa_state.favorites.contains(&slug),
+                    local_preview_path: Some(preview.path.clone()),
+                    online_preview_url: None,
+                    primary_offer: None,
+                    alternative_sources: Vec::new(),
+                    source_name: origin.label().to_string(),
+                    source_url: None,
+                    source_view: NavView::System,
+                    system_origin: Some(origin),
+                    popularity_score: None,
+                    date_added: None,
+                    updated_at: 0,
+                }
+            })
+            .collect()
+    }
+
     /// Rebuilds `cached_cards` and data-driven `available_tags` from current pools,
     /// filters, search, and sort order.
     pub fn rebuild_filtered_cards(&mut self) {
-        let disabled = &self.yafa_state.preferences.disabled_providers;
+        let is_cross_source_view = self.favorites_only || self.selected_collection.is_some();
 
-        let raw: Vec<FontCardItem> = match self.active_view {
-            NavView::BrowseOnline => self
-                .online_families
-                .iter()
-                .filter_map(|fam| {
-                    let mut all_offers =
-                        std::iter::once(&fam.primary_source).chain(fam.alternative_sources.iter());
-                    let active_offer =
-                        all_offers.find(|offer| !disabled.contains(offer.provider.as_str()))?;
-                    let alts: Vec<FontSourceOffer> = std::iter::once(&fam.primary_source)
-                        .chain(fam.alternative_sources.iter())
-                        .filter(|o| {
-                            !disabled.contains(o.provider.as_str())
-                                && o.provider != active_offer.provider
-                        })
-                        .cloned()
-                        .collect();
-
-                    let local_preview_path = self.local_preview_files.get(&fam.slug).cloned();
-                    Some(FontCardItem {
-                        id: format!("online:{}", fam.id),
-                        slug: fam.slug.clone(),
-                        name: fam.name.clone(),
-                        designer: fam.designer.clone(),
-                        foundry: fam.foundry.clone().or_else(|| fam.designer.clone()),
-                        license: active_offer.license,
-                        is_variable: fam.is_variable,
-                        axes: fam.axes.clone(),
-                        style_count: active_offer.styles.len().max(1),
-                        tags: fam.tags.clone(),
-                        local_status: fam.local_status,
-                        is_favorite: self.yafa_state.favorites.contains(&fam.slug),
-                        local_preview_path,
-                        online_preview_url: active_offer.preview_font_url.clone(),
-                        source_name: active_offer.provider.display_name().to_string(),
-                        source_url: active_offer.homepage_url.clone(),
-                        primary_offer: Some(active_offer.clone()),
-                        alternative_sources: alts,
-                        source_view: NavView::BrowseOnline,
-                        popularity_score: fam.popularity_score,
-                        date_added: fam.date_added.clone(),
-                        updated_at: 0,
-                    })
-                })
-                .collect(),
-            NavView::MyLibrary | NavView::Active => self
-                .local_families
-                .iter()
-                .map(|fam| {
-                    let is_active = self.yafa_state.active.contains_key(&fam.slug);
-                    let mut tags = fam.tags.clone();
-                    if let Some(custom) = self.yafa_state.custom_tags.get(&fam.slug) {
-                        tags.extend(custom.iter().cloned());
-                    }
-                    let src_name = fam
-                        .source
-                        .as_deref()
-                        .map(|id| ProviderKind::from_id(id).display_name().to_string())
-                        .unwrap_or_else(|| "Local Library".to_string());
-                    FontCardItem {
-                        id: format!("local:{}", fam.slug),
-                        slug: fam.slug.clone(),
-                        name: fam.name.clone(),
-                        designer: fam.designer.clone(),
-                        foundry: fam.foundry.clone().or_else(|| fam.designer.clone()),
-                        license: fam.license,
-                        is_variable: fam.is_variable,
-                        axes: fam.axes.clone(),
-                        style_count: fam.style_count,
-                        tags,
-                        local_status: if is_active {
-                            LocalStatus::Active
-                        } else {
-                            LocalStatus::InLibrary
-                        },
-                        is_favorite: self.yafa_state.favorites.contains(&fam.slug),
-                        local_preview_path: self.local_preview_files.get(&fam.slug).cloned(),
-                        online_preview_url: None,
-                        primary_offer: None,
-                        alternative_sources: Vec::new(),
-                        source_name: src_name,
-                        source_url: fam.source_url.clone(),
-                        source_view: self.active_view,
-                        popularity_score: None,
-                        date_added: None,
-                        updated_at: fam.updated_at,
-                    }
-                })
-                .filter(|item| {
-                    self.active_view != NavView::Active || item.local_status == LocalStatus::Active
-                })
-                .collect(),
-            NavView::System => {
-                let mut grouped: BTreeMap<String, Vec<&SystemFontEntry>> = BTreeMap::new();
-                for entry in &self.system_fonts {
-                    grouped
-                        .entry(slugify_family(&entry.family_name))
-                        .or_default()
-                        .push(entry);
+        let raw: Vec<FontCardItem> = if is_cross_source_view {
+            // Favorites and Collections span Local Library, Online Catalog, and System Fonts
+            // (deduplicated by slug, preferring Local > Online > System) so starred or collected
+            // fonts always show up regardless of which tab the user was previously viewing.
+            let mut seen_slugs: HashSet<String> = HashSet::new();
+            let mut combined = Vec::new();
+            for fam in &self.local_families {
+                if seen_slugs.insert(fam.slug.clone()) {
+                    combined.push(self.build_local_card(fam, NavView::MyLibrary));
                 }
-                grouped
+            }
+            for fam in &self.online_families {
+                if !seen_slugs.contains(&fam.slug)
+                    && let Some(card) = self.build_online_card(fam)
+                {
+                    seen_slugs.insert(card.slug.clone());
+                    combined.push(card);
+                }
+            }
+            for card in self.build_system_cards() {
+                if seen_slugs.insert(card.slug.clone()) {
+                    combined.push(card);
+                }
+            }
+            combined
+        } else {
+            match self.active_view {
+                NavView::BrowseOnline => self
+                    .online_families
+                    .iter()
+                    .filter_map(|fam| self.build_online_card(fam))
+                    .collect(),
+                NavView::MyLibrary | NavView::Active => self
+                    .local_families
+                    .iter()
+                    .map(|fam| self.build_local_card(fam, self.active_view))
+                    .filter(|item| {
+                        self.active_view != NavView::Active
+                            || item.local_status == LocalStatus::Active
+                    })
+                    .collect(),
+                NavView::System => self
+                    .build_system_cards()
                     .into_iter()
-                    .map(|(slug, entries)| {
-                        let first = entries[0];
-                        let is_variable = entries.iter().any(|e| e.is_variable);
-                        let mut tags = BTreeSet::new();
-                        if is_variable {
-                            tags.insert("variable".to_string());
+                    .filter(|card| match self.system_origin_filter {
+                        SystemOriginFilter::All => true,
+                        SystemOriginFilter::UserInstalled => {
+                            card.system_origin == Some(SystemFontOrigin::UserInstalled)
                         }
-                        FontCardItem {
-                            id: format!("system:{slug}"),
-                            slug: slug.clone(),
-                            name: first.family_name.clone(),
-                            designer: None,
-                            foundry: Some("System Font".to_string()),
-                            license: LicenseKind::Unknown,
-                            is_variable,
-                            axes: Vec::new(),
-                            style_count: entries.len(),
-                            tags,
-                            local_status: LocalStatus::InLibrary,
-                            is_favorite: self.yafa_state.favorites.contains(&slug),
-                            local_preview_path: Some(first.path.clone()),
-                            online_preview_url: None,
-                            primary_offer: None,
-                            alternative_sources: Vec::new(),
-                            source_name: "System".to_string(),
-                            source_url: None,
-                            source_view: NavView::System,
-                            popularity_score: None,
-                            date_added: None,
-                            updated_at: 0,
+                        SystemOriginFilter::OsBundled => {
+                            card.system_origin == Some(SystemFontOrigin::OsBundled)
                         }
                     })
-                    .collect()
+                    .collect(),
             }
         };
 
@@ -648,7 +809,7 @@ impl AppState {
                     }
                 }
                 !(self.commercial_safe_only
-                    && self.active_view != NavView::System
+                    && card.source_view != NavView::System
                     && !card.license.is_commercial_safe())
             })
             .collect();
@@ -879,6 +1040,39 @@ impl AppState {
     }
 
     fn build_style_options(&self, card: &FontCardItem) -> Vec<PreviewStyleOption> {
+        if card.source_view == NavView::System {
+            let mut sys_entries: Vec<&SystemFontEntry> = self
+                .system_fonts
+                .iter()
+                .filter(|e| slugify_family(&e.family_name) == card.slug)
+                .collect();
+            sys_entries.sort_by(|a, b| {
+                a.weight
+                    .cmp(&b.weight)
+                    .then_with(|| a.style.cmp(&b.style))
+                    .then_with(|| a.subfamily_name.cmp(&b.subfamily_name))
+            });
+            if !sys_entries.is_empty() {
+                return sys_entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, e)| PreviewStyleOption {
+                        label: if e.is_variable {
+                            format!("{} (Variable)", e.subfamily_name)
+                        } else {
+                            e.subfamily_name.clone()
+                        },
+                        weight: e.weight,
+                        is_italic: e.style == yafa_core::FontStyle::Italic,
+                        is_variable: e.is_variable,
+                        local_path: Some(e.path.clone()),
+                        online_preview_url: None,
+                        cache_suffix: format!("sys{i}_{}", e.weight),
+                    })
+                    .collect();
+            }
+        }
+
         if let Some(files) = self.local_files_by_family.get(&card.slug)
             && !files.is_empty()
             && let Some(paths) = &self.paths
@@ -940,6 +1134,7 @@ impl AppState {
 
     fn bump_render_epoch(&mut self) {
         self.render_epoch = self.render_epoch.wrapping_add(1);
+        self.in_flight_renders.clear();
         // Intentionally retain `self.specimens` (stale-while-revalidate) to avoid blank flashes.
     }
 
@@ -1065,16 +1260,20 @@ pub enum Message {
 
     // Navigation & filters
     SelectView(NavView),
+    SetSystemOriginFilter(SystemOriginFilter),
     ToggleFavoritesOnly,
     SelectCollection(Option<String>),
     NewCollectionInputChanged(String),
     CreateCollection,
+    DeleteCollection(String),
     SearchChanged(String),
+    ClearSearch,
     ToggleSearchExact,
     ToggleTag(String),
     ToggleCommercialSafe,
     SelectSamplePreset(SamplePreset),
     SampleTextChanged(String),
+    ClearSampleText,
     FontSizeChanged(f32),
     ToggleCanvasTheme,
     SetSortOrder(SortOrder),
@@ -1082,6 +1281,8 @@ pub enum Message {
     ResetFilters,
     ScrollToTop,
     ToggleSettings,
+    ToggleActivateOnInstall,
+    SetFormatPreference(FormatPreference),
     ToggleProvider(String),
     CardHovered(Option<String>),
     EscapePressed,
@@ -1140,8 +1341,9 @@ pub enum Message {
         filename: String,
     },
     RefreshCatalogPressed,
-    CatalogSynced(Result<Vec<MergedCatalogFamily>, String>),
+    CatalogSynced(Result<CatalogSyncResult, String>),
     LibraryReloaded(Box<LibrarySnapshot>),
+    SyncFailed(String),
 
     // Floating Font Overview modal
     OpenDrawer(String),
@@ -1162,8 +1364,13 @@ pub enum Message {
     },
     CustomTagInputChanged(String),
     AddCustomTag,
+    RemoveCustomTag {
+        slug: String,
+        tag: String,
+    },
     SelectSourceOffer(usize),
     RevealInFolder(String),
+    RevealPath(PathBuf),
     OpenExternalUrl(String),
     Noop,
 }
@@ -1180,6 +1387,7 @@ pub enum AppEffect {
     InstallOffer {
         slug: String,
         offer: FontSourceOffer,
+        activate_on_install: bool,
     },
     SaveAndSyncActive,
     SaveStateOnly,
@@ -1293,7 +1501,15 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::SelectView(view) => {
             state.active_view = view;
             state.favorites_only = false;
+            state.selected_collection = None;
             state.active_preview = None;
+            state.scroll_offset_y = 0.0;
+            state.rebuild_filtered_cards();
+            effects.push(AppEffect::ScrollToTop);
+            effects.extend(state.schedule_visible_renders());
+        }
+        Message::SetSystemOriginFilter(filter) => {
+            state.system_origin_filter = filter;
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
@@ -1301,6 +1517,9 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::ToggleFavoritesOnly => {
             state.favorites_only = !state.favorites_only;
+            if state.favorites_only {
+                state.selected_collection = None;
+            }
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
@@ -1308,6 +1527,9 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SelectCollection(col) => {
             state.selected_collection = col;
+            if state.selected_collection.is_some() {
+                state.favorites_only = false;
+            }
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
@@ -1319,15 +1541,30 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::CreateCollection => {
             let name = state.new_collection_input.trim().to_string();
             if !name.is_empty() {
+                let already_exists = state.yafa_state.collections.contains_key(&name);
                 state
                     .yafa_state
                     .collections
                     .entry(name.clone())
                     .or_default();
                 state.new_collection_input.clear();
-                state.selected_collection = Some(name);
+                state.status_banner = Some(if already_exists {
+                    format!("Collection '{name}' already exists.")
+                } else {
+                    format!("Created collection '{name}'.")
+                });
+                effects.push(AppEffect::SaveStateOnly);
+            }
+        }
+        Message::DeleteCollection(name) => {
+            if state.yafa_state.collections.remove(&name).is_some() {
+                if state.selected_collection.as_deref() == Some(name.as_str()) {
+                    state.selected_collection = None;
+                }
+                state.status_banner = Some(format!("Deleted collection '{name}'."));
                 state.rebuild_filtered_cards();
                 effects.push(AppEffect::SaveStateOnly);
+                effects.extend(state.schedule_visible_renders());
             }
         }
         Message::SearchChanged(q) => {
@@ -1336,6 +1573,15 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
             effects.extend(state.schedule_visible_renders());
+        }
+        Message::ClearSearch => {
+            if !state.search_query.is_empty() {
+                state.search_query.clear();
+                state.scroll_offset_y = 0.0;
+                state.rebuild_filtered_cards();
+                effects.push(AppEffect::ScrollToTop);
+                effects.extend(state.schedule_visible_renders());
+            }
         }
         Message::ToggleSearchExact => {
             state.search_exact = !state.search_exact;
@@ -1369,12 +1615,10 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if preset != SamplePreset::Custom {
                 state.sample_text.clear();
                 state.yafa_state.preferences.sample_text = None;
+                effects.push(AppEffect::SaveStateOnly);
             }
             state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
         }
         Message::SampleTextChanged(text) => {
             state.sample_preset = if text.trim().is_empty() {
@@ -1390,8 +1634,15 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             };
             state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
+        }
+        Message::ClearSampleText => {
+            if !state.sample_text.is_empty() || state.sample_preset == SamplePreset::Custom {
+                state.sample_text.clear();
+                state.sample_preset = SamplePreset::Names;
+                state.yafa_state.preferences.sample_text = None;
+                state.bump_render_epoch();
+                effects.push(AppEffect::SaveStateOnly);
+                effects.extend(state.schedule_visible_renders());
             }
         }
         Message::FontSizeChanged(size) => {
@@ -1420,13 +1671,20 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
         }
         Message::SetSortOrder(order) => {
-            if order == SortOrder::Random {
+            let effective = if order == SortOrder::Alphabetical
+                && state.sort_order == SortOrder::Alphabetical
+            {
+                SortOrder::ReverseAlphabetical
+            } else {
+                order
+            };
+            if effective == SortOrder::Random {
                 state.random_seed = state
                     .random_seed
                     .wrapping_mul(6364136223846793005)
                     .wrapping_add(1442695040888963407);
             }
-            state.sort_order = order;
+            state.sort_order = effective;
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
@@ -1441,19 +1699,25 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
         }
         Message::ResetFilters => {
+            let sample_was_saved = state.yafa_state.preferences.sample_text.is_some();
             state.search_query.clear();
             state.search_exact = false;
             state.selected_tags.clear();
             state.favorites_only = false;
             state.selected_collection = None;
+            state.system_origin_filter = SystemOriginFilter::All;
             state.sample_preset = SamplePreset::Names;
             state.sample_text.clear();
+            state.yafa_state.preferences.sample_text = None;
             state.font_size_px = DEFAULT_FONT_SIZE_PX;
             state.sort_order = SortOrder::Popular;
             state.active_preview = None;
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             state.bump_render_epoch();
+            if sample_was_saved {
+                effects.push(AppEffect::SaveStateOnly);
+            }
             effects.push(AppEffect::ScrollToTop);
             effects.extend(state.schedule_visible_renders());
         }
@@ -1465,13 +1729,42 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ToggleSettings => {
             state.show_settings = !state.show_settings;
         }
+        Message::ToggleActivateOnInstall => {
+            state.yafa_state.preferences.activate_on_install =
+                !state.yafa_state.preferences.activate_on_install;
+            effects.push(AppEffect::SaveStateOnly);
+        }
+        Message::SetFormatPreference(pref) => {
+            if state.yafa_state.preferences.format_preference != pref {
+                state.yafa_state.preferences.format_preference = pref;
+                effects.push(AppEffect::SaveStateOnly);
+            }
+        }
         Message::ToggleProvider(provider_id) => {
-            let set = &mut state.yafa_state.preferences.disabled_providers;
-            if !set.remove(&provider_id) {
-                set.insert(provider_id);
+            let was_disabled = state
+                .yafa_state
+                .preferences
+                .disabled_providers
+                .remove(&provider_id);
+            if !was_disabled {
+                state
+                    .yafa_state
+                    .preferences
+                    .disabled_providers
+                    .insert(provider_id.clone());
             }
             state.rebuild_filtered_cards();
             effects.push(AppEffect::SaveStateOnly);
+            // If the user just enabled a provider with zero cached entries, trigger a sync so
+            // its catalog populates automatically without needing a manual Refresh click.
+            if was_disabled
+                && state.cached_count_for_provider(&provider_id) == 0
+                && !state.is_syncing_catalog
+            {
+                state.is_syncing_catalog = true;
+                state.status_banner = Some("Syncing newly enabled provider…".to_string());
+                effects.push(AppEffect::SyncCatalog { force: false });
+            }
             effects.extend(state.schedule_visible_renders());
         }
         Message::CardHovered(id) => {
@@ -1749,7 +2042,11 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if let Some((name, offer)) = offer {
                 state.installing_slugs.insert(slug.clone());
                 state.status_banner = Some(format!("Installing {name}…"));
-                effects.push(AppEffect::InstallOffer { slug, offer });
+                effects.push(AppEffect::InstallOffer {
+                    slug,
+                    offer,
+                    activate_on_install: state.yafa_state.preferences.activate_on_install,
+                });
             }
         }
         Message::InstallFinished { slug, result } => {
@@ -1757,13 +2054,18 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             match result {
                 Ok(msg) => {
                     state.status_banner = Some(msg);
-                    state.yafa_state.set_family_active(&slug, true);
+                    if state.yafa_state.preferences.activate_on_install {
+                        state.yafa_state.set_family_active(&slug, true);
+                    }
                     if let Some(drawer) = &mut state.drawer
                         && drawer.slug == slug
                     {
                         drawer.is_installed = true;
                     }
-                    effects.push(AppEffect::SaveAndSyncActive);
+                    state.refresh_local_statuses();
+                    state.rebuild_filtered_cards();
+                    // Ingest, reconciliation, yafa.toml save, and OS activation already completed
+                    // sequentially inside InstallOffer — now reload the fresh library snapshot cleanly.
                     effects.push(AppEffect::ReloadLibrary);
                 }
                 Err(err) => {
@@ -1812,18 +2114,31 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 return effects;
             }
             state.is_syncing_catalog = true;
-            state.status_banner = Some("Refreshing online catalogs…".to_string());
+            state.status_banner = Some("Refreshing library, system fonts & catalogs…".to_string());
+            effects.push(AppEffect::ReloadLibrary);
             effects.push(AppEffect::SyncCatalog { force: true });
         }
         Message::CatalogSynced(result) => {
             state.is_syncing_catalog = false;
             match result {
-                Ok(families) => {
-                    let count = families.len();
-                    state.online_families = families;
+                Ok(outcome) => {
+                    let count = outcome.families.len();
+                    state.online_families = outcome.families;
                     state.refresh_local_statuses();
                     state.rebuild_filtered_cards();
-                    state.status_banner = Some(format!("Synced {count} online font families."));
+                    state.status_banner = if outcome.failed_providers.is_empty() {
+                        Some(format!("Synced {count} online font families."))
+                    } else {
+                        Some(format!(
+                            "Synced {count} families ({} provider{} failed).",
+                            outcome.failed_providers.len(),
+                            if outcome.failed_providers.len() == 1 {
+                                ""
+                            } else {
+                                "s"
+                            }
+                        ))
+                    };
                     effects.extend(state.schedule_visible_renders());
                 }
                 Err(err) => {
@@ -1831,8 +2146,13 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 }
             }
         }
+        Message::SyncFailed(err) => {
+            state.status_banner = Some(err);
+        }
         Message::LibraryReloaded(snapshot) => {
             let snap = *snapshot;
+            let first_bootstrap = !state.has_bootstrapped;
+            state.has_bootstrapped = true;
             state.paths = Some(snap.paths);
             state.yafa_state = snap.state;
             state.commercial_safe_only = state.yafa_state.preferences.commercial_safe_only;
@@ -1881,7 +2201,11 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if let Some(notice) = snap.notice {
                 state.status_banner = Some(notice);
             }
-            if state.local_families.is_empty() && !state.online_families.is_empty() {
+            if first_bootstrap
+                && state.active_view == NavView::MyLibrary
+                && state.local_families.is_empty()
+                && !state.online_families.is_empty()
+            {
                 state.active_view = NavView::BrowseOnline;
             }
             state.rebuild_filtered_cards();
@@ -1894,8 +2218,14 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
 
         // --- Floating Font Overview Modal ---
-        Message::OpenDrawer(slug) => {
-            if let Some(card) = state.cached_cards.iter().find(|c| c.slug == slug).cloned() {
+        Message::OpenDrawer(id_or_slug) => {
+            let found = state
+                .cached_cards
+                .iter()
+                .find(|c| c.id == id_or_slug)
+                .or_else(|| state.cached_cards.iter().find(|c| c.slug == id_or_slug))
+                .cloned();
+            if let Some(card) = found {
                 state.show_settings = false;
                 let mut axis_values = BTreeMap::new();
                 for axis in &card.axes {
@@ -1907,13 +2237,21 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 }
                 offers.extend(card.alternative_sources.clone());
 
-                let files = state
-                    .local_files_by_family
-                    .get(&slug)
-                    .cloned()
-                    .unwrap_or_default();
+                let files = if card.source_view == NavView::System {
+                    Vec::new()
+                } else {
+                    state
+                        .local_files_by_family
+                        .get(&card.slug)
+                        .cloned()
+                        .unwrap_or_default()
+                };
                 let is_installed = !files.is_empty();
-                let license_text = state.license_texts.get(&slug).cloned();
+                let license_text = if card.source_view == NavView::System {
+                    None
+                } else {
+                    state.license_texts.get(&card.slug).cloned()
+                };
                 let styles = state.build_style_options(&card);
                 let default_style_idx = styles
                     .iter()
@@ -1925,7 +2263,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 let modal_text = state
                     .active_preview
                     .as_ref()
-                    .filter(|p| p.slug == slug && !p.text.trim().is_empty())
+                    .filter(|p| p.slug == card.slug && !p.text.trim().is_empty())
                     .map(|p| p.text.clone())
                     .unwrap_or_else(|| state.display_text_for_card(&card.name));
 
@@ -1938,6 +2276,8 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     foundry: card.foundry,
                     source_name: card.source_name,
                     source_url: card.source_url,
+                    source_view: card.source_view,
+                    system_origin: card.system_origin,
                     license: card.license,
                     is_installed,
                     modal_text,
@@ -1993,6 +2333,12 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             {
                 drawer.selected_style_idx = idx;
                 drawer.inspection = None;
+                drawer.glyph_specimen_bitmap = None;
+                drawer.feature_overrides.clear();
+                if !drawer.styles[idx].is_variable {
+                    drawer.axes.clear();
+                    drawer.axis_values.clear();
+                }
             }
             if let Some(eff) = state.drawer_render_effect() {
                 effects.push(eff);
@@ -2071,6 +2417,11 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 }
             }
         }
+        Message::RemoveCustomTag { slug, tag } => {
+            state.yafa_state.remove_custom_tag(&slug, &tag);
+            state.rebuild_filtered_cards();
+            effects.push(AppEffect::SaveStateOnly);
+        }
         Message::SelectSourceOffer(idx) => {
             if let Some(drawer) = &mut state.drawer
                 && let Some(offer) = drawer.offers.get(idx).cloned()
@@ -2100,6 +2451,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     drawer.selected_style_idx = 0;
                 }
                 drawer.inspection = None;
+                drawer.glyph_specimen_bitmap = None;
             }
             if let Some(eff) = state.drawer_render_effect() {
                 effects.push(eff);
@@ -2114,6 +2466,16 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 if fam_dir.exists() {
                     effects.push(AppEffect::RevealFolder(fam_dir));
                 }
+            }
+        }
+        Message::RevealPath(path) => {
+            let target = if path.is_file() {
+                path.parent().map(PathBuf::from).unwrap_or(path)
+            } else {
+                path
+            };
+            if target.exists() {
+                effects.push(AppEffect::RevealFolder(target));
             }
         }
         Message::OpenExternalUrl(url) => {

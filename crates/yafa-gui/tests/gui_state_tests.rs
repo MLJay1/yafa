@@ -2,13 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use yafa_core::{
-    ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FontFormat, FontStyle, IndexedFontFile,
-    LicenseKind, YafaPaths,
+    ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FontFormat, FontStyle, FormatPreference,
+    IndexedFontFile, LicenseKind, YafaPaths,
 };
 use yafa_gui::{
     AppEffect, AppState, CanvasTheme, Message, NavView, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, apply_message,
+    SpecimenBitmap, SystemOriginFilter, apply_message,
 };
+use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
 fn sample_workspace() -> AppState {
@@ -520,4 +521,197 @@ fn inline_card_live_preview_and_floating_overview_modal_behaviors() {
     // Data-driven available_tags only lists tags with >0 matches in current view.
     assert!(state.available_tags.iter().all(|(_, count)| *count > 0));
     assert!(state.available_tags.iter().any(|(t, _)| t == "serif"));
+}
+
+#[test]
+fn activate_on_install_setting_and_race_free_install_flow() {
+    let mut state = sample_workspace();
+    assert!(state.yafa_state.preferences.activate_on_install);
+
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+
+    // With activate_on_install enabled (default), InstallOffer carries activate_on_install = true.
+    let eff = apply_message(
+        &mut state,
+        Message::InstallOnlineFamily("clash-display".into()),
+    );
+    assert!(eff.iter().any(|e| matches!(
+        e,
+        AppEffect::InstallOffer {
+            slug,
+            activate_on_install: true,
+            ..
+        } if slug == "clash-display"
+    )));
+
+    // InstallFinished must NOT emit a racing SaveAndSyncActive alongside ReloadLibrary.
+    let fin = apply_message(
+        &mut state,
+        Message::InstallFinished {
+            slug: "clash-display".into(),
+            result: Ok("Installed & activated 2 file(s).".into()),
+        },
+    );
+    assert!(fin.contains(&AppEffect::ReloadLibrary));
+    assert!(!fin.contains(&AppEffect::SaveAndSyncActive));
+    assert!(state.yafa_state.active.contains_key("clash-display"));
+
+    // Toggling setting off persists preference and skips auto-activation on next install.
+    let tog = apply_message(&mut state, Message::ToggleActivateOnInstall);
+    assert!(!state.yafa_state.preferences.activate_on_install);
+    assert!(tog.contains(&AppEffect::SaveStateOnly));
+
+    let eff2 = apply_message(&mut state, Message::InstallOnlineFamily("bona-nova".into()));
+    assert!(eff2.iter().any(|e| matches!(
+        e,
+        AppEffect::InstallOffer {
+            slug,
+            activate_on_install: false,
+            ..
+        } if slug == "bona-nova"
+    )));
+    apply_message(
+        &mut state,
+        Message::InstallFinished {
+            slug: "bona-nova".into(),
+            result: Ok("Installed 1 file(s) (inactive).".into()),
+        },
+    );
+    assert!(!state.yafa_state.active.contains_key("bona-nova"));
+
+    // Format preference toggle persists cleanly.
+    let pref_eff = apply_message(
+        &mut state,
+        Message::SetFormatPreference(FormatPreference::StaticPreferred),
+    );
+    assert_eq!(
+        state.yafa_state.preferences.format_preference,
+        FormatPreference::StaticPreferred
+    );
+    assert!(pref_eff.contains(&AppEffect::SaveStateOnly));
+}
+
+#[test]
+fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
+    let mut state = sample_workspace();
+    state.system_fonts = vec![
+        SystemFontEntry {
+            family_name: "Segoe UI".into(),
+            subfamily_name: "Regular".into(),
+            designer: Some("Microsoft".into()),
+            foundry: Some("Microsoft Corporation".into()),
+            path: PathBuf::from(r"C:\Windows\Fonts\segoeui.ttf"),
+            format: FontFormat::Ttf,
+            is_variable: false,
+            axes: Vec::new(),
+            weight: 400,
+            style: FontStyle::Normal,
+            origin: SystemFontOrigin::OsBundled,
+        },
+        SystemFontEntry {
+            family_name: "Segoe UI".into(),
+            subfamily_name: "Bold".into(),
+            designer: Some("Microsoft".into()),
+            foundry: Some("Microsoft Corporation".into()),
+            path: PathBuf::from(r"C:\Windows\Fonts\segoeuib.ttf"),
+            format: FontFormat::Ttf,
+            is_variable: false,
+            axes: Vec::new(),
+            weight: 700,
+            style: FontStyle::Normal,
+            origin: SystemFontOrigin::OsBundled,
+        },
+        SystemFontEntry {
+            family_name: "Geoform".into(),
+            subfamily_name: "Regular".into(),
+            designer: Some("User Studio".into()),
+            foundry: Some("User Studio".into()),
+            path: PathBuf::from(r"C:\Users\Test\AppData\Local\Microsoft\Windows\Fonts\Geoform.otf"),
+            format: FontFormat::Otf,
+            is_variable: false,
+            axes: Vec::new(),
+            weight: 400,
+            style: FontStyle::Normal,
+            origin: SystemFontOrigin::UserInstalled,
+        },
+    ];
+
+    assert_eq!(state.system_family_counts(), (2, 1, 1));
+
+    apply_message(&mut state, Message::SelectView(NavView::System));
+    assert_eq!(state.filtered_cards().len(), 2);
+
+    apply_message(
+        &mut state,
+        Message::SetSystemOriginFilter(SystemOriginFilter::UserInstalled),
+    );
+    assert_eq!(state.filtered_cards().len(), 1);
+    assert_eq!(state.filtered_cards()[0].slug, "geoform");
+    assert_eq!(
+        state.filtered_cards()[0].system_origin,
+        Some(SystemFontOrigin::UserInstalled)
+    );
+
+    apply_message(
+        &mut state,
+        Message::SetSystemOriginFilter(SystemOriginFilter::OsBundled),
+    );
+    assert_eq!(state.filtered_cards().len(), 1);
+    assert_eq!(state.filtered_cards()[0].slug, "segoe-ui");
+
+    // Opening a system font overview modal exposes all styles of that system family.
+    apply_message(&mut state, Message::OpenDrawer("system:segoe-ui".into()));
+    let drawer = state.drawer.as_ref().expect("system drawer open");
+    assert_eq!(drawer.styles.len(), 2);
+    assert_eq!(drawer.system_origin, Some(SystemFontOrigin::OsBundled));
+    apply_message(&mut state, Message::CloseDrawer);
+
+    // Favorites span Local + Online + System regardless of the previous active view.
+    apply_message(&mut state, Message::ToggleFavorite("clash-display".into()));
+    apply_message(&mut state, Message::ToggleFavorite("geoform".into()));
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    apply_message(&mut state, Message::ToggleFavoritesOnly);
+    let fav_slugs: Vec<&str> = state
+        .filtered_cards()
+        .iter()
+        .map(|c| c.slug.as_str())
+        .collect();
+    assert!(fav_slugs.contains(&"clash-display"));
+    assert!(fav_slugs.contains(&"geoform"));
+
+    // Creating a collection does NOT blank the current screen; deleting cleans up selection.
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    apply_message(&mut state, Message::NewCollectionInputChanged("Brand".into()));
+    apply_message(&mut state, Message::CreateCollection);
+    assert!(state.selected_collection.is_none());
+    assert!(state.yafa_state.collections.contains_key("Brand"));
+    assert!(!state.filtered_cards().is_empty());
+
+    apply_message(
+        &mut state,
+        Message::ToggleCollectionMembership {
+            collection: "Brand".into(),
+            slug: "clash-display".into(),
+        },
+    );
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    apply_message(&mut state, Message::SelectCollection(Some("Brand".into())));
+    assert_eq!(state.filtered_cards().len(), 1);
+    assert_eq!(state.filtered_cards()[0].slug, "clash-display");
+
+    apply_message(&mut state, Message::DeleteCollection("Brand".into()));
+    assert!(state.selected_collection.is_none());
+    assert!(!state.yafa_state.collections.contains_key("Brand"));
+
+    // Alphabetical sort toggles to ReverseAlphabetical on second click.
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Alphabetical));
+    assert_eq!(state.sort_order, SortOrder::Alphabetical);
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Alphabetical));
+    assert_eq!(state.sort_order, SortOrder::ReverseAlphabetical);
+
+    // Refresh reloads both local library/system fonts and online catalogs.
+    let refresh_eff = apply_message(&mut state, Message::RefreshCatalogPressed);
+    assert!(refresh_eff.contains(&AppEffect::ReloadLibrary));
+    assert!(refresh_eff.contains(&AppEffect::SyncCatalog { force: true }));
 }

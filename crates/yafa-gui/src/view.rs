@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
@@ -7,12 +7,13 @@ use iced::widget::{
     stack, text, text_input,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
-use yafa_core::{ActiveMode, ActiveSelection, LicenseKind};
+use yafa_core::{ActiveMode, ActiveSelection, FormatPreference, LicenseKind};
+use yafa_os::SystemFontOrigin;
 use yafa_sources::{ALL_PROVIDERS, LocalStatus, ProviderTagSupport};
 
 use crate::state::{
     AppState, CanvasTheme, CardPreviewState, DrawerState, FontCardItem, MAX_FONT_SIZE_PX,
-    MIN_FONT_SIZE_PX, Message, NavView, SamplePreset, Screen, SortOrder,
+    MIN_FONT_SIZE_PX, Message, NavView, SamplePreset, Screen, SortOrder, SystemOriginFilter,
 };
 use crate::theme::{
     ACTIVE_GREEN, BG_BASE, BG_ELEVATED, BG_SURFACE, CREAM, HAIRLINE, HAIRLINE_HOVER, INK_DARK,
@@ -60,6 +61,7 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
         row![
             text_input("Path to YafaFonts", folder_input)
                 .on_input(Message::OnboardingPathChanged)
+                .on_submit(Message::ConfirmOnboarding)
                 .padding(12)
                 .width(Length::Fill)
                 .style(minimal_input_style),
@@ -178,19 +180,15 @@ fn view_workspace<'a>(
 }
 
 fn view_sidebar(state: &AppState) -> Element<'_, Message> {
-    let active_count = state.yafa_state.active.len();
-    let online_count = state.online_families.len();
+    let active_count = state.active_local_count();
+    let online_count = state.enabled_online_count();
     let library_count = state.local_families.len();
-    let system_count = {
-        let mut set = HashSet::new();
-        for f in &state.system_fonts {
-            set.insert(f.family_name.as_str());
-        }
-        set.len()
-    };
+    let (system_count, _, _) = state.system_family_counts();
 
     let nav_item = |label: &'static str, count: usize, target: NavView| {
-        let active = state.active_view == target && !state.favorites_only;
+        let active = state.active_view == target
+            && !state.favorites_only
+            && state.selected_collection.is_none();
         let fg = if active { INK_DARK } else { TEXT_PRIMARY };
         let muted = if active { INK_DARK } else { TEXT_MUTED };
         button(
@@ -279,25 +277,46 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     for (name, members) in &state.yafa_state.collections {
         let is_selected = state.selected_collection.as_deref() == Some(name.as_str());
         collections_col = collections_col.push(
-            button(
-                row![
-                    text(name)
-                        .size(12)
-                        .color(if is_selected { CREAM } else { TEXT_MUTED })
-                        .wrapping(Wrapping::None),
-                    space::horizontal(),
-                    text(format!("{}", members.len()))
-                        .size(10)
-                        .color(TEXT_MUTED)
-                        .wrapping(Wrapping::None),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(30.0))
-            .padding([6, 10])
-            .on_press(Message::SelectCollection(Some(name.clone())))
-            .style(ghost_btn_style(is_selected)),
+            row![
+                button(
+                    row![
+                        text(truncate_label(name, 16))
+                            .size(12)
+                            .color(if is_selected { CREAM } else { TEXT_MUTED })
+                            .wrapping(Wrapping::None),
+                        space::horizontal(),
+                        text(format!("{}", members.len()))
+                            .size(10)
+                            .color(TEXT_MUTED)
+                            .wrapping(Wrapping::None),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(30.0))
+                .padding([6, 10])
+                .on_press(Message::SelectCollection(Some(name.clone())))
+                .style(ghost_btn_style(is_selected)),
+                button(
+                    container(
+                        text("×")
+                            .size(12)
+                            .color(TEXT_MUTED)
+                            .wrapping(Wrapping::None)
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+                )
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(30.0))
+                .padding(0)
+                .on_press(Message::DeleteCollection(name.clone()))
+                .style(ghost_btn_style(false)),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
         );
     }
 
@@ -332,6 +351,12 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     };
 
     let status_text = state.status_banner.as_deref().unwrap_or("Ready");
+    let status_lower = status_text.to_ascii_lowercase();
+    let status_color = if status_lower.contains("failed") || status_lower.contains("error") {
+        WARN_AMBER
+    } else {
+        TEXT_MUTED
+    };
 
     let sidebar_col = column![
         row![
@@ -350,7 +375,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         scrollable(collections_col).height(Length::Fill),
         create_col,
         space::vertical().height(10),
-        container(text(status_text).size(11).color(TEXT_MUTED)).height(Length::Fixed(30.0)),
+        container(text(status_text).size(11).color(status_color)).height(Length::Fixed(34.0)),
         row![
             button(
                 container(
@@ -409,8 +434,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
 }
 
 fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, Message> {
-    // Row 1: Search | Fixed-width Exact/Fuzzy | Fixed-width Commercial-safe | Size slider
-    let search = text_input(
+    // Row 1: Search (+ Clear) | Fixed-width Exact/Fuzzy | Fixed-width Commercial-safe | Size slider
+    let search_input = text_input(
         "Search fonts, \"exact phrase\", or tags (e.g. nova serif)…",
         &state.search_query,
     )
@@ -418,8 +443,34 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .on_input(Message::SearchChanged)
     .size(13)
     .padding([10, 14])
-    .width(Length::FillPortion(4))
+    .width(Length::Fill)
     .style(minimal_input_style);
+
+    let mut search_row = row![search_input]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .width(Length::FillPortion(4));
+    if !state.search_query.is_empty() {
+        search_row = search_row.push(
+            button(
+                container(
+                    text("✕")
+                        .size(11)
+                        .color(TEXT_MUTED)
+                        .wrapping(Wrapping::None),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(32.0))
+            .padding(0)
+            .on_press(Message::ClearSearch)
+            .style(ghost_btn_style(false)),
+        );
+    }
 
     let exact_active = state.search_exact;
     let exact_btn = button(
@@ -451,32 +502,55 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         ..Default::default()
     });
 
+    let is_system_only_view = state.active_view == NavView::System
+        && !state.favorites_only
+        && state.selected_collection.is_none();
     let safe_active = state.commercial_safe_only;
-    let safe_btn = button(
+    let safe_btn: Element<'a, Message> = if is_system_only_view {
         container(
-            text(if safe_active {
-                "Commercial-safe"
-            } else {
-                "All licenses"
-            })
-            .size(11)
-            .color(if safe_active {
-                ACTIVE_GREEN
-            } else {
-                WARN_AMBER
-            })
-            .wrapping(Wrapping::None),
+            text("Licenses N/A")
+                .size(11)
+                .color(TEXT_MUTED)
+                .wrapping(Wrapping::None),
         )
-        .width(Length::Fill)
-        .height(Length::Fill)
+        .width(Length::Fixed(122.0))
+        .height(Length::Fixed(32.0))
         .center_x(Length::Fill)
-        .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(122.0))
-    .height(Length::Fixed(32.0))
-    .padding(0)
-    .on_press(Message::ToggleCommercialSafe)
-    .style(ghost_btn_style(false));
+        .center_y(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(BG_BASE)),
+            border: hairline_border(HAIRLINE),
+            ..Default::default()
+        })
+        .into()
+    } else {
+        button(
+            container(
+                text(if safe_active {
+                    "Commercial-safe"
+                } else {
+                    "All licenses"
+                })
+                .size(11)
+                .color(if safe_active {
+                    ACTIVE_GREEN
+                } else {
+                    WARN_AMBER
+                })
+                .wrapping(Wrapping::None),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .width(Length::Fixed(122.0))
+        .height(Length::Fixed(32.0))
+        .padding(0)
+        .on_press(Message::ToggleCommercialSafe)
+        .style(ghost_btn_style(false))
+        .into()
+    };
 
     let size_control = row![
         text(format!("{:.0}px", state.font_size_px))
@@ -496,7 +570,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .align_y(Alignment::Center);
 
     let row1 = container(
-        row![search, exact_btn, safe_btn, size_control]
+        row![search_row, exact_btn, safe_btn, size_control]
             .spacing(10)
             .align_y(Alignment::Center),
     )
@@ -508,13 +582,39 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         ..Default::default()
     });
 
-    // Row 2: Your Text | Presets | Columns (1/2/3) | Fixed-width Canvas | Reset All
-    let sample = text_input("Your Text", &state.sample_text)
+    // Row 2: Your Text (+ Clear) | Presets | Columns (1/2/3) | Fixed-width Canvas | Reset All
+    let sample_input = text_input("Your Text", &state.sample_text)
         .on_input(Message::SampleTextChanged)
         .size(13)
         .padding([10, 14])
-        .width(Length::FillPortion(3))
+        .width(Length::Fill)
         .style(minimal_input_style);
+
+    let mut sample_row = row![sample_input]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .width(Length::FillPortion(3));
+    if !state.sample_text.is_empty() {
+        sample_row = sample_row.push(
+            button(
+                container(
+                    text("✕")
+                        .size(11)
+                        .color(TEXT_MUTED)
+                        .wrapping(Wrapping::None),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(32.0))
+            .padding(0)
+            .on_press(Message::ClearSampleText)
+            .style(ghost_btn_style(false)),
+        );
+    }
 
     let preset_btn = |label: &'static str, target: SamplePreset| {
         let active = state.sample_preset == target;
@@ -597,7 +697,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
 
     let row2 = container(
         row![
-            sample,
+            sample_row,
             preset_btn("Names", SamplePreset::Names),
             preset_btn("Headline", SamplePreset::Headline),
             preset_btn("Pangram", SamplePreset::Pangram),
@@ -631,6 +731,52 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     .spacing(5)
     .align_y(Alignment::Center);
     chips = chips.push(space::horizontal().width(8));
+
+    // In System view, surface crisp origin filter pills differentiating built-in OS fonts
+    // from pre-existing user/third-party installed fonts.
+    if state.active_view == NavView::System
+        && !state.favorites_only
+        && state.selected_collection.is_none()
+    {
+        let (total_sys, user_sys, os_sys) = state.system_family_counts();
+        for (filter, label) in [
+            (SystemOriginFilter::All, format!("All · {total_sys}")),
+            (
+                SystemOriginFilter::UserInstalled,
+                format!("User Installed · {user_sys}"),
+            ),
+            (
+                SystemOriginFilter::OsBundled,
+                format!("OS System · {os_sys}"),
+            ),
+        ] {
+            let active = state.system_origin_filter == filter;
+            chips = chips.push(
+                button(
+                    text(label)
+                        .size(11)
+                        .color(if active { INK_DARK } else { TEXT_PRIMARY })
+                        .wrapping(Wrapping::None),
+                )
+                .height(Length::Fixed(24.0))
+                .padding([3, 9])
+                .on_press(Message::SetSystemOriginFilter(filter))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if active {
+                        CREAM
+                    } else if matches!(status, button::Status::Hovered) {
+                        BG_ELEVATED
+                    } else {
+                        BG_BASE
+                    })),
+                    text_color: if active { INK_DARK } else { TEXT_PRIMARY },
+                    border: subtle_border(if active { CREAM } else { HAIRLINE }),
+                    ..Default::default()
+                }),
+            );
+        }
+        chips = chips.push(space::horizontal().width(8));
+    }
 
     // Data-driven populated tags with real counts — zero dead 0-font tags!
     for (tag, tag_count) in state.available_tags.iter().take(12) {
@@ -670,9 +816,13 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     .spacing(4)
     .align_y(Alignment::Center);
     for &order in SortOrder::ALL {
-        let active = state.sort_order == order;
+        let is_alpha_group = order == SortOrder::Alphabetical;
+        let active = state.sort_order == order
+            || (is_alpha_group && state.sort_order == SortOrder::ReverseAlphabetical);
         let label = if order == SortOrder::Random && active {
             "Random ↻"
+        } else if is_alpha_group && state.sort_order == SortOrder::ReverseAlphabetical {
+            "Z–A"
         } else {
             order.label()
         };
@@ -750,15 +900,63 @@ fn view_grid<'a>(
 ) -> Element<'a, Message> {
     let cards = state.filtered_cards();
     if cards.is_empty() {
+        let (title, subtitle, cta_label, cta_msg) = if state.has_active_filters() {
+            (
+                "No matching fonts".to_string(),
+                "Try clearing filters, switching from Exact to Fuzzy search, or adjusting your query.".to_string(),
+                "Reset All",
+                Message::ResetFilters,
+            )
+        } else if state.favorites_only {
+            (
+                "No favorites yet".to_string(),
+                "Click ☆ on any font card or overview to save your favorites here.".to_string(),
+                "Browse Online",
+                Message::SelectView(NavView::BrowseOnline),
+            )
+        } else if let Some(col) = &state.selected_collection {
+            (
+                format!("Collection '{col}' is empty"),
+                "Open any font's overview modal to assign it to this collection.".to_string(),
+                "All Fonts",
+                Message::SelectCollection(None),
+            )
+        } else {
+            match state.active_view {
+                NavView::MyLibrary => (
+                    "Your library is empty".to_string(),
+                    "Install fonts from Browse Online or drop .ttf/.otf/.zip files into YafaFonts/inbox/.".to_string(),
+                    "Browse Online",
+                    Message::SelectView(NavView::BrowseOnline),
+                ),
+                NavView::Active => (
+                    "No active fonts".to_string(),
+                    "Activate fonts from My Library or install online fonts with Activate on Install enabled.".to_string(),
+                    "My Library",
+                    Message::SelectView(NavView::MyLibrary),
+                ),
+                NavView::System => (
+                    "No system fonts found".to_string(),
+                    "Click Refresh to rescan installed OS and user fonts.".to_string(),
+                    "Refresh",
+                    Message::RefreshCatalogPressed,
+                ),
+                NavView::BrowseOnline => (
+                    "No online fonts loaded".to_string(),
+                    "Enable providers in Settings or click Refresh to sync online catalogs.".to_string(),
+                    "Refresh",
+                    Message::RefreshCatalogPressed,
+                ),
+            }
+        };
+
         return container(
             column![
-                text("No matching fonts").size(18).color(TEXT_PRIMARY),
-                text("Try clearing filters, switching from Exact to Fuzzy search, or enabling providers in Settings.")
-                    .size(12)
-                    .color(TEXT_MUTED),
-                button(text("Reset All").size(12).color(INK_DARK).wrapping(Wrapping::None))
+                text(title).size(18).color(TEXT_PRIMARY),
+                text(subtitle).size(12).color(TEXT_MUTED),
+                button(text(cta_label).size(12).color(INK_DARK).wrapping(Wrapping::None))
                     .padding([8, 18])
-                    .on_press(Message::ResetFilters)
+                    .on_press(cta_msg)
                     .style(cream_btn_style()),
             ]
             .spacing(10)
@@ -875,11 +1073,22 @@ fn view_card<'a>(
         );
     }
 
+    let max_title_chars = match state.grid_columns {
+        1 => 64,
+        2 => 32,
+        _ => 20,
+    };
+    let max_foundry_chars = match state.grid_columns {
+        1 => 60,
+        2 => 30,
+        _ => 18,
+    };
+
     // Top headline space opens the floating Font Overview modal.
     let header_bar = mouse_area(
         container(
             row![
-                text(&card.name)
+                text(truncate_label(&card.name, max_title_chars))
                     .size(12)
                     .color(meta_color)
                     .wrapping(Wrapping::None),
@@ -893,15 +1102,28 @@ fn view_card<'a>(
         .width(Length::Fill)
         .padding([2, 0]),
     )
-    .on_press(Message::OpenDrawer(card.slug.clone()))
+    .on_press(Message::OpenDrawer(card.id.clone()))
     .interaction(Interaction::Pointer);
 
+    let has_preview_source =
+        card.local_preview_path.is_some() || card.online_preview_url.is_some();
     let preview_content: Element<'a, Message> = if let Some(handle) = cached_handle {
         image(handle.clone())
             .height(Length::Fixed((preview_h - 4.0).max(20.0)))
             .width(Length::Fill)
             .content_fit(ContentFit::ScaleDown)
             .into()
+    } else if !has_preview_source {
+        column![
+            text(state.display_text_for_card(&card.name))
+                .size((state.font_size_px * 0.64).clamp(15.0, 44.0))
+                .color(TEXT_MUTED),
+            text("No live preview — install to render typeface")
+                .size(10)
+                .color(TEXT_MUTED),
+        ]
+        .spacing(4)
+        .into()
     } else {
         text(state.display_text_for_card(&card.name))
             .size((state.font_size_px * 0.72).clamp(16.0, 56.0))
@@ -933,15 +1155,21 @@ fn view_card<'a>(
 
     // Fixed-height, single-line action button so state changes never shift card layout.
     let action_btn: Element<'a, Message> = match (card.source_view, card.local_status) {
-        (NavView::System, _) => container(
-            text("System")
-                .size(11)
-                .color(meta_color)
-                .wrapping(Wrapping::None),
-        )
-        .height(Length::Fixed(22.0))
-        .align_y(Alignment::Center)
-        .into(),
+        (NavView::System, _) => {
+            let (badge_text, badge_color) = match card.system_origin {
+                Some(SystemFontOrigin::UserInstalled) => ("User Installed", CREAM),
+                _ => ("OS System", meta_color),
+            };
+            container(
+                text(badge_text)
+                    .size(11)
+                    .color(badge_color)
+                    .wrapping(Wrapping::None),
+            )
+            .height(Length::Fixed(22.0))
+            .align_y(Alignment::Center)
+            .into()
+        }
         (NavView::BrowseOnline, LocalStatus::NotInstalled) => button(
             text(if is_installing {
                 "Installing…"
@@ -959,7 +1187,7 @@ fn view_card<'a>(
         .height(Length::Fixed(22.0))
         .padding([2, 8])
         .on_press(Message::InstallOnlineFamily(card.slug.clone()))
-        .style(transparent_btn_style())
+        .style(card_action_btn_style(CREAM))
         .into(),
         (_, LocalStatus::Active) => button(
             text("Active")
@@ -970,7 +1198,7 @@ fn view_card<'a>(
         .height(Length::Fixed(22.0))
         .padding([2, 8])
         .on_press(Message::ToggleFamilyActive(card.slug.clone()))
-        .style(transparent_btn_style())
+        .style(card_action_btn_style(ACTIVE_GREEN))
         .into(),
         _ => button(
             text("Activate")
@@ -981,15 +1209,18 @@ fn view_card<'a>(
         .height(Length::Fixed(22.0))
         .padding([2, 8])
         .on_press(Message::ToggleFamilyActive(card.slug.clone()))
-        .style(transparent_btn_style())
+        .style(card_action_btn_style(CREAM))
         .into(),
     };
 
     let footer_row = row![
-        text(format!("By {foundry_label}"))
-            .size(11)
-            .color(meta_color)
-            .wrapping(Wrapping::None),
+        text(format!(
+            "By {}",
+            truncate_label(foundry_label, max_foundry_chars)
+        ))
+        .size(11)
+        .color(meta_color)
+        .wrapping(Wrapping::None),
         space::horizontal(),
         action_btn,
     ]
@@ -1147,7 +1378,7 @@ fn view_active_preview_card<'a>(
         )
         .height(Length::Fixed(22.0))
         .padding([2, 6])
-        .on_press(Message::OpenDrawer(card.slug.clone()))
+        .on_press(Message::OpenDrawer(card.id.clone()))
         .style(transparent_btn_style()),
     ]
     .spacing(12)
@@ -1187,11 +1418,20 @@ fn view_overview_modal<'a>(
         .unwrap_or("Unknown Foundry");
 
     // --- Top Header ---
+    let origin_desc = match drawer.system_origin {
+        Some(SystemFontOrigin::UserInstalled) => Some("User Installed (Pre-yafa)"),
+        Some(SystemFontOrigin::OsBundled) => Some("OS System (Built-in)"),
+        None => None,
+    };
     let mut subtitle_bits = vec![
         format!("By {foundry_label}"),
-        drawer.source_name.clone(),
-        license_label(drawer.license).to_string(),
+        origin_desc
+            .map(str::to_string)
+            .unwrap_or_else(|| drawer.source_name.clone()),
     ];
+    if drawer.source_view != NavView::System {
+        subtitle_bits.push(license_label(drawer.license).to_string());
+    }
     if let Some(insp) = &drawer.inspection {
         subtitle_bits.push(format!("{} glyphs", insp.glyph_count));
     }
@@ -1280,6 +1520,28 @@ fn view_overview_modal<'a>(
             .on_press(Message::RevealInFolder(drawer.slug.clone()))
             .style(ghost_btn_style(false)),
         );
+    } else if drawer.source_view == NavView::System {
+        if let Some(sys_path) = drawer.effective_local_path() {
+            header_actions = header_actions.push(
+                button(
+                    container(
+                        text("Reveal in Folder")
+                            .size(12)
+                            .color(TEXT_PRIMARY)
+                            .wrapping(Wrapping::None),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill),
+                )
+                .width(Length::Fixed(128.0))
+                .height(Length::Fixed(34.0))
+                .padding(0)
+                .on_press(Message::RevealPath(sys_path))
+                .style(ghost_btn_style(false)),
+            );
+        }
     } else if !drawer.offers.is_empty() {
         header_actions = header_actions.push(
             button(
@@ -1454,6 +1716,14 @@ fn view_overview_modal<'a>(
             } else {
                 axis.max_value
             };
+            let span = max - axis.min_value;
+            let (step, formatted_val) = if span <= 2.0 {
+                (0.05_f32, format!("{current:.2}"))
+            } else if span <= 20.0 {
+                (0.5_f32, format!("{current:.1}"))
+            } else {
+                (1.0_f32, format!("{current:.0}"))
+            };
             axes_grid = axes_grid.push(
                 row![
                     text(format!("{label} ({})", axis.tag))
@@ -1466,12 +1736,9 @@ fn view_overview_modal<'a>(
                             value: v,
                         }
                     })
-                    .step(1.0_f32)
+                    .step(step)
                     .width(Length::Fill),
-                    text(format!("{current:.0}"))
-                        .size(12)
-                        .color(CREAM)
-                        .width(48),
+                    text(formatted_val).size(12).color(CREAM).width(48),
                 ]
                 .spacing(14)
                 .align_y(Alignment::Center),
@@ -1494,7 +1761,7 @@ fn view_overview_modal<'a>(
         ]
         .spacing(10);
 
-        for chunk in insp.features.chunks(4) {
+        for chunk in insp.features.chunks(3) {
             let mut r = row![].spacing(8);
             for feat in chunk {
                 let enabled = drawer
@@ -1630,9 +1897,8 @@ fn view_overview_modal<'a>(
                 );
             }
         } else {
-            for chunk in drawer.styles.chunks(4) {
-                let base_idx = chunk.as_ptr() as usize - drawer.styles.as_ptr() as usize;
-                let base_i = base_idx / std::mem::size_of::<crate::state::PreviewStyleOption>();
+            for (chunk_idx, chunk) in drawer.styles.chunks(4).enumerate() {
+                let base_i = chunk_idx * 4;
                 let mut r = row![].spacing(8);
                 for (offset, st) in chunk.iter().enumerate() {
                     let idx = base_i + offset;
@@ -1738,10 +2004,33 @@ fn view_overview_modal<'a>(
         text("DETAILS & SOURCES").size(11).color(TEXT_MUTED),
         meta_kv("FOUNDRY", foundry_label),
         meta_kv("SOURCE", &drawer.source_name),
-        meta_kv("LICENSE", license_label(drawer.license)),
     ]
     .spacing(8)
     .width(Length::FillPortion(1));
+
+    if let Some(origin_label) = origin_desc {
+        left_meta = left_meta.push(meta_kv("ORIGIN", origin_label));
+    } else {
+        left_meta = left_meta.push(meta_kv("LICENSE", license_label(drawer.license)));
+    }
+
+    if drawer.source_view == NavView::System
+        && let Some(sys_path) = drawer.effective_local_path()
+    {
+        let path_str = sys_path.to_string_lossy().into_owned();
+        left_meta = left_meta.push(
+            row![
+                text("FILE")
+                    .size(10)
+                    .color(TEXT_MUTED)
+                    .wrapping(Wrapping::None)
+                    .width(78),
+                text(path_str).size(11).color(TEXT_MUTED),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
 
     if let (Some(foundry), Some(designer)) = (&drawer.foundry, &drawer.designer)
         && foundry != designer
@@ -1750,54 +2039,79 @@ fn view_overview_modal<'a>(
     }
 
     if drawer.offers.len() > 1 {
-        let mut alt_row = row![].spacing(6);
-        for (idx, offer) in drawer.offers.iter().enumerate() {
-            let selected = idx == drawer.selected_source_idx;
-            alt_row = alt_row.push(
-                button(
-                    text(offer.provider.display_name())
-                        .size(11)
-                        .color(if selected { INK_DARK } else { TEXT_MUTED })
-                        .wrapping(Wrapping::None),
-                )
-                .height(Length::Fixed(26.0))
-                .padding([4, 10])
-                .on_press(Message::SelectSourceOffer(idx))
-                .style(move |_, _| button::Style {
-                    background: Some(Background::Color(if selected { CREAM } else { BG_BASE })),
-                    text_color: if selected { INK_DARK } else { TEXT_MUTED },
-                    border: subtle_border(if selected { CREAM } else { HAIRLINE }),
-                    ..Default::default()
-                }),
-            );
+        let mut alt_col = column![].spacing(6);
+        for chunk in drawer.offers.chunks(3).enumerate() {
+            let (ci, items) = chunk;
+            let mut alt_row = row![].spacing(6);
+            for (offset, offer) in items.iter().enumerate() {
+                let idx = ci * 3 + offset;
+                let selected = idx == drawer.selected_source_idx;
+                alt_row = alt_row.push(
+                    button(
+                        text(offer.provider.display_name())
+                            .size(11)
+                            .color(if selected { INK_DARK } else { TEXT_MUTED })
+                            .wrapping(Wrapping::None),
+                    )
+                    .height(Length::Fixed(26.0))
+                    .padding([4, 10])
+                    .on_press(Message::SelectSourceOffer(idx))
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(if selected { CREAM } else { BG_BASE })),
+                        text_color: if selected { INK_DARK } else { TEXT_MUTED },
+                        border: subtle_border(if selected { CREAM } else { HAIRLINE }),
+                        ..Default::default()
+                    }),
+                );
+            }
+            alt_col = alt_col.push(alt_row);
         }
         left_meta = left_meta
             .push(space::vertical().height(6))
             .push(text("SWITCH SOURCE").size(10).color(TEXT_MUTED))
-            .push(alt_row);
+            .push(alt_col);
     }
 
-    let existing_custom = state
+    let existing_custom_list: Vec<String> = state
         .yafa_state
         .custom_tags
         .get(&drawer.slug)
-        .map(|s| s.iter().cloned().collect::<Vec<_>>().join(", "))
+        .map(|s| s.iter().cloned().collect())
         .unwrap_or_default();
-    let custom_is_empty = existing_custom.is_empty();
 
-    let mut right_meta = column![
-        text("CUSTOM TAGS").size(11).color(TEXT_MUTED),
-        text(if custom_is_empty {
-            "No custom tags yet".to_string()
-        } else {
-            existing_custom
-        })
-        .size(12)
-        .color(if custom_is_empty {
-            TEXT_MUTED
-        } else {
-            TEXT_PRIMARY
-        }),
+    let mut right_meta = column![text("CUSTOM TAGS").size(11).color(TEXT_MUTED)]
+        .spacing(8)
+        .width(Length::FillPortion(1));
+
+    if existing_custom_list.is_empty() {
+        right_meta = right_meta.push(text("No custom tags yet").size(12).color(TEXT_MUTED));
+    } else {
+        let mut tag_rows = column![].spacing(6);
+        for chunk in existing_custom_list.chunks(3) {
+            let mut r = row![].spacing(6);
+            for tag in chunk {
+                r = r.push(
+                    button(
+                        text(format!("{tag} ×"))
+                            .size(11)
+                            .color(CREAM)
+                            .wrapping(Wrapping::None),
+                    )
+                    .height(Length::Fixed(24.0))
+                    .padding([3, 8])
+                    .on_press(Message::RemoveCustomTag {
+                        slug: drawer.slug.clone(),
+                        tag: tag.clone(),
+                    })
+                    .style(ghost_btn_style(false)),
+                );
+            }
+            tag_rows = tag_rows.push(r);
+        }
+        right_meta = right_meta.push(tag_rows);
+    }
+
+    right_meta = right_meta.push(
         row![
             text_input("Add custom tag…", &drawer.custom_tag_input)
                 .on_input(Message::CustomTagInputChanged)
@@ -1818,39 +2132,46 @@ fn view_overview_modal<'a>(
             .style(ghost_btn_style(false)),
         ]
         .spacing(6),
-    ]
-    .spacing(8)
-    .width(Length::FillPortion(1));
+    );
 
     if !state.yafa_state.collections.is_empty() {
-        let mut col_chips = row![].spacing(6);
-        for (col_name, members) in &state.yafa_state.collections {
-            let in_col = members.contains(&drawer.slug);
-            col_chips = col_chips.push(
-                button(
-                    text(format!("{} {col_name}", if in_col { "✓" } else { "+" }))
-                        .size(11)
-                        .color(if in_col { INK_DARK } else { TEXT_MUTED })
-                        .wrapping(Wrapping::None),
-                )
-                .height(Length::Fixed(26.0))
-                .padding([4, 10])
-                .on_press(Message::ToggleCollectionMembership {
-                    collection: col_name.clone(),
-                    slug: drawer.slug.clone(),
-                })
-                .style(move |_, _| button::Style {
-                    background: Some(Background::Color(if in_col { CREAM } else { BG_BASE })),
-                    text_color: if in_col { INK_DARK } else { TEXT_MUTED },
-                    border: subtle_border(if in_col { CREAM } else { HAIRLINE }),
-                    ..Default::default()
-                }),
-            );
+        let collections_vec: Vec<(&String, bool)> = state
+            .yafa_state
+            .collections
+            .iter()
+            .map(|(col_name, members)| (col_name, members.contains(&drawer.slug)))
+            .collect();
+        let mut col_rows = column![].spacing(6);
+        for chunk in collections_vec.chunks(3) {
+            let mut col_chips = row![].spacing(6);
+            for &(col_name, in_col) in chunk {
+                col_chips = col_chips.push(
+                    button(
+                        text(format!("{} {col_name}", if in_col { "✓" } else { "+" }))
+                            .size(11)
+                            .color(if in_col { INK_DARK } else { TEXT_MUTED })
+                            .wrapping(Wrapping::None),
+                    )
+                    .height(Length::Fixed(26.0))
+                    .padding([4, 10])
+                    .on_press(Message::ToggleCollectionMembership {
+                        collection: col_name.clone(),
+                        slug: drawer.slug.clone(),
+                    })
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(if in_col { CREAM } else { BG_BASE })),
+                        text_color: if in_col { INK_DARK } else { TEXT_MUTED },
+                        border: subtle_border(if in_col { CREAM } else { HAIRLINE }),
+                        ..Default::default()
+                    }),
+                );
+            }
+            col_rows = col_rows.push(col_chips);
         }
         right_meta = right_meta
             .push(space::vertical().height(6))
             .push(text("COLLECTIONS").size(10).color(TEXT_MUTED))
-            .push(col_chips);
+            .push(col_rows);
     }
 
     body = body
@@ -1933,6 +2254,173 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     ]
     .align_y(Alignment::Center);
 
+    let activate_on_install = state.yafa_state.preferences.activate_on_install;
+    let format_pref = state.yafa_state.preferences.format_preference;
+
+    let general_col = column![
+        text("GENERAL & INSTALLATION").size(11).color(TEXT_MUTED),
+        container(
+            column![
+                row![
+                    text("Activate fonts on install")
+                        .size(14)
+                        .color(TEXT_PRIMARY),
+                    space::horizontal(),
+                    button(
+                        container(
+                            text(if activate_on_install {
+                                "Enabled"
+                            } else {
+                                "Disabled"
+                            })
+                            .size(11)
+                            .color(if activate_on_install {
+                                INK_DARK
+                            } else {
+                                TEXT_MUTED
+                            })
+                            .wrapping(Wrapping::None),
+                        )
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                    )
+                    .width(Length::Fixed(80.0))
+                    .height(Length::Fixed(28.0))
+                    .padding(0)
+                    .on_press(Message::ToggleActivateOnInstall)
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(if activate_on_install {
+                            CREAM
+                        } else {
+                            BG_BASE
+                        })),
+                        text_color: if activate_on_install {
+                            INK_DARK
+                        } else {
+                            TEXT_MUTED
+                        },
+                        border: subtle_border(if activate_on_install {
+                            CREAM
+                        } else {
+                            HAIRLINE
+                        }),
+                        ..Default::default()
+                    }),
+                ]
+                .align_y(Alignment::Center),
+                text("Automatically activate newly installed fonts in the OS so they appear in design apps right away.")
+                    .size(11)
+                    .color(TEXT_MUTED),
+            ]
+            .spacing(6),
+        )
+        .width(Length::Fill)
+        .padding(14)
+        .style(|_| container::Style {
+            background: Some(Background::Color(BG_BASE)),
+            border: hairline_border(HAIRLINE),
+            ..Default::default()
+        }),
+        container(
+            column![
+                row![
+                    text("Preferred download format")
+                        .size(14)
+                        .color(TEXT_PRIMARY),
+                    space::horizontal(),
+                    row![
+                        button(
+                            container(
+                                text("Variable")
+                                    .size(11)
+                                    .color(if format_pref == FormatPreference::VariablePreferred {
+                                        INK_DARK
+                                    } else {
+                                        TEXT_MUTED
+                                    })
+                                    .wrapping(Wrapping::None),
+                            )
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                        )
+                        .width(Length::Fixed(72.0))
+                        .height(Length::Fixed(28.0))
+                        .padding(0)
+                        .on_press(Message::SetFormatPreference(
+                            FormatPreference::VariablePreferred
+                        ))
+                        .style(move |_, _| {
+                            let active = format_pref == FormatPreference::VariablePreferred;
+                            button::Style {
+                                background: Some(Background::Color(if active {
+                                    CREAM
+                                } else {
+                                    BG_BASE
+                                })),
+                                text_color: if active { INK_DARK } else { TEXT_MUTED },
+                                border: subtle_border(if active { CREAM } else { HAIRLINE }),
+                                ..Default::default()
+                            }
+                        }),
+                        button(
+                            container(
+                                text("Static")
+                                    .size(11)
+                                    .color(if format_pref == FormatPreference::StaticPreferred {
+                                        INK_DARK
+                                    } else {
+                                        TEXT_MUTED
+                                    })
+                                    .wrapping(Wrapping::None),
+                            )
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                        )
+                        .width(Length::Fixed(64.0))
+                        .height(Length::Fixed(28.0))
+                        .padding(0)
+                        .on_press(Message::SetFormatPreference(
+                            FormatPreference::StaticPreferred
+                        ))
+                        .style(move |_, _| {
+                            let active = format_pref == FormatPreference::StaticPreferred;
+                            button::Style {
+                                background: Some(Background::Color(if active {
+                                    CREAM
+                                } else {
+                                    BG_BASE
+                                })),
+                                text_color: if active { INK_DARK } else { TEXT_MUTED },
+                                border: subtle_border(if active { CREAM } else { HAIRLINE }),
+                                ..Default::default()
+                            }
+                        }),
+                    ]
+                    .spacing(6),
+                ]
+                .align_y(Alignment::Center),
+                text("Prefer variable or static font files when online providers offer both.")
+                    .size(11)
+                    .color(TEXT_MUTED),
+            ]
+            .spacing(6),
+        )
+        .width(Length::Fill)
+        .padding(14)
+        .style(|_| container::Style {
+            background: Some(Background::Color(BG_BASE)),
+            border: hairline_border(HAIRLINE),
+            ..Default::default()
+        }),
+    ]
+    .spacing(10);
+
     let mut providers_col = column![
         text("ONLINE FONT PROVIDERS").size(11).color(TEXT_MUTED),
         text("Toggle sources individually. Tag compatibility indicates whether mood and style tags work consistently in yafa.")
@@ -2009,18 +2497,41 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         .map(|p| p.root.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Not configured".to_string());
 
+    let mut library_row = row![
+        column![
+            text("LIBRARY FOLDER").size(10).color(TEXT_MUTED),
+            text(library_info).size(12).color(TEXT_PRIMARY),
+        ]
+        .spacing(4)
+        .width(Length::Fill),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    if let Some(paths) = &state.paths {
+        library_row = library_row.push(
+            button(
+                text("Reveal Folder")
+                    .size(11)
+                    .color(TEXT_PRIMARY)
+                    .wrapping(Wrapping::None),
+            )
+            .height(Length::Fixed(28.0))
+            .padding([4, 12])
+            .on_press(Message::RevealPath(paths.root.clone()))
+            .style(ghost_btn_style(false)),
+        );
+    }
+
     let modal_card = opaque(
         mouse_area(
             container(scrollable(
                 container(
                     column![
                         header,
+                        general_col,
                         providers_col,
-                        column![
-                            text("LIBRARY FOLDER").size(10).color(TEXT_MUTED),
-                            text(library_info).size(12).color(TEXT_PRIMARY),
-                        ]
-                        .spacing(4),
+                        library_row,
                         row![
                             space::horizontal(),
                             button(
@@ -2139,6 +2650,37 @@ fn transparent_btn_style() -> impl Fn(&iced::Theme, button::Status) -> button::S
         background: None,
         text_color: TEXT_PRIMARY,
         ..Default::default()
+    }
+}
+
+fn card_action_btn_style(
+    hover_border: Color,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        if matches!(status, button::Status::Hovered | button::Status::Pressed) {
+            button::Style {
+                background: Some(Background::Color(BG_ELEVATED)),
+                text_color: hover_border,
+                border: subtle_border(hover_border),
+                ..Default::default()
+            }
+        } else {
+            button::Style {
+                background: None,
+                text_color: TEXT_PRIMARY,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+fn truncate_label(input: &str, max_chars: usize) -> String {
+    let mut chars = input.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{}…", prefix.trim_end())
+    } else {
+        prefix
     }
 }
 

@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
 
 use serde::{Deserialize, Serialize};
 
@@ -82,6 +85,8 @@ pub struct UserPreferences {
     pub format_preference: FormatPreference,
     #[serde(default = "default_true")]
     pub commercial_safe_only: bool,
+    #[serde(default = "default_true")]
+    pub activate_on_install: bool,
     #[serde(default = "default_preview_cache_max_mb")]
     pub preview_cache_max_mb: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +112,7 @@ impl Default for UserPreferences {
         Self {
             format_preference: FormatPreference::default(),
             commercial_safe_only: true,
+            activate_on_install: true,
             preview_cache_max_mb: default_preview_cache_max_mb(),
             sample_text: None,
             disabled_providers: BTreeSet::new(),
@@ -186,6 +192,16 @@ impl YafaState {
                 .entry(slug.to_string())
                 .or_default()
                 .insert(normalized);
+        }
+    }
+
+    pub fn remove_custom_tag(&mut self, slug: &str, tag: &str) {
+        let normalized = normalize_tag(tag);
+        if let Some(tags) = self.custom_tags.get_mut(slug) {
+            tags.remove(&normalized);
+            if tags.is_empty() {
+                self.custom_tags.remove(slug);
+            }
         }
     }
 
@@ -415,10 +431,16 @@ fn write_toml_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "config.toml".to_string());
-    let tmp_path = parent.join(format!(".{filename}.tmp-{}", std::process::id()));
+    let nonce = ATOMIC_WRITE_NONCE.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".{filename}.tmp-{}-{nonce}",
+        std::process::id()
+    ));
 
     fs::write(&tmp_path, rendered.as_bytes()).map_err(|e| YafaError::io(&tmp_path, e))?;
     if let Err(err) = fs::rename(&tmp_path, path) {
+        // On Windows, a concurrent reader (or antivirus scan) can momentarily block rename;
+        // clean up temp file and surface error cleanly if replacement still fails.
         let _ = fs::remove_file(&tmp_path);
         return Err(YafaError::io(path, err));
     }

@@ -350,6 +350,7 @@ mod tests {
             source_name: "Google Fonts".into(),
             source_url: None,
             source_view: NavView::BrowseOnline,
+            system_origin: None,
             popularity_score: None,
             date_added: None,
             updated_at: 0,

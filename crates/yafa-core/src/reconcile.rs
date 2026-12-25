@@ -17,6 +17,7 @@ use crate::paths::{YafaPaths, normalize_rel_path};
 #[derive(Debug, Default, Clone)]
 pub struct ReconcileReport {
     pub ingested_files: Vec<PathBuf>,
+    pub ingested_families: BTreeSet<String>,
     pub indexed_new_or_updated: usize,
     pub unchanged_skipped: usize,
     pub removed_files: Vec<String>,
@@ -252,13 +253,28 @@ pub fn reconcile_startup(
 
     // Ensure dirty families (and any families with custom tags in `yafa.toml`) have synced
     // `local_families` + `families_fts` rows.
+    for slug in state.custom_tags.keys() {
+        if populated_families.contains(slug) {
+            dirty_families.insert(slug.clone());
+        }
+    }
     for slug in dirty_families {
         if populated_families.contains(&slug) {
             refresh_family_record(paths, db, state, &slug)?;
         }
     }
 
-    // 5. Clean stale `active` entries from `yafa.toml`.
+    // 5. Auto-activate newly ingested families when enabled in preferences.
+    if state.preferences.activate_on_install && !report.ingested_families.is_empty() {
+        for slug in &report.ingested_families {
+            if populated_families.contains(slug) && !state.active.contains_key(slug) {
+                state.set_family_active(slug, true);
+                report.state_modified = true;
+            }
+        }
+    }
+
+    // 6. Clean stale `active` entries from `yafa.toml`.
     let existing_family_set: HashSet<String> = populated_families.into_iter().collect();
     let removed_active = state.remove_missing_files(&seen_rel_paths, &existing_family_set);
     if !removed_active.is_empty() {
@@ -319,6 +335,9 @@ fn ingest_top_level_entries(
 
         let had_collisions = !ingest_report.collisions.is_empty();
         report.ingested_files.extend(ingest_report.installed_files);
+        report
+            .ingested_families
+            .extend(ingest_report.touched_families);
         report.duplicates_skipped += ingest_report.duplicates_skipped;
         report.collisions.extend(ingest_report.collisions);
         report.notices.extend(ingest_report.notices);

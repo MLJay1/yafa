@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use yafa_core::{FontFormat, FontStyle};
+use yafa_core::{AxisInfo, FontFormat, FontStyle};
 
 use crate::error::Result;
 
@@ -45,16 +45,40 @@ pub struct SyncReport {
     pub pending_cleanup_cleared: usize,
 }
 
+/// Distinguishes built-in OS fonts from unmanaged fonts installed by the user or third-party apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SystemFontOrigin {
+    /// Built-in font shipped with the operating system (e.g. Windows TrustedInstaller fonts,
+    /// Linux distro `/usr/share/fonts`).
+    OsBundled,
+    /// Pre-existing or unmanaged font installed outside `yafa` by the user or third-party apps
+    /// (e.g. Windows per-user Fonts folder or non-OS fonts in `C:\Windows\Fonts`; Linux user/local fonts).
+    UserInstalled,
+}
+
+impl SystemFontOrigin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OsBundled => "OS System",
+            Self::UserInstalled => "User Installed",
+        }
+    }
+}
+
 /// Read-only font discovered from the host OS.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SystemFontEntry {
     pub family_name: String,
     pub subfamily_name: String,
+    pub designer: Option<String>,
+    pub foundry: Option<String>,
     pub path: PathBuf,
     pub format: FontFormat,
     pub is_variable: bool,
+    pub axes: Vec<AxisInfo>,
     pub weight: u16,
     pub style: FontStyle,
+    pub origin: SystemFontOrigin,
 }
 
 /// Cross-platform OS font activation and read-only system font discovery interface.

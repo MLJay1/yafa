@@ -24,7 +24,9 @@ use yafa_sources::{
     download_offer_bundle, ingest_downloaded_bundle, load_merged_catalog,
 };
 
-use crate::state::{AppEffect, AppState, LibrarySnapshot, Message, SpecimenBitmap, apply_message};
+use crate::state::{
+    AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, SpecimenBitmap, apply_message,
+};
 use crate::theme::app_theme;
 use crate::view;
 
@@ -36,6 +38,9 @@ pub struct YafaApp {
     renderer: Arc<FontRenderer>,
     http: Arc<ReqwestHttpClient>,
     preview_semaphore: Arc<Semaphore>,
+    /// Serializes `yafa.toml` writes, `cache.db` reconciliation, and OS font activation
+    /// so rapid toggles and installs never race or overwrite newer state.
+    state_sync_lock: Arc<tokio::sync::Mutex<()>>,
     latest_render_epoch: Arc<AtomicU64>,
     search_input_id: Id,
     card_preview_input_id: Id,
@@ -53,6 +58,7 @@ impl YafaApp {
         let renderer = Arc::new(FontRenderer::default());
         let http = Arc::new(ReqwestHttpClient::new().expect("create HTTP client"));
         let preview_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_PREVIEWS));
+        let state_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
         let search_input_id = Id::unique();
         let card_preview_input_id = Id::unique();
         let scrollable_id = Id::unique();
@@ -88,6 +94,7 @@ impl YafaApp {
             renderer,
             http,
             preview_semaphore,
+            state_sync_lock,
             latest_render_epoch,
             search_input_id,
             card_preview_input_id,
@@ -179,13 +186,22 @@ impl YafaApp {
                     ));
                 }
             }
-            Message::OpenDrawer(slug) => {
+            Message::OpenDrawer(id_or_slug) => {
                 self.drawer_handle = self
                     .state
                     .cached_cards
                     .iter()
-                    .find(|c| c.slug == *slug)
+                    .find(|c| c.id == *id_or_slug)
+                    .or_else(|| {
+                        self.state
+                            .cached_cards
+                            .iter()
+                            .find(|c| c.slug == *id_or_slug)
+                    })
                     .and_then(|c| self.card_handles.get(&c.id).cloned());
+                self.glyph_handle = None;
+            }
+            Message::SelectModalStyle(_) | Message::SelectSourceOffer(_) => {
                 self.glyph_handle = None;
             }
             Message::CloseDrawer => {
@@ -250,21 +266,27 @@ impl YafaApp {
                 },
                 Message::FolderPicked,
             ),
-            AppEffect::BootstrapLibrary(root) => Task::perform(
-                async move {
-                    tokio::task::spawn_blocking(move || bootstrap_library_sync(root, true))
-                        .await
-                        .expect("bootstrap task panicked")
-                },
-                |snap| Message::LibraryReloaded(Box::new(snap)),
-            ),
+            AppEffect::BootstrapLibrary(root) => {
+                let lock = Arc::clone(&self.state_sync_lock);
+                Task::perform(
+                    async move {
+                        let _guard = lock.lock().await;
+                        tokio::task::spawn_blocking(move || bootstrap_library_sync(root, true))
+                            .await
+                            .expect("bootstrap task panicked")
+                    },
+                    |snap| Message::LibraryReloaded(Box::new(snap)),
+                )
+            }
             AppEffect::ReloadLibrary => {
                 let Some(paths) = self.state.paths.clone() else {
                     return Task::none();
                 };
                 let root = paths.root;
+                let lock = Arc::clone(&self.state_sync_lock);
                 Task::perform(
                     async move {
+                        let _guard = lock.lock().await;
                         tokio::task::spawn_blocking(move || bootstrap_library_sync(root, false))
                             .await
                             .expect("reload task panicked")
@@ -318,8 +340,10 @@ impl YafaApp {
 
                         // 2. Fetch all enabled providers concurrently instead of serially!
                         let mut join_set = tokio::task::JoinSet::new();
+                        let mut attempted_count = 0usize;
                         for provider in enabled_providers {
                             let pid = provider.id();
+                            let pname = provider.display_name().to_string();
                             let existing = existing_states.get(pid).cloned();
                             if !force
                                 && let Some(st) = &existing
@@ -327,6 +351,7 @@ impl YafaApp {
                             {
                                 continue;
                             }
+                            attempted_count += 1;
                             let headers = HttpRequestHeaders {
                                 if_none_match: existing.as_ref().and_then(|s| s.etag.clone()),
                                 if_modified_since: existing
@@ -337,7 +362,7 @@ impl YafaApp {
                             join_set.spawn(async move {
                                 let res =
                                     provider.fetch_catalog(http_clone.as_ref(), &headers).await;
-                                (pid.to_string(), headers, res)
+                                (pid.to_string(), pname, headers, res)
                             });
                         }
 
@@ -352,18 +377,46 @@ impl YafaApp {
                         tokio::task::spawn_blocking(move || {
                             let mut db =
                                 CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
-                            for (pid, headers, res) in fetched {
-                                if let Ok(fetch_result) = res {
-                                    let _ = commit_provider_fetch_result(
-                                        &mut db,
-                                        &pid,
-                                        &headers,
-                                        fetch_result,
-                                        now,
-                                    );
+                            let mut failed_providers = Vec::new();
+                            let mut first_err: Option<String> = None;
+                            for (pid, pname, headers, res) in fetched {
+                                match res {
+                                    Ok(fetch_result) => {
+                                        if let Err(err) = commit_provider_fetch_result(
+                                            &mut db,
+                                            &pid,
+                                            &headers,
+                                            fetch_result,
+                                            now,
+                                        ) {
+                                            failed_providers.push(pname);
+                                            if first_err.is_none() {
+                                                first_err = Some(err.to_string());
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        failed_providers.push(pname);
+                                        if first_err.is_none() {
+                                            first_err = Some(err.to_string());
+                                        }
+                                    }
                                 }
                             }
-                            load_merged_catalog(&db, &yafa_state).map_err(|e| e.to_string())
+                            let families =
+                                load_merged_catalog(&db, &yafa_state).map_err(|e| e.to_string())?;
+                            if attempted_count > 0
+                                && failed_providers.len() == attempted_count
+                                && families.is_empty()
+                            {
+                                return Err(first_err.unwrap_or_else(|| {
+                                    "all catalog providers failed to sync".to_string()
+                                }));
+                            }
+                            Ok(CatalogSyncResult {
+                                families,
+                                failed_providers,
+                            })
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -371,11 +424,16 @@ impl YafaApp {
                     Message::CatalogSynced,
                 )
             }
-            AppEffect::InstallOffer { slug, offer } => {
+            AppEffect::InstallOffer {
+                slug,
+                offer,
+                activate_on_install,
+            } => {
                 let Some(paths) = self.state.paths.clone() else {
                     return Task::none();
                 };
                 let http = Arc::clone(&self.http);
+                let lock = Arc::clone(&self.state_sync_lock);
                 let pref = self.state.yafa_state.preferences.format_preference;
                 let slug_inner = slug.clone();
                 Task::perform(
@@ -383,8 +441,10 @@ impl YafaApp {
                         let bundle = download_offer_bundle(&offer, http.as_ref(), pref)
                             .await
                             .map_err(|e| e.to_string())?;
+                        let _guard = lock.lock().await;
                         tokio::task::spawn_blocking(move || {
-                            let db = CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
+                            let mut db =
+                                CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
                             let report = ingest_downloaded_bundle(
                                 &bundle,
                                 &offer,
@@ -393,10 +453,66 @@ impl YafaApp {
                                 CollisionPolicy::Prompt,
                             )
                             .map_err(|e| e.to_string())?;
-                            Ok(format!(
-                                "Installed {} file(s) for '{slug_inner}'.",
-                                report.installed_files.len()
-                            ))
+
+                            let mut yafa_state =
+                                YafaState::load_or_default(&paths.state_file).unwrap_or_default();
+                            // Index newly written font files immediately in cache.db before OS sync.
+                            let reconcile = reconcile_startup(
+                                &paths,
+                                &mut db,
+                                &mut yafa_state,
+                                CollisionPolicy::Prompt,
+                            )
+                            .map_err(|e| e.to_string())?;
+
+                            let mut state_dirty = reconcile.state_modified;
+                            let mut activated_count = 0usize;
+                            if activate_on_install {
+                                if !report.touched_families.is_empty() {
+                                    for fam_slug in &report.touched_families {
+                                        yafa_state.set_family_active(fam_slug, true);
+                                        state_dirty = true;
+                                    }
+                                } else if db
+                                    .get_family_detail(&slug_inner)
+                                    .ok()
+                                    .flatten()
+                                    .is_some()
+                                {
+                                    yafa_state.set_family_active(&slug_inner, true);
+                                    state_dirty = true;
+                                }
+                            }
+
+                            if state_dirty {
+                                yafa_state.save(&paths.state_file).map_err(|e| e.to_string())?;
+                            }
+
+                            if activate_on_install {
+                                let manager =
+                                    PlatformFontManager::new().map_err(|e| e.to_string())?;
+                                let sync_rep =
+                                    sync_active_fonts(&manager, &paths, &db, &yafa_state)
+                                        .map_err(|e| e.to_string())?;
+                                activated_count = sync_rep.activated;
+                            }
+
+                            let count = report.installed_files.len();
+                            if activate_on_install {
+                                if activated_count > 0 {
+                                    Ok(format!(
+                                        "Installed & activated {count} file(s) for '{slug_inner}'."
+                                    ))
+                                } else {
+                                    Ok(format!(
+                                        "Installed {count} file(s) for '{slug_inner}' (active)."
+                                    ))
+                                }
+                            } else {
+                                Ok(format!(
+                                    "Installed {count} file(s) for '{slug_inner}' (inactive)."
+                                ))
+                            }
                         })
                         .await
                         .map_err(|e| e.to_string())?
@@ -412,19 +528,29 @@ impl YafaApp {
                     return Task::none();
                 };
                 let yafa_state = self.state.yafa_state.clone();
+                let lock = Arc::clone(&self.state_sync_lock);
                 Task::perform(
                     async move {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = yafa_state.save(&paths.state_file);
-                            if let (Ok(db), Ok(manager)) =
-                                (CacheDb::open(&paths.cache_db), PlatformFontManager::new())
-                            {
-                                let _ = sync_active_fonts(&manager, &paths, &db, &yafa_state);
-                            }
+                        let _guard = lock.lock().await;
+                        tokio::task::spawn_blocking(move || {
+                            yafa_state
+                                .save(&paths.state_file)
+                                .map_err(|e| format!("Failed to save state: {e}"))?;
+                            let db = CacheDb::open(&paths.cache_db)
+                                .map_err(|e| format!("Failed to open cache DB: {e}"))?;
+                            let manager = PlatformFontManager::new()
+                                .map_err(|e| format!("OS font manager error: {e}"))?;
+                            sync_active_fonts(&manager, &paths, &db, &yafa_state)
+                                .map_err(|e| format!("OS font sync failed: {e}"))?;
+                            Ok::<(), String>(())
                         })
-                        .await;
+                        .await
+                        .map_err(|e| format!("Sync task failed: {e}"))?
                     },
-                    |_| Message::Noop,
+                    |res| match res {
+                        Ok(()) => Message::Noop,
+                        Err(err) => Message::SyncFailed(err),
+                    },
                 )
             }
             AppEffect::SaveStateOnly => {
@@ -432,14 +558,22 @@ impl YafaApp {
                     return Task::none();
                 };
                 let yafa_state = self.state.yafa_state.clone();
+                let lock = Arc::clone(&self.state_sync_lock);
                 Task::perform(
                     async move {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = yafa_state.save(&paths.state_file);
+                        let _guard = lock.lock().await;
+                        tokio::task::spawn_blocking(move || {
+                            yafa_state
+                                .save(&paths.state_file)
+                                .map_err(|e| format!("Failed to save settings: {e}"))
                         })
-                        .await;
+                        .await
+                        .map_err(|e| format!("Save task failed: {e}"))?
                     },
-                    |_| Message::Noop,
+                    |res| match res {
+                        Ok(()) => Message::Noop,
+                        Err(err) => Message::SyncFailed(err),
+                    },
                 )
             }
             AppEffect::RenderCardSpecimen {

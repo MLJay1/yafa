@@ -115,3 +115,34 @@ fn family_manifest_round_trip() {
     let loaded = FamilyManifest::load(&path).expect("load manifest");
     assert_eq!(loaded, manifest);
 }
+
+#[test]
+fn activate_on_install_defaults_true_and_round_trips_and_custom_tag_removal() {
+    let tmp = TempDir::new().unwrap();
+    let state_path = tmp.path().join("yafa.toml");
+
+    // Older yafa.toml without activate_on_install should default to true.
+    std::fs::write(
+        &state_path,
+        "schema_version = 1\n[preferences]\ncommercial_safe_only = true\n",
+    )
+    .unwrap();
+    let loaded_legacy = YafaState::load(&state_path).expect("load legacy state");
+    assert!(loaded_legacy.preferences.activate_on_install);
+
+    // Explicitly toggling to false persists cleanly.
+    let mut state = YafaState::default();
+    assert!(state.preferences.activate_on_install);
+    state.preferences.activate_on_install = false;
+    state.add_custom_tag("inter", "Editorial");
+    state.add_custom_tag("inter", "Clean");
+    state.remove_custom_tag("inter", "editorial");
+    assert!(!state.custom_tags["inter"].contains("editorial"));
+    assert!(state.custom_tags["inter"].contains("clean"));
+    state.remove_custom_tag("inter", "clean");
+    assert!(!state.custom_tags.contains_key("inter"));
+
+    state.save(&state_path).unwrap();
+    let loaded = YafaState::load(&state_path).unwrap();
+    assert!(!loaded.preferences.activate_on_install);
+}

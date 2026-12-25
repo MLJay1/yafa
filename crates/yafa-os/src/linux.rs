@@ -14,7 +14,7 @@ use crate::error::{OsError, Result};
 use crate::sync::remove_dir_if_empty;
 use crate::types::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    SystemFontEntry,
+    SystemFontEntry, SystemFontOrigin,
 };
 
 /// Linux font activation manager using symlinks under `~/.local/share/fonts/yafa/`
@@ -209,15 +209,20 @@ impl OsFontManager for LinuxFontManager {
             let Ok(faces) = parse_font_file(&path) else {
                 continue;
             };
+            let origin = classify_linux_font_origin(&path);
             for face in faces {
                 results.push(SystemFontEntry {
                     family_name: face.family_name,
                     subfamily_name: face.subfamily_name,
+                    designer: face.designer,
+                    foundry: face.manufacturer,
                     path: path.clone(),
                     format: face.format,
                     is_variable: face.is_variable,
+                    axes: face.axes,
                     weight: face.weight,
                     style: face.style,
+                    origin,
                 });
             }
         }
@@ -249,5 +254,17 @@ impl OsFontManager for LinuxFontManager {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(OsError::io("fc-cache", err)),
         }
+    }
+}
+
+fn classify_linux_font_origin(path: &Path) -> SystemFontOrigin {
+    if path.starts_with("/usr/share/fonts")
+        || path.starts_with("/lib/fonts")
+        || path.starts_with("/usr/lib/fonts")
+        || path.starts_with("/system/fonts")
+    {
+        SystemFontOrigin::OsBundled
+    } else {
+        SystemFontOrigin::UserInstalled
     }
 }

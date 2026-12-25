@@ -253,3 +253,50 @@ fn deletion_prunes_sqlite_fts_and_stale_active_entries() {
     assert!(!state.active.contains_key("temporary-serif"));
     assert!(db.list_all_families().unwrap().is_empty());
 }
+
+#[test]
+fn reconcile_respects_activate_on_install_preference_and_syncs_custom_tags() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+
+    let font_a = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Auto Active Sans")
+            .with_subfamily("Regular"),
+    );
+    let font_b = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Manual Inactive Sans")
+            .with_subfamily("Regular"),
+    );
+
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+    assert!(state.preferences.activate_on_install);
+
+    // With activate_on_install = true (default), newly ingested inbox font activates automatically.
+    fs::write(paths.inbox.join("AutoActive.ttf"), &font_a).unwrap();
+    let rep_a = reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+    assert!(rep_a.state_modified);
+    assert!(state.active.contains_key("auto-active-sans"));
+
+    // With activate_on_install = false, newly ingested inbox font stays inactive.
+    state.preferences.activate_on_install = false;
+    fs::write(paths.inbox.join("ManualInactive.ttf"), &font_b).unwrap();
+    let rep_b = reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+    assert!(!state.active.contains_key("manual-inactive-sans"));
+    assert_eq!(rep_b.ingested_families.len(), 1);
+
+    // Adding a custom tag in yafa.toml should sync into FTS on next reconcile even without file changes.
+    state.add_custom_tag("auto-active-sans", "brand-hero");
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+    let hits = db
+        .search_local_families(&yafa_core::SearchQuery {
+            text: Some("brand".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].slug, "auto-active-sans");
+}

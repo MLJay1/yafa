@@ -11,8 +11,8 @@ mod windows_tests {
         CacheDb, CollisionPolicy, FontFormat, YafaPaths, YafaState, reconcile_startup,
     };
     use yafa_os::{
-        ActivationTarget, OsFontManager, WindowsFontManager, is_font_family_loaded_in_gdi,
-        process_pending_cleanup, sync_active_fonts,
+        ActivationTarget, OsFontManager, SystemFontOrigin, WindowsFontManager,
+        is_font_family_loaded_in_gdi, process_pending_cleanup, sync_active_fonts,
     };
 
     static TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -458,6 +458,21 @@ mod windows_tests {
         assert_eq!(sync2.pending_cleanup_recorded, 1);
         assert_eq!(db.list_pending_cleanup().unwrap().len(), 1);
 
+        // Re-activating while the file is still locked in pending_cleanup should cancel cleanup
+        // and re-register the font cleanly with Windows GDI.
+        state.set_family_active(&slug, true);
+        let sync_reactivate =
+            sync_active_fonts(&manager, &paths, &db, &state).expect("sync reactivate");
+        assert_eq!(sync_reactivate.activated, 1);
+        assert!(db.list_pending_cleanup().unwrap().is_empty());
+        assert!(is_font_family_loaded_in_gdi(&family_name));
+
+        // Deactivate again while still locked so we can verify pending_cleanup deletes after unlock.
+        state.set_family_active(&slug, false);
+        let sync3 = sync_active_fonts(&manager, &paths, &db, &state).expect("sync deactivate 2");
+        assert_eq!(sync3.pending_cleanup_recorded, 1);
+        assert_eq!(db.list_pending_cleanup().unwrap().len(), 1);
+
         // Once the app closes and releases the lock, pending_cleanup deletes the copy cleanly.
         drop(lock_handle);
         let cleared = process_pending_cleanup(&db).expect("process pending cleanup");
@@ -467,7 +482,7 @@ mod windows_tests {
     }
 
     #[test]
-    fn windows_discover_system_fonts_excludes_yafa_dir() {
+    fn windows_discover_system_fonts_excludes_yafa_dir_and_classifies_origins() {
         let tmp = TempDir::new().unwrap();
         let reg_guard = TestRegistryGuard::new();
         let active_dir = tmp.path().join("os-fonts").join("yafa");
@@ -479,6 +494,22 @@ mod windows_tests {
             "expected at least one Windows system font"
         );
         assert!(fonts.iter().all(|f| !f.path.starts_with(&active_dir)));
+
+        // Every Windows install has OS-bundled fonts (e.g. Arial / Segoe UI) owned by TrustedInstaller.
+        let os_bundled: Vec<_> = fonts
+            .iter()
+            .filter(|f| f.origin == SystemFontOrigin::OsBundled)
+            .collect();
+        assert!(
+            !os_bundled.is_empty(),
+            "expected OS-bundled Windows fonts classified as OsBundled"
+        );
+        assert!(
+            os_bundled
+                .iter()
+                .all(|f| f.path.to_string_lossy().to_ascii_lowercase().contains("\\fonts\\")),
+            "OS-bundled fonts must reside in Windows Fonts directory"
+        );
     }
 }
 

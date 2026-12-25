@@ -9,7 +9,7 @@ pub mod view;
 pub use runtime::YafaApp;
 pub use search::score_card;
 pub use state::{
-    AppEffect, AppState, CanvasTheme, CardPreviewState, CardSpecimen, DrawerState, FontCardItem,
-    LibrarySnapshot, Message, NavView, PreviewStyleOption, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, apply_message,
+    AppEffect, AppState, CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult,
+    DrawerState, FontCardItem, LibrarySnapshot, Message, NavView, PreviewStyleOption,
+    SamplePreset, Screen, SortOrder, SpecimenBitmap, SystemOriginFilter, apply_message,
 };

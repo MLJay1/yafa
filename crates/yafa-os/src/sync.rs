@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -46,10 +46,7 @@ pub fn sync_active_fonts(
     db: &CacheDb,
     state: &YafaState,
 ) -> Result<SyncReport> {
-    let mut report = SyncReport {
-        pending_cleanup_cleared: process_pending_cleanup(db)?,
-        ..Default::default()
-    };
+    let mut report = SyncReport::default();
 
     // Resolve desired active `(family_slug, filename)` -> `ActivationTarget`.
     let mut desired: BTreeMap<(String, String), ActivationTarget> = BTreeMap::new();
@@ -97,9 +94,35 @@ pub fn sync_active_fonts(
         .map(|entry| ((entry.family_slug.clone(), entry.filename.clone()), entry))
         .collect();
 
+    // Any file still present on disk ONLY because it was locked during a previous deactivation
+    // (listed in `pending_cleanup`) is NOT actually registered in the OS anymore. If the user
+    // re-activates it, cancel its pending cleanup and include it in `to_activate`.
+    let pending_set: HashSet<String> = db.list_pending_cleanup()?.into_iter().collect();
+    let mut reactivated_from_pending: HashSet<(String, String)> = HashSet::new();
+    for (key, entry) in &current_map {
+        let active_str = entry.active_path.to_string_lossy();
+        if desired.contains_key(key) && pending_set.contains(active_str.as_ref()) {
+            db.remove_pending_cleanup(active_str.as_ref())?;
+            reactivated_from_pending.insert(key.clone());
+        }
+    }
+
+    report.pending_cleanup_cleared = process_pending_cleanup(db)?;
+
+    // Refresh current_map if pending cleanup deleted stale files.
+    let current_map: HashMap<(String, String), _> = if report.pending_cleanup_cleared > 0 {
+        manager
+            .list_active_managed()?
+            .into_iter()
+            .map(|entry| ((entry.family_slug.clone(), entry.filename.clone()), entry))
+            .collect()
+    } else {
+        current_map
+    };
+
     let to_activate: Vec<ActivationTarget> = desired
         .iter()
-        .filter(|(key, _)| !current_map.contains_key(*key))
+        .filter(|(key, _)| !current_map.contains_key(*key) || reactivated_from_pending.contains(*key))
         .map(|(_, target)| target.clone())
         .collect();
 
