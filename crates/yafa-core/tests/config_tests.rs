@@ -105,6 +105,7 @@ fn family_manifest_round_trip() {
         source: Some("fontshare".to_string()),
         source_url: Some("https://www.fontshare.com/fonts/clash-display".to_string()),
         designer: Some("Indian Type Foundry".to_string()),
+        foundry: Some("Indian Type Foundry".to_string()),
         license: LicenseKind::ItfFree,
         license_text_file: Some("LICENSE.txt".to_string()),
         tags: BTreeSet::from(["display".to_string(), "modern".to_string()]),

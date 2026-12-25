@@ -14,15 +14,18 @@ pub use dedupe::{designers_similar, filter_catalog, merge_catalog_entries};
 pub use error::{Result, SourceError};
 pub use http::{BoxFuture, HttpClient, HttpRequestHeaders, HttpResponse, ReqwestHttpClient};
 pub use model::{
-    CatalogEntry, CatalogFilter, CatalogStyle, FontSourceOffer, LocalStatus, MergedCatalogFamily,
-    ProviderKind, source_priority,
+    ALL_PROVIDERS, CatalogEntry, CatalogFilter, CatalogStyle, FontSourceOffer, LocalStatus,
+    MergedCatalogFamily, ProviderInfo, ProviderKind, ProviderTagSupport, canonicalize_tags,
+    provider_info, source_priority,
 };
 pub use preview_cache::PreviewCache;
 pub use provider::{FontProvider, ProviderFetchResult};
 pub use providers::{
-    FontSquirrelProvider, FontshareProvider, GoogleFontsProvider, IndieFoundriesProvider,
+    FontSquirrelProvider, FontshareProvider, FontsourceProvider, GoogleFontsProvider,
+    IndieFoundriesProvider, NerdFontsProvider,
 };
 pub use sync::{
-    DEFAULT_CATALOG_TTL_SECS, ProviderSyncOutcome, ProviderSyncStatus, SyncOptions, install_offer,
-    load_merged_catalog, sync_all_providers, sync_provider,
+    DEFAULT_CATALOG_TTL_SECS, DownloadedBundle, ProviderSyncOutcome, ProviderSyncStatus,
+    SyncOptions, commit_provider_fetch_result, download_offer_bundle, ingest_downloaded_bundle,
+    install_offer, install_offer_bytes, load_merged_catalog, sync_all_providers, sync_provider,
 };

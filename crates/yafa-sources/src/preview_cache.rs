@@ -1,6 +1,9 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 use crate::error::{Result, SourceError};
 use crate::http::{HttpClient, HttpRequestHeaders};
@@ -37,11 +40,31 @@ impl PreviewCache {
         Some(path)
     }
 
-    /// Stores `bytes` under `key` and evicts oldest entries until total cache size `<= max_bytes`.
+    /// Removes a cached entry (e.g. if a cached preview file turns out to be corrupted).
+    pub fn remove(&self, key: &str) {
+        let path = self.entry_path(key);
+        let _ = fs::remove_file(path);
+    }
+
+    /// Stores `bytes` under `key` atomically (temp write + rename) and evicts oldest
+    /// entries until total cache size `<= max_bytes`.
     pub fn put(&self, key: &str, bytes: &[u8]) -> Result<PathBuf> {
         fs::create_dir_all(&self.dir).map_err(|e| SourceError::io(&self.dir, e))?;
         let path = self.entry_path(key);
-        fs::write(&path, bytes).map_err(|e| SourceError::io(&path, e))?;
+        let nonce = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = self.dir.join(format!(
+            ".{}.{}.{nonce}.tmp",
+            std::process::id(),
+            fnv1a_64(key.as_bytes())
+        ));
+        fs::write(&tmp_path, bytes).map_err(|e| SourceError::io(&tmp_path, e))?;
+        if fs::rename(&tmp_path, &path).is_err() {
+            // Fallback on Windows if another reader momentarily has `path` open.
+            let _ = fs::remove_file(&tmp_path);
+            if !path.is_file() {
+                fs::write(&path, bytes).map_err(|e| SourceError::io(&path, e))?;
+            }
+        }
         self.evict_over_limit(&path)?;
         Ok(path)
     }
@@ -62,6 +85,53 @@ impl PreviewCache {
             return Err(SourceError::Http(format!(
                 "preview fetch from '{url}' returned HTTP {}",
                 resp.status
+            )));
+        }
+
+        self.put(key, &resp.body)
+    }
+
+    /// Fetches a lazy online font preview binary (full Latin TTF for Google Fonts CSS2
+    /// endpoints via `@font-face` `url(...)` extraction, avoiding single-string subsets
+    /// that break when the user changes sample text).
+    pub async fn get_or_fetch_preview(
+        &self,
+        key: &str,
+        url: &str,
+        _sample_text: Option<&str>,
+        http: &dyn HttpClient,
+    ) -> Result<PathBuf> {
+        if let Some(hit) = self.get(key) {
+            return Ok(hit);
+        }
+
+        let resp = http.get(url, &HttpRequestHeaders::default()).await?;
+        if resp.status != 200 {
+            return Err(SourceError::Http(format!(
+                "preview fetch from '{url}' returned HTTP {}",
+                resp.status
+            )));
+        }
+
+        if let Some(font_url) = extract_css_font_url(&resp.body) {
+            let font_resp = http.get(&font_url, &HttpRequestHeaders::default()).await?;
+            if font_resp.status != 200 {
+                return Err(SourceError::Http(format!(
+                    "preview font binary from '{font_url}' returned HTTP {}",
+                    font_resp.status
+                )));
+            }
+            if !looks_like_desktop_font(&font_resp.body) {
+                return Err(SourceError::Parse(format!(
+                    "preview response from '{font_url}' is not a valid TTF/OTF binary"
+                )));
+            }
+            return self.put(key, &font_resp.body);
+        }
+
+        if !looks_like_desktop_font(&resp.body) {
+            return Err(SourceError::Parse(format!(
+                "preview response from '{url}' is not a valid TTF/OTF binary"
             )));
         }
 
@@ -121,6 +191,30 @@ impl PreviewCache {
         }
 
         Ok(())
+    }
+}
+
+fn looks_like_desktop_font(bytes: &[u8]) -> bool {
+    bytes.len() >= 12
+        && (bytes.starts_with(&[0x00, 0x01, 0x00, 0x00])
+            || bytes.starts_with(b"OTTO")
+            || bytes.starts_with(b"true")
+            || bytes.starts_with(b"ttcf"))
+}
+
+fn extract_css_font_url(body: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(body).ok()?;
+    if !text.contains("@font-face") {
+        return None;
+    }
+    let start = text.find("url(")? + 4;
+    let rest = &text[start..];
+    let end = rest.find(')')?;
+    let raw = rest[..end].trim().trim_matches('"').trim_matches('\'');
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        Some(raw.to_string())
+    } else {
+        None
     }
 }
 

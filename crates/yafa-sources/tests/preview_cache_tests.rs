@@ -72,3 +72,75 @@ async fn preview_cache_hits_avoid_refetch_and_evicts_lru() {
     assert!(!p2.exists(), "oldest font-b should be evicted");
     assert!(cache.total_bytes() <= 25);
 }
+
+#[tokio::test]
+async fn preview_cache_extracts_google_fonts_css2_subset_url() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    struct CssMockHttp {
+        routes: HashMap<String, Vec<u8>>,
+        seen_urls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl HttpClient for CssMockHttp {
+        fn get<'a>(
+            &'a self,
+            url: &'a str,
+            _headers: &'a HttpRequestHeaders,
+        ) -> BoxFuture<'a, Result<HttpResponse>> {
+            let seen = self.seen_urls.clone();
+            let body = self.routes.get(url).cloned();
+            let url_owned = url.to_string();
+            Box::pin(async move {
+                seen.lock().unwrap().push(url_owned);
+                match body {
+                    Some(bytes) => Ok(HttpResponse {
+                        status: 200,
+                        etag: None,
+                        last_modified: None,
+                        body: bytes,
+                    }),
+                    None => Ok(HttpResponse {
+                        status: 404,
+                        etag: None,
+                        last_modified: None,
+                        body: Vec::new(),
+                    }),
+                }
+            })
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cache = PreviewCache::new(tmp.path().join("preview-cache"), 1024 * 1024);
+
+    let css_url = "https://fonts.googleapis.com/css2?family=Inter";
+    let binary_url = "https://fonts.gstatic.com/s/inter/v18/full-latin.ttf";
+    let fake_font = b"\x00\x01\x00\x00full-ttf-bytes".to_vec();
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        css_url.to_string(),
+        format!(
+            "@font-face {{ font-family: 'Inter'; src: url({binary_url}) format('truetype'); }}"
+        )
+        .into_bytes(),
+    );
+    routes.insert(binary_url.to_string(), fake_font.clone());
+
+    let seen_urls = Arc::new(Mutex::new(Vec::new()));
+    let http = CssMockHttp {
+        routes,
+        seen_urls: seen_urls.clone(),
+    };
+
+    let cached_path = cache
+        .get_or_fetch_preview("inter-full", css_url, Some("ab ca"), &http)
+        .await
+        .expect("fetch css2 full preview");
+
+    assert_eq!(std::fs::read(cached_path).unwrap(), fake_font);
+    let calls = seen_urls.lock().unwrap().clone();
+    assert_eq!(calls, vec![css_url, binary_url]);
+}

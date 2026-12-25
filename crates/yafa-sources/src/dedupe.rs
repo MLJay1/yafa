@@ -93,6 +93,9 @@ pub fn merge_catalog_entries(
             let mut is_variable = false;
             let mut axes = Vec::new();
             let mut designer = None;
+            let mut foundry = None;
+            let mut popularity_score: Option<f64> = None;
+            let mut date_added: Option<String> = None;
 
             for item in &group {
                 tags.extend(item.tags.iter().cloned());
@@ -115,6 +118,21 @@ pub fn merge_catalog_entries(
                 if designer.is_none() && item.designer.is_some() {
                     designer = item.designer.clone();
                 }
+                if foundry.is_none() && item.foundry.is_some() {
+                    foundry = item.foundry.clone();
+                }
+                if let Some(score) = item.popularity_score {
+                    popularity_score = Some(match popularity_score {
+                        Some(existing) => existing.max(score),
+                        None => score,
+                    });
+                }
+                if let Some(date) = &item.date_added {
+                    date_added = Some(match date_added {
+                        Some(existing) if existing.as_str() >= date.as_str() => existing,
+                        _ => date.clone(),
+                    });
+                }
             }
 
             let primary_source = FontSourceOffer::from(primary);
@@ -133,6 +151,7 @@ pub fn merge_catalog_entries(
                 slug: slug.clone(),
                 name: primary.name.clone(),
                 designer,
+                foundry,
                 license: primary.license,
                 is_variable,
                 axes,
@@ -141,6 +160,8 @@ pub fn merge_catalog_entries(
                 primary_source,
                 alternative_sources,
                 local_status,
+                popularity_score,
+                date_added,
             });
         }
     }

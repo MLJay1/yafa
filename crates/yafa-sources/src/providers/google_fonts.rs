@@ -5,7 +5,7 @@ use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slu
 
 use crate::error::{Result, SourceError};
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
-use crate::model::{CatalogEntry, CatalogStyle, ProviderKind};
+use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
 
 pub const DEFAULT_GOOGLE_METADATA_URL: &str = "https://fonts.google.com/metadata/fonts";
@@ -91,6 +91,7 @@ impl FontProvider for GoogleFontsProvider {
                                 })
                                 .or_insert(*weight);
                         }
+                        canonicalize_tags(&mut entry.tags);
                     }
                 }
             }
@@ -116,6 +117,10 @@ struct GfFamily {
     #[serde(default)]
     category: Option<String>,
     #[serde(default)]
+    stroke: Option<String>,
+    #[serde(default)]
+    classifications: Vec<String>,
+    #[serde(default)]
     designers: Vec<String>,
     #[serde(default)]
     axes: Vec<GfAxis>,
@@ -123,6 +128,10 @@ struct GfFamily {
     fonts: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     license: Option<String>,
+    #[serde(default)]
+    popularity: Option<u32>,
+    #[serde(rename = "dateAdded", default)]
+    date_added: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,6 +162,7 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         } else {
             Some(fam.designers.join(", "))
         };
+        let foundry = fam.designers.first().cloned();
 
         let axes: Vec<AxisInfo> = fam
             .axes
@@ -180,9 +190,24 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                 tags.insert(norm);
             }
         }
+        if let Some(stroke) = fam.stroke {
+            let norm = normalize_tag(&stroke);
+            if !norm.is_empty() {
+                tags.insert(norm);
+            }
+        }
+        for class in fam.classifications {
+            let norm = normalize_tag(&class);
+            if !norm.is_empty() {
+                tags.insert(norm);
+            }
+        }
         if is_variable {
             tags.insert("variable".to_string());
         }
+        canonicalize_tags(&mut tags);
+
+        let encoded_family = encode_query_component(&fam.family);
 
         let styles: Vec<CatalogStyle> = fam
             .fonts
@@ -191,8 +216,17 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                 let is_italic = key.ends_with('i');
                 let weight_str = key.trim_end_matches('i');
                 let weight = weight_str.parse::<u16>().unwrap_or(400);
+                let style_preview_url = if is_italic {
+                    format!(
+                        "https://fonts.googleapis.com/css2?family={encoded_family}:ital,wght@1,{weight}"
+                    )
+                } else {
+                    format!(
+                        "https://fonts.googleapis.com/css2?family={encoded_family}:wght@{weight}"
+                    )
+                };
                 CatalogStyle {
-                    name: key.clone(),
+                    name: format_weight_label(weight, is_italic),
                     weight,
                     style: if is_italic {
                         FontStyle::Italic
@@ -201,7 +235,7 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                     },
                     format: FontFormat::Ttf,
                     is_variable,
-                    download_url: None,
+                    download_url: Some(style_preview_url),
                 }
             })
             .collect();
@@ -217,13 +251,19 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             license
         };
 
-        let encoded_family = encode_query_component(&fam.family);
+        // Google Fonts' real downloadable manifest endpoint (the legacy /download?family= returns HTML).
         let download_url = Some(format!(
-            "https://fonts.google.com/download?family={encoded_family}"
+            "https://fonts.google.com/download/list?family={encoded_family}"
         ));
         let homepage_url = Some(format!(
             "https://fonts.google.com/specimen/{encoded_family}"
         ));
+        let preview_font_url = Some(format!(
+            "https://fonts.googleapis.com/css2?family={encoded_family}"
+        ));
+        let popularity_score = fam
+            .popularity
+            .map(|rank| 1_000_000.0 / (rank.max(1) as f64));
 
         entries.push(CatalogEntry {
             provider: ProviderKind::GoogleFonts,
@@ -231,6 +271,7 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             slug,
             name: fam.family,
             designer,
+            foundry,
             license,
             license_url: None,
             homepage_url,
@@ -238,16 +279,26 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             axes,
             styles,
             download_url,
-            preview_font_url: None,
+            preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),
+            popularity_score,
+            date_added: fam.date_added.filter(|s| !s.trim().is_empty()),
         });
     }
 
     Ok(entries)
 }
 
-/// Parses Google Fonts `tags/all/families.csv` (`Family,Group/Tag,Weight`).
+/// Minimum Google Fonts tag score (0–100) required to attach an expressive tag.
+const MIN_GOOGLE_TAG_WEIGHT: f32 = 50.0;
+
+/// Parses Google Fonts `tags/all/families.csv`.
+///
+/// Supports both the live 4-column format (`Family,AxisCoord,Group/Tag,Weight`, where
+/// `AxisCoord` may be empty or quoted like `"wdth,wght@100,400"`) and the legacy
+/// 3-column format (`Family,Group/Tag,Weight`). Internal `/Quality/*` QA metrics and
+/// weak weights `< 50` are filtered out so expressive mood tags stay high-signal.
 pub fn parse_tags_csv(csv: &str) -> BTreeMap<String, Vec<(String, f32)>> {
     let mut map: BTreeMap<String, Vec<(String, f32)>> = BTreeMap::new();
 
@@ -256,23 +307,29 @@ pub fn parse_tags_csv(csv: &str) -> BTreeMap<String, Vec<(String, f32)>> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let mut parts = trimmed.splitn(3, ',');
-        let Some(family) = parts.next().map(str::trim) else {
-            continue;
+        let fields = split_csv_line(trimmed);
+        let (family, raw_tag, weight_str) = match fields.as_slice() {
+            [fam, _axis, tag, weight, ..] => (fam.as_str(), tag.as_str(), weight.as_str()),
+            [fam, tag, weight] => (fam.as_str(), tag.as_str(), weight.as_str()),
+            _ => continue,
         };
-        let Some(raw_tag) = parts.next().map(str::trim) else {
-            continue;
-        };
-        let weight = parts
-            .next()
-            .and_then(|w| w.trim().parse::<f32>().ok())
-            .unwrap_or(50.0);
 
+        let family = family.trim();
+        let raw_tag = raw_tag.trim();
         if family.eq_ignore_ascii_case("family") || family.is_empty() || raw_tag.is_empty() {
             continue;
         }
+        // Skip internal Google Fonts QA rubric scores (Concept, Drawing, Spacing, Wordspace).
+        if raw_tag.starts_with("/Quality/") || raw_tag.starts_with("Quality/") {
+            continue;
+        }
 
-        // Extract the leaf expressive tag after the last `/` (e.g. `/Expressive/Friendly` -> `friendly`).
+        let weight = weight_str.trim().parse::<f32>().unwrap_or(50.0);
+        if weight < MIN_GOOGLE_TAG_WEIGHT {
+            continue;
+        }
+
+        // Extract the leaf expressive tag after the last `/` (e.g. `/Expressive/Playful` -> `playful`).
         let leaf = raw_tag.rsplit('/').next().unwrap_or(raw_tag);
         let norm_tag = normalize_tag(leaf);
         if norm_tag.is_empty() {
@@ -284,6 +341,55 @@ pub fn parse_tags_csv(csv: &str) -> BTreeMap<String, Vec<(String, f32)>> {
     }
 
     map
+}
+
+fn split_csv_line(line: &str) -> Vec<String> {
+    let mut out = Vec::with_capacity(4);
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = !in_quotes;
+                }
+            }
+            ',' if !in_quotes => {
+                out.push(std::mem::take(&mut cur));
+            }
+            other => cur.push(other),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+fn format_weight_label(weight: u16, is_italic: bool) -> String {
+    let base = match weight {
+        ..=150 => "Thin",
+        151..=250 => "ExtraLight",
+        251..=350 => "Light",
+        351..=450 => "Regular",
+        451..=550 => "Medium",
+        551..=650 => "SemiBold",
+        651..=750 => "Bold",
+        751..=850 => "ExtraBold",
+        _ => "Black",
+    };
+    if is_italic {
+        if base == "Regular" {
+            "Italic".to_string()
+        } else {
+            format!("{base} Italic")
+        }
+    } else {
+        base.to_string()
+    }
 }
 
 fn encode_query_component(input: &str) -> String {

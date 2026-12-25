@@ -5,7 +5,7 @@ use yafa_core::{LicenseKind, normalize_tag, slugify_family};
 
 use crate::error::{Result, SourceError};
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
-use crate::model::{CatalogEntry, ProviderKind};
+use crate::model::{CatalogEntry, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
 
 const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
@@ -16,7 +16,8 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "is_variable": true,
     "homepage_url": "https://www.theleagueofmoveabletype.com/league-spartan",
     "download_url": "https://github.com/theleagueof/league-spartan/archive/refs/heads/master.zip",
-    "tags": ["sans-serif", "geometric", "display", "variable"]
+    "tags": ["sans-serif", "geometric", "display", "variable"],
+    "date_added": "2020-01-15"
   },
   {
     "name": "League Gothic",
@@ -25,7 +26,8 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "is_variable": true,
     "homepage_url": "https://www.theleagueofmoveabletype.com/league-gothic",
     "download_url": "https://github.com/theleagueof/league-gothic/archive/refs/heads/master.zip",
-    "tags": ["sans-serif", "condensed", "display", "variable"]
+    "tags": ["sans-serif", "condensed", "display", "variable"],
+    "date_added": "2020-01-10"
   },
   {
     "name": "Avara",
@@ -34,7 +36,8 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "is_variable": false,
     "homepage_url": "https://velvetyne.fr/fonts/avara/",
     "download_url": "https://gitlab.com/velvetyne/avara/-/archive/master/avara-master.zip",
-    "tags": ["serif", "display", "editorial"]
+    "tags": ["serif", "display", "editorial"],
+    "date_added": "2019-06-01"
   },
   {
     "name": "Sporting Grotesque",
@@ -43,7 +46,8 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "is_variable": false,
     "homepage_url": "https://velvetyne.fr/fonts/sporting-grotesque/",
     "download_url": "https://gitlab.com/velvetyne/sporting-grotesque/-/archive/master/sporting-grotesque-master.zip",
-    "tags": ["sans-serif", "grotesque", "modern"]
+    "tags": ["sans-serif", "grotesque", "modern"],
+    "date_added": "2019-04-01"
   },
   {
     "name": "Uncut Sans",
@@ -52,7 +56,8 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "is_variable": true,
     "homepage_url": "https://uncut.wtf/sans-serif/uncut-sans/",
     "download_url": "https://github.com/kaspernordkvist/uncut_sans/archive/refs/heads/main.zip",
-    "tags": ["sans-serif", "neo-grotesque", "variable", "modern"]
+    "tags": ["sans-serif", "neo-grotesque", "variable", "modern"],
+    "date_added": "2022-09-01"
   }
 ]"#;
 
@@ -128,6 +133,8 @@ struct IndieItem {
     #[serde(default)]
     designer: Option<String>,
     #[serde(default)]
+    foundry: Option<String>,
+    #[serde(default)]
     license: Option<String>,
     #[serde(default)]
     is_variable: bool,
@@ -137,6 +144,8 @@ struct IndieItem {
     download_url: Option<String>,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    date_added: Option<String>,
 }
 
 /// Parses an indie foundry manifest JSON array.
@@ -146,17 +155,19 @@ pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
 
     for item in items {
         let slug = slugify_family(&item.name);
-        let tags: BTreeSet<String> = item
+        let mut tags: BTreeSet<String> = item
             .tags
             .into_iter()
             .map(|t| normalize_tag(&t))
             .filter(|t| !t.is_empty())
             .collect();
+        canonicalize_tags(&mut tags);
         let license = item
             .license
             .as_deref()
             .map(LicenseKind::from_str_lossy)
             .unwrap_or(LicenseKind::Ofl);
+        let foundry = item.foundry.or_else(|| item.designer.clone());
 
         entries.push(CatalogEntry {
             provider: ProviderKind::IndieFoundries,
@@ -164,6 +175,7 @@ pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             slug,
             name: item.name,
             designer: item.designer,
+            foundry,
             license,
             license_url: None,
             homepage_url: item.homepage_url,
@@ -174,6 +186,8 @@ pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             preview_font_url: None,
             tags,
             tag_weights: BTreeMap::new(),
+            popularity_score: Some(500.0),
+            date_added: item.date_added,
         });
     }
 

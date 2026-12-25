@@ -5,12 +5,13 @@ use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slu
 
 use crate::error::{Result, SourceError};
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
-use crate::model::{CatalogEntry, CatalogStyle, ProviderKind};
+use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
 
-pub const DEFAULT_FONTSHARE_API_URL: &str = "https://api.fontshare.com/v2/fonts?limit=200";
+pub const DEFAULT_FONTSHARE_API_URL: &str = "https://api.fontshare.com/v2/fonts?limit=100";
+const MAX_FONTSHARE_PAGES: usize = 20;
 
-/// Client-side Fontshare public JSON API provider.
+/// Client-side Fontshare public JSON API provider with pagination and style tags.
 #[derive(Debug, Clone)]
 pub struct FontshareProvider {
     api_url: String,
@@ -51,24 +52,58 @@ impl FontProvider for FontshareProvider {
         headers: &'a HttpRequestHeaders,
     ) -> BoxFuture<'a, Result<ProviderFetchResult>> {
         Box::pin(async move {
-            let resp = http.get(&self.api_url, headers).await?;
-            if resp.status == 304 {
-                return Ok(ProviderFetchResult::NotModified);
-            }
-            if resp.status != 200 {
-                return Err(SourceError::Http(format!(
-                    "Fontshare API returned HTTP {}",
-                    resp.status
-                )));
-            }
+            let mut all_entries = Vec::new();
+            let mut etag = None;
+            let mut last_modified = None;
+            let mut offset = 0usize;
 
-            let raw = String::from_utf8_lossy(&resp.body);
-            let entries = parse_fontshare_json(&raw)?;
+            for page in 0..MAX_FONTSHARE_PAGES {
+                let page_url = if page == 0 {
+                    self.api_url.clone()
+                } else {
+                    let sep = if self.api_url.contains('?') { '&' } else { '?' };
+                    format!("{}{sep}offset={offset}", self.api_url)
+                };
+                let req_headers = if page == 0 {
+                    headers.clone()
+                } else {
+                    HttpRequestHeaders::default()
+                };
+
+                let resp = http.get(&page_url, &req_headers).await?;
+                if page == 0 && resp.status == 304 {
+                    return Ok(ProviderFetchResult::NotModified);
+                }
+                if resp.status != 200 {
+                    if page == 0 {
+                        return Err(SourceError::Http(format!(
+                            "Fontshare API returned HTTP {}",
+                            resp.status
+                        )));
+                    }
+                    break;
+                }
+
+                if page == 0 {
+                    etag = resp.etag;
+                    last_modified = resp.last_modified;
+                }
+
+                let raw = String::from_utf8_lossy(&resp.body);
+                let (page_entries, has_more) = parse_fontshare_page(&raw)?;
+                let fetched_count = page_entries.len();
+                all_entries.extend(page_entries);
+
+                if !has_more || fetched_count == 0 {
+                    break;
+                }
+                offset += fetched_count;
+            }
 
             Ok(ProviderFetchResult::Updated {
-                entries,
-                etag: resp.etag,
-                last_modified: resp.last_modified,
+                entries: all_entries,
+                etag,
+                last_modified,
             })
         })
     }
@@ -78,6 +113,8 @@ impl FontProvider for FontshareProvider {
 struct FsRoot {
     #[serde(default)]
     fonts: Vec<FsFont>,
+    #[serde(default)]
+    has_more: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,15 +124,23 @@ struct FsFont {
     #[serde(default)]
     category: Option<String>,
     #[serde(default)]
+    publisher: Option<FsFoundry>,
+    #[serde(default)]
     foundry: Option<FsFoundry>,
     #[serde(default)]
     designers: Vec<FsDesigner>,
+    #[serde(default)]
+    font_tags: Vec<FsTag>,
     #[serde(default)]
     is_variable: bool,
     #[serde(default)]
     styles: Vec<FsStyle>,
     #[serde(default)]
     axes: Vec<FsAxis>,
+    #[serde(default)]
+    views: Option<u64>,
+    #[serde(default)]
+    inserted_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -109,8 +154,18 @@ struct FsDesigner {
 }
 
 #[derive(Debug, Deserialize)]
-struct FsStyle {
+struct FsTag {
     name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct FsStyle {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    default: bool,
     #[serde(default)]
     weight: Option<FsWeight>,
     #[serde(default)]
@@ -121,6 +176,12 @@ struct FsStyle {
 
 #[derive(Debug, Deserialize)]
 struct FsWeight {
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    number: Option<u16>,
     #[serde(default)]
     weight: Option<u16>,
 }
@@ -138,8 +199,13 @@ struct FsAxis {
     max: f32,
 }
 
-/// Parses the Fontshare `/v2/fonts` JSON payload.
+/// Parses the Fontshare `/v2/fonts` JSON payload into normalized catalog entries.
 pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
+    let (entries, _) = parse_fontshare_page(raw)?;
+    Ok(entries)
+}
+
+fn parse_fontshare_page(raw: &str) -> Result<(Vec<CatalogEntry>, bool)> {
     let parsed: FsRoot = serde_json::from_str(raw)?;
     let mut entries = Vec::with_capacity(parsed.fonts.len());
 
@@ -150,6 +216,10 @@ pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             &font.slug
         });
 
+        let foundry = font
+            .publisher
+            .map(|p| p.name)
+            .or_else(|| font.foundry.map(|f| f.name));
         let designer = if !font.designers.is_empty() {
             Some(
                 font.designers
@@ -159,7 +229,7 @@ pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                     .join(", "),
             )
         } else {
-            font.foundry.map(|f| f.name)
+            foundry.clone()
         };
 
         let axes: Vec<AxisInfo> = font
@@ -177,24 +247,71 @@ pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         let is_variable =
             font.is_variable || !axes.is_empty() || font.styles.iter().any(|s| s.is_variable);
 
+        let format_style_file = |raw: &str| -> String {
+            let with_scheme = if raw.starts_with("http://") || raw.starts_with("https://") {
+                raw.to_string()
+            } else if raw.starts_with("//") {
+                format!("https:{raw}")
+            } else {
+                format!("https://{raw}")
+            };
+            if with_scheme.ends_with(".ttf") || with_scheme.ends_with(".otf") {
+                with_scheme
+            } else {
+                format!("{with_scheme}.ttf")
+            }
+        };
+
+        let preview_font_url = font
+            .styles
+            .iter()
+            .find(|s| s.is_variable && !s.is_italic && s.file.is_some())
+            .or_else(|| font.styles.iter().find(|s| s.default && s.file.is_some()))
+            .or_else(|| font.styles.iter().find(|s| s.file.is_some()))
+            .and_then(|s| s.file.as_deref())
+            .map(format_style_file);
+
         let styles: Vec<CatalogStyle> = font
             .styles
             .into_iter()
-            .map(|s| CatalogStyle {
-                name: s.name,
-                weight: s.weight.and_then(|w| w.weight).unwrap_or(400),
-                style: if s.is_italic {
-                    FontStyle::Italic
-                } else {
-                    FontStyle::Normal
-                },
-                format: if s.is_variable {
-                    FontFormat::Ttf
-                } else {
-                    FontFormat::Otf
-                },
-                is_variable: s.is_variable,
-                download_url: None,
+            .map(|s| {
+                let weight_num = s
+                    .weight
+                    .as_ref()
+                    .and_then(|w| w.weight.or(w.number))
+                    .unwrap_or(400);
+                let style_name = s
+                    .name
+                    .or_else(|| s.weight.as_ref().and_then(|w| w.label.clone()))
+                    .or_else(|| s.weight.as_ref().and_then(|w| w.name.clone()))
+                    .unwrap_or_else(|| {
+                        if s.is_variable && s.is_italic {
+                            "Variable Italic".to_string()
+                        } else if s.is_variable {
+                            "Variable".to_string()
+                        } else if s.is_italic {
+                            format!("{weight_num} Italic")
+                        } else {
+                            format!("{weight_num}")
+                        }
+                    });
+                let style_preview_url = s.file.as_deref().map(format_style_file);
+                CatalogStyle {
+                    name: style_name,
+                    weight: weight_num,
+                    style: if s.is_italic {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    },
+                    format: if s.is_variable {
+                        FontFormat::Ttf
+                    } else {
+                        FontFormat::Otf
+                    },
+                    is_variable: s.is_variable,
+                    download_url: style_preview_url,
+                }
             })
             .collect();
 
@@ -205,9 +322,22 @@ pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                 tags.insert(norm);
             }
         }
+        for ft in font.font_tags {
+            let norm = normalize_tag(&ft.name);
+            if !norm.is_empty() {
+                tags.insert(norm);
+            }
+        }
         if is_variable {
             tags.insert("variable".to_string());
         }
+        canonicalize_tags(&mut tags);
+
+        let date_added = font
+            .inserted_at
+            .as_deref()
+            .map(|s| s.chars().take(10).collect::<String>())
+            .filter(|s| s.len() == 10);
 
         entries.push(CatalogEntry {
             provider: ProviderKind::Fontshare,
@@ -215,6 +345,7 @@ pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             slug,
             name: font.name,
             designer,
+            foundry,
             license: LicenseKind::ItfFree,
             license_url: Some("https://www.fontshare.com/licenses/itf-ffl".to_string()),
             homepage_url: Some(format!("https://www.fontshare.com/fonts/{}", font.slug)),
@@ -225,11 +356,13 @@ pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                 "https://api.fontshare.com/v2/fonts/download/{}",
                 font.slug
             )),
-            preview_font_url: None,
+            preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),
+            popularity_score: font.views.map(|v| v as f64),
+            date_added,
         });
     }
 
-    Ok(entries)
+    Ok((entries, parsed.has_more))
 }

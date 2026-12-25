@@ -21,6 +21,7 @@ fn entry(
         slug: slug.to_string(),
         name: name.to_string(),
         designer: designer.map(str::to_string),
+        foundry: designer.map(str::to_string),
         license,
         license_url: None,
         homepage_url: None,
@@ -31,6 +32,8 @@ fn entry(
         preview_font_url: None,
         tags: tags.iter().map(|s| s.to_string()).collect(),
         tag_weights: BTreeMap::new(),
+        popularity_score: None,
+        date_added: None,
     }
 }
 
@@ -159,6 +162,7 @@ fn sets_local_status_badges_and_filters_commercial_safe_by_default() {
             slug: "active-font".to_string(),
             name: "Active Font".to_string(),
             designer: None,
+            foundry: None,
             source: None,
             source_url: None,
             license: LicenseKind::Ofl,
@@ -167,11 +171,13 @@ fn sets_local_status_badges_and_filters_commercial_safe_by_default() {
             style_count: 1,
             tags: BTreeSet::new(),
             axes: Vec::new(),
+            updated_at: 0,
         },
         FamilySummary {
             slug: "library-font".to_string(),
             name: "Library Font".to_string(),
             designer: None,
+            foundry: None,
             source: None,
             source_url: None,
             license: LicenseKind::ItfFree,
@@ -180,6 +186,7 @@ fn sets_local_status_badges_and_filters_commercial_safe_by_default() {
             style_count: 1,
             tags: BTreeSet::new(),
             axes: Vec::new(),
+            updated_at: 0,
         },
     ];
 

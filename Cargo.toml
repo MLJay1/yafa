@@ -15,7 +15,13 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 yafa-core = { path = "crates/yafa-core" }
+yafa-os = { path = "crates/yafa-os" }
+yafa-sources = { path = "crates/yafa-sources" }
+yafa-render = { path = "crates/yafa-render" }
 skrifa = "0.50.0"
+rustybuzz = "0.20.1"
+zeno = "0.3.3"
+png = "0.18.1"
 rusqlite = { version = "0.44.0", default-features = false, features = ["cache", "bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -26,6 +32,8 @@ thiserror = "2.0.21"
 directories = "6.0.0"
 walkdir = "3.1.1"
 tempfile = "3.27.0"
-tokio = { version = "1.55.0", features = ["rt", "macros", "time"] }
+tokio = { version = "1.55.0", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["native-tls", "charset", "http2", "gzip", "deflate"] }
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+iced = { version = "0.14.0", features = ["image-without-codecs", "tokio"] }
+rfd = "0.18.0"

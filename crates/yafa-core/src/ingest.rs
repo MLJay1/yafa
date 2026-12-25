@@ -93,6 +93,19 @@ pub fn ingest_path(
     policy: CollisionPolicy,
     source_label: Option<&str>,
 ) -> Result<IngestReport> {
+    ingest_path_with_origin(source, paths, known_sha256, policy, source_label, None)
+}
+
+/// Like [`ingest_path`], while also recording a direct `source_url` (e.g. font specimen page)
+/// into `family.toml`.
+pub fn ingest_path_with_origin(
+    source: &Path,
+    paths: &YafaPaths,
+    known_sha256: &HashSet<String>,
+    policy: CollisionPolicy,
+    source_label: Option<&str>,
+    source_url: Option<&str>,
+) -> Result<IngestReport> {
     let mut report = IngestReport::default();
     let mut fonts: Vec<CandidateFont> = Vec::new();
     let mut licenses: Vec<CandidateLicense> = Vec::new();
@@ -237,6 +250,11 @@ pub fn ingest_path(
                     preserved_license_name,
                 ),
             };
+            if let Some(url) = source_url
+                && !url.trim().is_empty()
+            {
+                manifest.source_url = Some(url.to_string());
+            }
             // Ensure slug matches directory name even if an existing manifest was edited.
             manifest.slug = slug;
             manifest.save(&manifest_path)?;

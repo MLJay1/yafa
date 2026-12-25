@@ -4,5 +4,19 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "yafa_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yafa-gui"
+path = "src/main.rs"
+
 [dependencies]
+iced.workspace = true
+rfd.workspace = true
+tokio.workspace = true
 yafa-core.workspace = true
+yafa-os.workspace = true
+yafa-render.workspace = true
+yafa-sources.workspace = true

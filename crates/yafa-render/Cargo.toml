@@ -5,3 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+rustybuzz.workspace = true
+skrifa.workspace = true
+thiserror.workspace = true
+zeno.workspace = true
+
+[dev-dependencies]
+png.workspace = true

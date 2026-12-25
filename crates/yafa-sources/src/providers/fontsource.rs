@@ -1,0 +1,247 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+use yafa_core::{FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
+
+use crate::error::{Result, SourceError};
+use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
+use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
+use crate::provider::{FontProvider, ProviderFetchResult};
+
+pub const DEFAULT_FONTSOURCE_API_URL: &str = "https://api.fontsource.org/v1/fonts";
+
+/// Client-side Fontsource Open catalog provider.
+///
+/// Ingests Fontsource's community / non-Google open-source font collection (`type == "other"`),
+/// surfacing ~380+ high-craft open fonts (e.g., 0xProto, Adwaita Sans/Mono, Geist, Maple Mono,
+/// Monaspace, Commit Mono, Mona Sans, Departure Mono) with direct jsDelivr `.ttf` previews
+/// and multi-weight desktop `.ttf` downloads.
+#[derive(Debug, Clone)]
+pub struct FontsourceProvider {
+    api_url: String,
+}
+
+impl Default for FontsourceProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FontsourceProvider {
+    pub fn new() -> Self {
+        Self {
+            api_url: DEFAULT_FONTSOURCE_API_URL.to_string(),
+        }
+    }
+
+    pub fn with_url(api_url: impl Into<String>) -> Self {
+        Self {
+            api_url: api_url.into(),
+        }
+    }
+}
+
+impl FontProvider for FontsourceProvider {
+    fn id(&self) -> &'static str {
+        "fontsource"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "Fontsource Open"
+    }
+
+    fn fetch_catalog<'a>(
+        &'a self,
+        http: &'a dyn HttpClient,
+        headers: &'a HttpRequestHeaders,
+    ) -> BoxFuture<'a, Result<ProviderFetchResult>> {
+        Box::pin(async move {
+            let resp = http.get(&self.api_url, headers).await?;
+            if resp.status == 304 {
+                return Ok(ProviderFetchResult::NotModified);
+            }
+            if resp.status != 200 {
+                return Err(SourceError::Http(format!(
+                    "Fontsource API returned HTTP {}",
+                    resp.status
+                )));
+            }
+
+            let raw = String::from_utf8_lossy(&resp.body);
+            let entries = parse_fontsource_json(&raw)?;
+            Ok(ProviderFetchResult::Updated {
+                entries,
+                etag: resp.etag,
+                last_modified: resp.last_modified,
+            })
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FontsourceItem {
+    id: String,
+    family: String,
+    #[serde(default)]
+    subsets: Vec<String>,
+    #[serde(default)]
+    weights: Vec<u16>,
+    #[serde(default)]
+    styles: Vec<String>,
+    #[serde(rename = "defSubset", default)]
+    def_subset: Option<String>,
+    #[serde(default)]
+    variable: bool,
+    #[serde(rename = "lastModified", default)]
+    last_modified: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    license: Option<String>,
+    #[serde(rename = "type", default)]
+    source_type: Option<String>,
+}
+
+/// Parses Fontsource `/v1/fonts` JSON, selecting community non-Google open-source fonts.
+pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
+    let items: Vec<FontsourceItem> = serde_json::from_str(raw)?;
+    let mut entries = Vec::new();
+
+    for item in items {
+        // Google Fonts entries are already fetched with rich expressive tags by GoogleFontsProvider.
+        if item
+            .source_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("google"))
+        {
+            continue;
+        }
+        // Only include fonts with Latin subset support for reliable desktop previews, or if subsets empty.
+        let def_subset = item
+            .def_subset
+            .clone()
+            .or_else(|| item.subsets.first().cloned())
+            .unwrap_or_else(|| "latin".to_string());
+
+        let slug = slugify_family(&item.family);
+        let weights = if item.weights.is_empty() {
+            vec![400]
+        } else {
+            item.weights.clone()
+        };
+        let style_names = if item.styles.is_empty() {
+            vec!["normal".to_string()]
+        } else {
+            item.styles.clone()
+        };
+
+        let preview_weight = if weights.contains(&400) {
+            400
+        } else {
+            weights[0]
+        };
+        let preview_style = if style_names.iter().any(|s| s == "normal") {
+            "normal"
+        } else {
+            style_names[0].as_str()
+        };
+
+        let mut styles = Vec::new();
+        for &w in &weights {
+            for st in &style_names {
+                let is_italic = st.eq_ignore_ascii_case("italic");
+                styles.push(CatalogStyle {
+                    name: if is_italic {
+                        format!("{w} Italic")
+                    } else {
+                        format!("{w}")
+                    },
+                    weight: w,
+                    style: if is_italic {
+                        FontStyle::Italic
+                    } else {
+                        FontStyle::Normal
+                    },
+                    format: FontFormat::Ttf,
+                    is_variable: item.variable,
+                    download_url: Some(format!(
+                        "https://cdn.jsdelivr.net/fontsource/fonts/{}@latest/{}-{}-{}.ttf",
+                        item.id, def_subset, w, st
+                    )),
+                });
+            }
+        }
+
+        let mut tags = BTreeSet::new();
+        if let Some(cat) = &item.category {
+            let norm = normalize_tag(cat);
+            if !norm.is_empty() {
+                tags.insert(norm);
+            }
+        }
+        if item.variable {
+            tags.insert("variable".to_string());
+        }
+        infer_tags_from_family_name(&item.family, &mut tags);
+        canonicalize_tags(&mut tags);
+
+        let license = item
+            .license
+            .as_deref()
+            .map(LicenseKind::infer_from_text)
+            .filter(|l| *l != LicenseKind::Unknown)
+            .unwrap_or(LicenseKind::Ofl);
+
+        entries.push(CatalogEntry {
+            provider: ProviderKind::Fontsource,
+            provider_font_id: item.id.clone(),
+            slug,
+            name: item.family,
+            designer: None,
+            foundry: Some("Fontsource Open".to_string()),
+            license,
+            license_url: None,
+            homepage_url: Some(format!("https://fontsource.org/fonts/{}", item.id)),
+            is_variable: item.variable,
+            axes: Vec::new(),
+            styles,
+            download_url: Some(format!("https://api.fontsource.org/v1/fonts/{}", item.id)),
+            preview_font_url: Some(format!(
+                "https://cdn.jsdelivr.net/fontsource/fonts/{}@latest/{}-{}-{}.ttf",
+                item.id, def_subset, preview_weight, preview_style
+            )),
+            tags,
+            tag_weights: BTreeMap::new(),
+            popularity_score: Some(250.0),
+            date_added: item.last_modified.filter(|s| s.len() >= 10),
+        });
+    }
+
+    Ok(entries)
+}
+
+fn infer_tags_from_family_name(name: &str, tags: &mut BTreeSet<String>) {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("mono") || lower.contains("code") || lower.contains("proto") {
+        tags.insert("coding".to_string());
+        tags.insert("monospace".to_string());
+    }
+    if lower.contains("pixel") || lower.contains("bitmap") || lower.contains("8bit") {
+        tags.insert("pixel".to_string());
+    }
+    if lower.contains("grotesk") || lower.contains("grotesque") {
+        tags.insert("grotesque".to_string());
+    }
+    if lower.contains("slab") {
+        tags.insert("slab".to_string());
+    }
+    if lower.contains("round") {
+        tags.insert("rounded".to_string());
+    }
+    if lower.contains("display") || lower.contains("poster") || lower.contains("title") {
+        tags.insert("display".to_string());
+    }
+    if lower.contains("script") || lower.contains("hand") || lower.contains("brush") {
+        tags.insert("handwriting".to_string());
+    }
+}

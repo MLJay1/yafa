@@ -337,3 +337,329 @@ async fn install_offer_downloads_zip_and_ingests_into_library() {
     );
     assert!(paths.family_dir("mock-sans").join("OFL.txt").is_file());
 }
+
+#[tokio::test]
+async fn installs_google_fonts_download_list_manifest_and_rejects_html() {
+    use yafa_core::{FamilyManifest, FormatPreference};
+    use yafa_sources::{download_offer_bundle, ingest_downloaded_bundle};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let paths = YafaPaths::from_roots(tmp.path().join("YafaFonts"), tmp.path().join("cache"));
+    paths.ensure_dirs().unwrap();
+    let db = CacheDb::open(&paths.cache_db).unwrap();
+
+    let ttf = minimal_ttf("Fontdiner Swanky", "Regular");
+    let http = MockHttp::default();
+    let list_url = "https://fonts.google.com/download/list?family=Fontdiner+Swanky";
+    let ttf_url = "https://fonts.gstatic.com/s/fontdinerswanky/v24/FontdinerSwanky-Regular.ttf";
+
+    http.insert(
+        list_url,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: format!(
+                r#")]}}'
+{{
+  "zipName": "Fontdiner_Swanky.zip",
+  "manifest": {{
+    "files": [
+      {{"filename": "LICENSE.txt", "contents": "Apache License Version 2.0"}}
+    ],
+    "fileRefs": [
+      {{"filename": "FontdinerSwanky-Regular.ttf", "url": "{ttf_url}"}}
+    ]
+  }}
+}}"#
+            )
+            .into_bytes(),
+        },
+    );
+    http.insert(
+        ttf_url,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: ttf,
+        },
+    );
+
+    let offer = FontSourceOffer {
+        provider: ProviderKind::GoogleFonts,
+        provider_font_id: "fontdiner-swanky".to_string(),
+        license: LicenseKind::Apache,
+        license_url: None,
+        homepage_url: Some("https://fonts.google.com/specimen/Fontdiner+Swanky".to_string()),
+        is_variable: false,
+        download_url: Some(list_url.to_string()),
+        preview_font_url: None,
+        styles: Vec::new(),
+    };
+
+    let bundle = download_offer_bundle(&offer, &http, FormatPreference::VariablePreferred)
+        .await
+        .expect("download gf manifest bundle");
+    let report = ingest_downloaded_bundle(&bundle, &offer, &paths, &db, CollisionPolicy::Prompt)
+        .expect("ingest gf bundle");
+    assert_eq!(report.installed_files.len(), 1);
+    assert!(
+        paths
+            .family_dir("fontdiner-swanky")
+            .join("FontdinerSwanky-Regular.ttf")
+            .is_file()
+    );
+    assert!(
+        paths
+            .family_dir("fontdiner-swanky")
+            .join("LICENSE.txt")
+            .is_file()
+    );
+    let manifest = FamilyManifest::load(&paths.family_manifest("fontdiner-swanky")).unwrap();
+    assert_eq!(
+        manifest.source_url.as_deref(),
+        Some("https://fonts.google.com/specimen/Fontdiner+Swanky")
+    );
+
+    // Reject HTML error pages cleanly instead of reporting 0 installed files.
+    let html_url = "https://mock/legacy-html-page";
+    http.insert(
+        html_url,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: b"<!DOCTYPE html><html><body>Google Fonts</body></html>".to_vec(),
+        },
+    );
+    let html_offer = FontSourceOffer {
+        download_url: Some(html_url.to_string()),
+        ..offer
+    };
+    let err = download_offer_bundle(&html_offer, &http, FormatPreference::VariablePreferred)
+        .await
+        .expect_err("HTML payload must fail");
+    assert!(err.to_string().contains("HTML"));
+}
+
+#[tokio::test]
+async fn fontshare_paginates_parses_tags_foundry_and_canonicalizes() {
+    let http = MockHttp::default();
+    let page1 = "https://mock/fs?limit=1";
+    let page2 = "https://mock/fs?limit=1&offset=1";
+
+    http.insert(
+        page1,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: br#"{
+  "has_more": true,
+  "fonts": [{
+    "slug": "satoshi",
+    "name": "Satoshi",
+    "category": "Sans",
+    "publisher": {"name": "Indian Type Foundry"},
+    "font_tags": [{"name": "Grotesque"}, {"name": "Clean"}],
+    "views": 42000,
+    "inserted_at": "2022-03-10T10:00:00Z",
+    "styles": [{
+      "default": true,
+      "file": "//cdn.fontshare.com/wf/satoshi-regular",
+      "weight": {"label": "Regular", "number": 400},
+      "is_italic": false,
+      "is_variable": false
+    }]
+  }]
+}"#
+            .to_vec(),
+        },
+    );
+    http.insert(
+        page2,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: br#"{
+  "has_more": false,
+  "fonts": [{
+    "slug": "zodiak",
+    "name": "Zodiak",
+    "category": "Serif",
+    "publisher": {"name": "Indian Type Foundry"},
+    "font_tags": [{"name": "Magazines"}, {"name": "Editorial"}],
+    "views": 12000,
+    "inserted_at": "2023-08-01T10:00:00Z",
+    "styles": []
+  }]
+}"#
+            .to_vec(),
+        },
+    );
+
+    let fs_prov = FontshareProvider::with_url(page1);
+    let mut db = CacheDb::open_in_memory().unwrap();
+    let outcome = sync_provider(&fs_prov, &http, &mut db, SyncOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, ProviderSyncStatus::Updated { count: 2 });
+
+    let catalog = load_merged_catalog(&db, &YafaState::default()).unwrap();
+    let satoshi = catalog.iter().find(|f| f.slug == "satoshi").unwrap();
+    assert_eq!(satoshi.foundry.as_deref(), Some("Indian Type Foundry"));
+    assert_eq!(satoshi.popularity_score, Some(42000.0));
+    assert_eq!(satoshi.date_added.as_deref(), Some("2022-03-10"));
+    assert_eq!(
+        satoshi.primary_source.preview_font_url.as_deref(),
+        Some("https://cdn.fontshare.com/wf/satoshi-regular.ttf")
+    );
+    assert!(satoshi.tags.contains("sans-serif"));
+    assert!(satoshi.tags.contains("modern"));
+}
+
+#[test]
+fn google_fonts_4_column_quoted_csv_parses_expressive_tags_and_skips_quality() {
+    use yafa_sources::providers::google_fonts::parse_tags_csv;
+
+    let csv = concat!(
+        "ABeeZee,,/Expressive/Playful,81\n",
+        "ABeeZee,,/Expressive/Loud,3\n",
+        "ABeeZee,,/Quality/Wordspace,90\n",
+        "Roboto,\"wdth,wght@100,400\",/Expressive/Futuristic,92\n",
+        "Roboto,\"wdth,wght@100,400\",/Sans/Neo Grotesque,75\n",
+    );
+
+    let parsed = parse_tags_csv(csv);
+    let abeezee = parsed.get("abeezee").expect("abeezee tags");
+    assert!(abeezee.iter().any(|(t, _)| t == "playful"));
+    assert!(
+        !abeezee.iter().any(|(t, _)| t == "loud"),
+        "weight < 50 should be ignored"
+    );
+    assert!(
+        !abeezee.iter().any(|(t, _)| t == "wordspace"),
+        "/Quality/* metrics should be skipped"
+    );
+
+    let roboto = parsed.get("roboto").expect("roboto tags");
+    assert!(roboto.iter().any(|(t, _)| t == "futuristic"));
+    assert!(roboto.iter().any(|(t, _)| t == "neo-grotesque"));
+}
+
+#[tokio::test]
+async fn fontsource_and_nerd_fonts_providers_parse_and_preview_cache_rejects_html() {
+    use yafa_sources::{FontsourceProvider, NerdFontsProvider, PreviewCache};
+
+    let http = MockHttp::default();
+    let fsrc_url = "https://mock/fontsource/fonts";
+    let nf_url = "https://mock/nerdfonts/fonts.json";
+
+    http.insert(
+        fsrc_url,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: br#"[
+  {
+    "id": "0xproto",
+    "family": "0xProto",
+    "subsets": ["latin"],
+    "weights": [400, 700],
+    "styles": ["normal", "italic"],
+    "defSubset": "latin",
+    "variable": false,
+    "lastModified": "2026-01-16",
+    "category": "monospace",
+    "license": "OFL-1.1",
+    "type": "other"
+  },
+  {
+    "id": "roboto",
+    "family": "Roboto",
+    "subsets": ["latin"],
+    "weights": [400],
+    "styles": ["normal"],
+    "defSubset": "latin",
+    "variable": true,
+    "category": "sans-serif",
+    "license": "Apache-2.0",
+    "type": "google"
+  }
+]"#
+            .to_vec(),
+        },
+    );
+
+    http.insert(
+        nf_url,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: br#"{
+  "fonts": [{
+    "unpatchedName": "IBM 3270",
+    "patchedName": "3270",
+    "folderName": "3270",
+    "licenseId": "BSD-3-Clause",
+    "imagePreviewFontSource": "3270/3270-Regular.ttf",
+    "isMonospaced": true,
+    "description": "Derived from x3270 with high nostalgic retro value"
+  }]
+}"#
+            .to_vec(),
+        },
+    );
+
+    let fsrc = FontsourceProvider::with_url(fsrc_url);
+    let nf = NerdFontsProvider::with_url(nf_url);
+    let mut db = CacheDb::open_in_memory().unwrap();
+    let outcomes = sync_all_providers(&[&fsrc, &nf], &http, &mut db, SyncOptions::default()).await;
+    assert_eq!(outcomes.len(), 2);
+
+    let catalog = load_merged_catalog(&db, &YafaState::default()).unwrap();
+    // Google-typed entry inside Fontsource is filtered out so GoogleFontsProvider owns it.
+    assert!(catalog.iter().all(|f| f.slug != "roboto"));
+    let proto = catalog.iter().find(|f| f.slug == "0xproto").unwrap();
+    assert!(proto.tags.contains("monospace"));
+    assert!(proto.tags.contains("coding"));
+    assert_eq!(
+        proto.primary_source.preview_font_url.as_deref(),
+        Some("https://cdn.jsdelivr.net/fontsource/fonts/0xproto@latest/latin-400-normal.ttf")
+    );
+
+    let nf_3270 = catalog.iter().find(|f| f.slug == "3270-nerd-font").unwrap();
+    assert!(nf_3270.tags.contains("coding"));
+    assert!(nf_3270.tags.contains("vintage"));
+    assert!(
+        nf_3270
+            .primary_source
+            .preview_font_url
+            .as_deref()
+            .unwrap()
+            .ends_with("/3270/3270-Regular.ttf")
+    );
+
+    // PreviewCache rejects HTML responses instead of caching broken font files.
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cache = PreviewCache::from_mb(tmp.path().join("previews"), 10);
+    let bad_url = "https://mock/bad-preview.ttf";
+    http.insert(
+        bad_url,
+        HttpResponse {
+            status: 200,
+            etag: None,
+            last_modified: None,
+            body: b"<!DOCTYPE html><html>404</html>".to_vec(),
+        },
+    );
+    let err = cache
+        .get_or_fetch_preview("v2:bad", bad_url, None, &http)
+        .await;
+    assert!(err.is_err());
+    assert!(cache.get("v2:bad").is_none());
+}

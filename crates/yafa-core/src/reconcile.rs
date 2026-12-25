@@ -176,6 +176,7 @@ pub fn reconcile_startup(
                     slug: slug.clone(),
                     name: face.family_name.clone(),
                     designer: face.designer.clone(),
+                    foundry: face.manufacturer.clone(),
                     source: None,
                     source_url: face.license_url.clone(),
                     license: LicenseKind::Unknown,
@@ -380,6 +381,7 @@ fn refresh_family_record(
         slug: slug.to_string(),
         name,
         designer: manifest.as_ref().and_then(|m| m.designer.clone()),
+        foundry: manifest.as_ref().and_then(|m| m.foundry.clone()),
         source: manifest.as_ref().and_then(|m| m.source.clone()),
         source_url: manifest.as_ref().and_then(|m| m.source_url.clone()),
         license: manifest

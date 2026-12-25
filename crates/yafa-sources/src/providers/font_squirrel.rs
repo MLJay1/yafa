@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use yafa_core::{LicenseKind, normalize_tag, slugify_family};
+use yafa_core::{FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
 
 use crate::error::{Result, SourceError};
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
-use crate::model::{CatalogEntry, ProviderKind};
+use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
 
 pub const DEFAULT_FONT_SQUIRREL_API_URL: &str = "https://www.fontsquirrel.com/api/fontlist/all";
@@ -82,6 +82,8 @@ struct SqFont {
     foundry_name: Option<String>,
     #[serde(default)]
     classification: Option<String>,
+    #[serde(default)]
+    family_count: Option<String>,
 }
 
 /// Parses the Font Squirrel `/api/fontlist/all` JSON array.
@@ -98,13 +100,33 @@ pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                 tags.insert(norm);
             }
         }
+        canonicalize_tags(&mut tags);
+
+        let foundry = item.foundry_name.filter(|s| !s.trim().is_empty());
+        let style_count = item
+            .family_count
+            .as_deref()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(1)
+            .clamp(1, 64);
+        let styles: Vec<CatalogStyle> = (0..style_count)
+            .map(|idx| CatalogStyle {
+                name: format!("Style {}", idx + 1),
+                weight: 400,
+                style: FontStyle::Normal,
+                format: FontFormat::Otf,
+                is_variable: false,
+                download_url: None,
+            })
+            .collect();
 
         entries.push(CatalogEntry {
             provider: ProviderKind::FontSquirrel,
             provider_font_id: item.family_urlname.clone(),
             slug,
             name: item.family_name,
-            designer: item.foundry_name.filter(|s| !s.trim().is_empty()),
+            designer: foundry.clone(),
+            foundry,
             license: LicenseKind::CommercialFree,
             license_url: None,
             homepage_url: Some(format!(
@@ -113,7 +135,7 @@ pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             )),
             is_variable: false,
             axes: Vec::new(),
-            styles: Vec::new(),
+            styles,
             download_url: Some(format!(
                 "https://www.fontsquirrel.com/fonts/download/{}",
                 item.family_urlname
@@ -121,6 +143,8 @@ pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             preview_font_url: None,
             tags,
             tag_weights: BTreeMap::new(),
+            popularity_score: None,
+            date_added: None,
         });
     }
 

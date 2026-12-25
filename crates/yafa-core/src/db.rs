@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, YafaError};
 use crate::model::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag};
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 /// Fast change-detection fingerprint stored in `local_files`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +26,7 @@ pub struct FamilyRecord {
     pub slug: String,
     pub name: String,
     pub designer: Option<String>,
+    pub foundry: Option<String>,
     pub source: Option<String>,
     pub source_url: Option<String>,
     pub license: LicenseKind,
@@ -63,6 +64,7 @@ pub struct FamilySummary {
     pub slug: String,
     pub name: String,
     pub designer: Option<String>,
+    pub foundry: Option<String>,
     pub source: Option<String>,
     pub source_url: Option<String>,
     pub license: LicenseKind,
@@ -71,6 +73,7 @@ pub struct FamilySummary {
     pub style_count: usize,
     pub tags: BTreeSet<String>,
     pub axes: Vec<AxisInfo>,
+    pub updated_at: i64,
 }
 
 /// Full local family details including all indexed font files.
@@ -126,7 +129,9 @@ impl CacheDb {
             fs::create_dir_all(parent).map_err(|e| YafaError::io(parent, e))?;
         }
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
+        )?;
         let mut db = Self { conn };
         db.ensure_schema()?;
         Ok(db)
@@ -164,6 +169,7 @@ impl CacheDb {
                 slug TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 designer TEXT,
+                foundry TEXT,
                 source TEXT,
                 source_url TEXT,
                 license TEXT NOT NULL,
@@ -299,12 +305,13 @@ impl CacheDb {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO local_families (
-                slug, name, designer, source, source_url, license, license_text_file,
+                slug, name, designer, foundry, source, source_url, license, license_text_file,
                 is_variable, style_count, tags_json, axes_json, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(slug) DO UPDATE SET
                 name = excluded.name,
                 designer = excluded.designer,
+                foundry = excluded.foundry,
                 source = excluded.source,
                 source_url = excluded.source_url,
                 license = excluded.license,
@@ -318,6 +325,7 @@ impl CacheDb {
                 family.slug,
                 family.name,
                 family.designer,
+                family.foundry,
                 family.source,
                 family.source_url,
                 family.license.as_str(),
@@ -463,8 +471,8 @@ impl CacheDb {
         let summary = self
             .conn
             .query_row(
-                "SELECT slug, name, designer, source, source_url, license, license_text_file,
-                        is_variable, style_count, tags_json, axes_json
+                "SELECT slug, name, designer, foundry, source, source_url, license, license_text_file,
+                        is_variable, style_count, tags_json, axes_json, updated_at
                  FROM local_families WHERE slug = ?1",
                 [slug],
                 row_to_family_summary,
@@ -489,8 +497,9 @@ impl CacheDb {
 
         let raw_results: Vec<FamilySummary> = if let Some(match_expr) = fts_match {
             let mut stmt = self.conn.prepare(
-                "SELECT f.slug, f.name, f.designer, f.source, f.source_url, f.license,
-                        f.license_text_file, f.is_variable, f.style_count, f.tags_json, f.axes_json
+                "SELECT f.slug, f.name, f.designer, f.foundry, f.source, f.source_url, f.license,
+                        f.license_text_file, f.is_variable, f.style_count, f.tags_json, f.axes_json,
+                        f.updated_at
                  FROM families_fts
                  JOIN local_families f ON f.slug = families_fts.slug
                  WHERE families_fts MATCH ?1
@@ -507,8 +516,8 @@ impl CacheDb {
             return Ok(Vec::new());
         } else {
             let mut stmt = self.conn.prepare(
-                "SELECT slug, name, designer, source, source_url, license,
-                        license_text_file, is_variable, style_count, tags_json, axes_json
+                "SELECT slug, name, designer, foundry, source, source_url, license,
+                        license_text_file, is_variable, style_count, tags_json, axes_json, updated_at
                  FROM local_families
                  ORDER BY name COLLATE NOCASE ASC",
             )?;
@@ -724,9 +733,9 @@ pub fn sanitize_fts_query(raw: &str) -> Option<String> {
 }
 
 fn row_to_family_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<FamilySummary> {
-    let license_str: String = row.get(5)?;
-    let tags_json: String = row.get(9)?;
-    let axes_json: String = row.get(10)?;
+    let license_str: String = row.get(6)?;
+    let tags_json: String = row.get(10)?;
+    let axes_json: String = row.get(11)?;
 
     let tags: BTreeSet<String> = serde_json::from_str(&tags_json).unwrap_or_default();
     let axes: Vec<AxisInfo> = serde_json::from_str(&axes_json).unwrap_or_default();
@@ -735,14 +744,16 @@ fn row_to_family_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<FamilySumm
         slug: row.get(0)?,
         name: row.get(1)?,
         designer: row.get(2)?,
-        source: row.get(3)?,
-        source_url: row.get(4)?,
+        foundry: row.get(3)?,
+        source: row.get(4)?,
+        source_url: row.get(5)?,
         license: LicenseKind::from_str_lossy(&license_str),
-        license_text_file: row.get(6)?,
-        is_variable: row.get::<_, i32>(7)? != 0,
-        style_count: row.get::<_, i64>(8)? as usize,
+        license_text_file: row.get(7)?,
+        is_variable: row.get::<_, i32>(8)? != 0,
+        style_count: row.get::<_, i64>(9)? as usize,
         tags,
         axes,
+        updated_at: row.get(12)?,
     })
 }
 

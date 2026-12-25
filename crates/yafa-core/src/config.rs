@@ -86,6 +86,8 @@ pub struct UserPreferences {
     pub preview_cache_max_mb: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_text: Option<String>,
+    #[serde(default)]
+    pub disabled_providers: BTreeSet<String>,
 }
 
 fn default_true() -> bool {
@@ -107,6 +109,7 @@ impl Default for UserPreferences {
             commercial_safe_only: true,
             preview_cache_max_mb: default_preview_cache_max_mb(),
             sample_text: None,
+            disabled_providers: BTreeSet::new(),
         }
     }
 }
@@ -274,6 +277,8 @@ pub struct FamilyManifest {
     pub source_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foundry: Option<String>,
     #[serde(default)]
     pub license: LicenseKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +328,7 @@ impl FamilyManifest {
             source,
             source_url: meta.license_url.clone(),
             designer: meta.designer.clone(),
+            foundry: meta.manufacturer.clone(),
             license,
             license_text_file,
             tags: BTreeSet::new(),
@@ -359,6 +365,12 @@ impl FamilyManifest {
             && let Some(designer) = &meta.designer
         {
             self.designer = Some(designer.clone());
+            changed = true;
+        }
+        if self.foundry.is_none()
+            && let Some(foundry) = &meta.manufacturer
+        {
+            self.foundry = Some(foundry.clone());
             changed = true;
         }
         if self.license == LicenseKind::Unknown {

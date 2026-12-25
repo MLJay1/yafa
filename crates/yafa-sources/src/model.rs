@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind};
+use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag};
 
 /// Source identifier for an online font catalog provider.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -10,6 +10,8 @@ pub enum ProviderKind {
     IndieFoundries,
     GoogleFonts,
     Fontshare,
+    Fontsource,
+    NerdFonts,
     FontSquirrel,
     Other(String),
 }
@@ -20,6 +22,8 @@ impl ProviderKind {
             Self::IndieFoundries => "indie_foundries",
             Self::GoogleFonts => "google_fonts",
             Self::Fontshare => "fontshare",
+            Self::Fontsource => "fontsource",
+            Self::NerdFonts => "nerd_fonts",
             Self::FontSquirrel => "font_squirrel",
             Self::Other(s) => s.as_str(),
         }
@@ -30,22 +34,153 @@ impl ProviderKind {
             "indie_foundries" => Self::IndieFoundries,
             "google_fonts" => Self::GoogleFonts,
             "fontshare" => Self::Fontshare,
+            "fontsource" => Self::Fontsource,
+            "nerd_fonts" => Self::NerdFonts,
             "font_squirrel" => Self::FontSquirrel,
             other => Self::Other(other.to_string()),
         }
     }
+
+    pub fn display_name(&self) -> &str {
+        match self {
+            Self::IndieFoundries => "Indie Open Foundries",
+            Self::GoogleFonts => "Google Fonts",
+            Self::Fontshare => "Fontshare",
+            Self::Fontsource => "Fontsource Open",
+            Self::NerdFonts => "Nerd Fonts",
+            Self::FontSquirrel => "Font Squirrel",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+}
+
+/// Level of tag quality a provider supplies to `yafa`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderTagSupport {
+    /// Categories + rich mood/personality/style tags.
+    Full,
+    /// Curated category & vibe tags.
+    Curated,
+    /// Basic classification category only — no mood/vibe tags.
+    CategoryOnly,
+}
+
+/// Static metadata shown in Settings and the Font Overview modal for each provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderInfo {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub website_url: &'static str,
+    pub tag_support: ProviderTagSupport,
+    pub tag_support_note: &'static str,
+}
+
+pub const ALL_PROVIDERS: &[ProviderInfo] = &[
+    ProviderInfo {
+        id: "google_fonts",
+        display_name: "Google Fonts",
+        website_url: "https://fonts.google.com",
+        tag_support: ProviderTagSupport::Full,
+        tag_support_note: "Full tags: categories, stroke, and 35k+ weighted expressive mood/theme tags.",
+    },
+    ProviderInfo {
+        id: "fontshare",
+        display_name: "Fontshare",
+        website_url: "https://www.fontshare.com",
+        tag_support: ProviderTagSupport::Full,
+        tag_support_note: "Full tags: categories, variable status, and Fontshare editorial/use-case tags.",
+    },
+    ProviderInfo {
+        id: "fontsource",
+        display_name: "Fontsource Open",
+        website_url: "https://fontsource.org",
+        tag_support: ProviderTagSupport::Curated,
+        tag_support_note: "Curated non-Google open-source catalog (~380+ fonts) with category & style tags.",
+    },
+    ProviderInfo {
+        id: "nerd_fonts",
+        display_name: "Nerd Fonts",
+        website_url: "https://www.nerdfonts.com",
+        tag_support: ProviderTagSupport::Curated,
+        tag_support_note: "Curated icon-patched coding & terminal fonts with coding/monospace/style tags.",
+    },
+    ProviderInfo {
+        id: "indie_foundries",
+        display_name: "Indie Open Foundries",
+        website_url: "https://velvetyne.fr",
+        tag_support: ProviderTagSupport::Curated,
+        tag_support_note: "Curated category and vibe tags across Velvetyne, LOMT, and Uncut.wtf.",
+    },
+    ProviderInfo {
+        id: "font_squirrel",
+        display_name: "Font Squirrel",
+        website_url: "https://www.fontsquirrel.com",
+        tag_support: ProviderTagSupport::CategoryOnly,
+        tag_support_note: "Category only: API does not supply mood/personality tags.",
+    },
+];
+
+pub fn provider_info(kind: &ProviderKind) -> Option<&'static ProviderInfo> {
+    ALL_PROVIDERS.iter().find(|info| info.id == kind.as_str())
+}
+
+/// Maps provider-specific tags into `yafa`'s unified canonical taxonomy while
+/// keeping the original normalized tags intact.
+pub fn canonicalize_tags(tags: &mut BTreeSet<String>) {
+    let mut additions = Vec::new();
+    for raw in tags.iter() {
+        let norm = normalize_tag(raw);
+        let mapped: &[&str] = match norm.as_str() {
+            "sans" | "grotesque" | "grotesk" | "humanist" | "geometric-sans" | "superellipse"
+            | "glyphic" => &["sans-serif"],
+            "neo-grotesque" => &["sans-serif", "modern"],
+            "slab" | "slab-serif" | "old-style" | "old-style-garalde" | "transitional"
+            | "didone" | "humanist-venetian" | "scotch" | "clarendon" => &["serif"],
+            "mono" | "monospaced" | "typewriter" => &["monospace"],
+            "code" | "coding" | "nerd-font" | "developer" => &["coding"],
+            "posters" | "banners" | "decorative" | "novelty" | "headline" | "headlines"
+            | "titling" | "condensed" | "blackletter" | "loud" | "fat-face" | "stencil"
+            | "woodtype" | "distressed" | "blobby" | "wacky" | "inline" | "shaded" | "tuscan" => {
+                &["display"]
+            }
+            "handwritten" | "handdrawn" | "script" | "calligraphic" | "calligraphy" | "brush"
+            | "informal" | "upright-script" | "formal" => &["handwriting"],
+            "futuristic" | "techno" | "technical" | "cyber" | "sci-fi" | "robotic" | "pixel" => {
+                &["sci-fi"]
+            }
+            "playful" | "rounded" | "warm" | "quirky" | "friendly" | "cute" | "fun" | "happy"
+            | "childlike" | "excited" => &["friendly"],
+            "minimal" | "clean" | "contemporary" | "geometric" | "sleek" | "ui" | "modern"
+            | "innovative" | "calm" => &["modern"],
+            "vintage" | "retro" | "medieval" | "art-deco" | "art-nouveau" => &["vintage"],
+            "experimental" | "avant-garde" | "avantgarde" | "funky" | "artistic" => {
+                &["display", "artistic"]
+            }
+            "magazines" | "books" | "article" | "body" | "reading" | "newspapers" | "business"
+            | "competent" | "sincere" | "sophisticated" | "easy-reading" => &["editorial"],
+            _ => &[],
+        };
+        for m in mapped {
+            additions.push((*m).to_string());
+        }
+    }
+    for add in additions {
+        tags.insert(add);
+    }
 }
 
 /// Priority order for cross-source deduplication (lower wins):
-/// `Original Foundry > Google Fonts (Variable TTF) > Fontshare > Google Fonts (Static) > Font Squirrel > Secondary`
+/// `Original Foundry > Google Fonts (Variable TTF) > Fontshare > Google Fonts (Static) > Fontsource > Nerd Fonts > Font Squirrel > Secondary`
 pub fn source_priority(provider: &ProviderKind, is_variable: bool) -> u8 {
     match (provider, is_variable) {
         (ProviderKind::IndieFoundries, _) => 0,
         (ProviderKind::GoogleFonts, true) => 1,
         (ProviderKind::Fontshare, _) => 2,
         (ProviderKind::GoogleFonts, false) => 3,
-        (ProviderKind::FontSquirrel, _) => 4,
-        (ProviderKind::Other(_), _) => 5,
+        (ProviderKind::Fontsource, _) => 4,
+        (ProviderKind::NerdFonts, _) => 5,
+        (ProviderKind::FontSquirrel, _) => 6,
+        (ProviderKind::Other(_), _) => 7,
     }
 }
 
@@ -70,6 +205,8 @@ pub struct CatalogEntry {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub designer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foundry: Option<String>,
     #[serde(default)]
     pub license: LicenseKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +227,10 @@ pub struct CatalogEntry {
     pub tags: BTreeSet<String>,
     #[serde(default)]
     pub tag_weights: BTreeMap<String, f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popularity_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_added: Option<String>,
 }
 
 /// Downloadable source offer attached to a merged catalog family.
@@ -138,6 +279,8 @@ pub struct MergedCatalogFamily {
     pub slug: String,
     pub name: String,
     pub designer: Option<String>,
+    #[serde(default)]
+    pub foundry: Option<String>,
     pub license: LicenseKind,
     pub is_variable: bool,
     pub axes: Vec<AxisInfo>,
@@ -146,6 +289,10 @@ pub struct MergedCatalogFamily {
     pub primary_source: FontSourceOffer,
     pub alternative_sources: Vec<FontSourceOffer>,
     pub local_status: LocalStatus,
+    #[serde(default)]
+    pub popularity_score: Option<f64>,
+    #[serde(default)]
+    pub date_added: Option<String>,
 }
 
 /// Filter parameters for browsing merged online catalog families.

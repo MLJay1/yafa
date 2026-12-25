@@ -1,7 +1,10 @@
-//! Pure-Rust desktop GUI for yafa.
-//!
-//! Implemented in Phase 3.
+use yafa_gui::YafaApp;
 
-fn main() {
-    let _ = yafa_core::default_config_file;
+fn main() -> iced::Result {
+    iced::application(YafaApp::boot, YafaApp::update, YafaApp::view)
+        .title(YafaApp::title)
+        .theme(YafaApp::theme)
+        .subscription(YafaApp::subscription)
+        .window_size((1320.0, 860.0))
+        .run()
 }
