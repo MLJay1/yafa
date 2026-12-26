@@ -1023,7 +1023,14 @@ fn bootstrap_library_sync(root: PathBuf, save_app_config: bool) -> LibrarySnapsh
                 if let Ok(files) = db.list_family_files(&fam.slug) {
                     if let Some(best) = files
                         .iter()
-                        .find(|f| f.is_variable)
+                        .find(|f| f.is_variable && f.style == yafa_core::FontStyle::Normal)
+                        .or_else(|| {
+                            files
+                                .iter()
+                                .find(|f| f.weight == 400 && f.style == yafa_core::FontStyle::Normal)
+                        })
+                        .or_else(|| files.iter().find(|f| f.style == yafa_core::FontStyle::Normal))
+                        .or_else(|| files.iter().find(|f| f.is_variable))
                         .or_else(|| files.iter().find(|f| f.weight == 400))
                         .or_else(|| files.first())
                     {

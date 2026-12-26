@@ -369,6 +369,7 @@ pub struct AppState {
     pub sort_order: SortOrder,
     pub random_seed: u64,
     pub grid_columns: u8,
+    pub compact_list: bool,
     pub show_settings: bool,
     pub hovered_card: Option<String>,
     pub active_preview: Option<CardPreviewState>,
@@ -419,6 +420,7 @@ impl AppState {
             sort_order: SortOrder::Popular,
             random_seed: 0x9E37_79B9_7F4A_7C15,
             grid_columns: 2,
+            compact_list: false,
             show_settings: false,
             hovered_card: None,
             active_preview: None,
@@ -451,22 +453,53 @@ impl AppState {
         s
     }
 
+    /// Effective number of grid columns (`1` when Compact List mode is active).
+    pub fn effective_columns(&self) -> usize {
+        if self.compact_list {
+            1
+        } else {
+            self.grid_columns.clamp(1, 3) as usize
+        }
+    }
+
+    /// Effective specimen font size used for rendering cards (capped in Compact List mode
+    /// so single-line rows stay dense and crisp).
+    pub fn effective_render_font_size(&self) -> f32 {
+        if self.compact_list {
+            (self.font_size_px * 0.65).clamp(16.0, 34.0)
+        } else {
+            self.font_size_px
+        }
+    }
+
     /// Dynamically computes card height based on the active preview font size so
     /// small sizes pack more fonts on screen and large sizes give spacious showcases.
     pub fn card_height(&self) -> f32 {
-        let preview_h = self.preview_area_height();
-        preview_h + 76.0
+        if self.compact_list {
+            (self.effective_render_font_size() * 1.55).clamp(46.0, 64.0)
+        } else {
+            let preview_h = self.preview_area_height();
+            preview_h + 76.0
+        }
     }
 
     pub fn preview_area_height(&self) -> f32 {
-        (self.font_size_px * 1.45).clamp(40.0, 210.0)
+        if self.compact_list {
+            (self.card_height() - 12.0).max(28.0)
+        } else {
+            (self.font_size_px * 1.45).clamp(40.0, 210.0)
+        }
     }
 
     pub fn max_render_width_px(&self) -> u32 {
-        match self.grid_columns {
-            1 => 1400,
-            2 => 900,
-            _ => 640,
+        if self.compact_list {
+            920
+        } else {
+            match self.grid_columns {
+                1 => 1400,
+                2 => 900,
+                _ => 640,
+            }
         }
     }
 
@@ -689,8 +722,7 @@ impl AppState {
                 let foundry = entries
                     .iter()
                     .find_map(|e| e.foundry.clone())
-                    .or_else(|| designer.clone())
-                    .or_else(|| Some(origin.label().to_string()));
+                    .or_else(|| designer.clone());
                 let axes = entries
                     .iter()
                     .find(|e| !e.axes.is_empty())
@@ -952,12 +984,12 @@ impl AppState {
         }
     }
 
-    /// Computes the virtualized row range `[start_row..end_row)` for the current grid columns.
+    /// Computes the virtualized row range `[start_row..end_row)` for the current layout.
     pub fn visible_row_range(&self, total_cards: usize) -> Range<usize> {
         if total_cards == 0 {
             return 0..0;
         }
-        let cols = self.grid_columns.clamp(1, 3) as usize;
+        let cols = self.effective_columns();
         let total_rows = total_cards.div_ceil(cols);
         let h = self.card_height().max(1.0);
         let first_visible = (self.scroll_offset_y.max(0.0) / h).floor() as usize;
@@ -975,7 +1007,7 @@ impl AppState {
         if self.screen != Screen::Workspace {
             return Vec::new();
         }
-        let cols = self.grid_columns.clamp(1, 3) as usize;
+        let cols = self.effective_columns();
         let total = self.cached_cards.len();
         let row_range = self.visible_row_range(total);
         let start_idx = (row_range.start * cols).min(total);
@@ -983,6 +1015,7 @@ impl AppState {
 
         let (fg, bg) = self.canvas_theme.colors();
         let max_width = self.max_render_width_px();
+        let render_size_px = self.effective_render_font_size();
         let epoch = self.render_epoch;
 
         let mut effects = Vec::new();
@@ -1008,7 +1041,7 @@ impl AppState {
                 local_path: card.local_preview_path.clone(),
                 online_preview_url: card.online_preview_url.clone(),
                 text: self.display_text_for_card(&card.name),
-                font_size_px: self.font_size_px,
+                font_size_px: render_size_px,
                 max_width_px: max_width,
                 foreground: fg,
                 background: bg,
@@ -1157,7 +1190,7 @@ impl AppState {
             local_path,
             online_preview_url,
             text,
-            font_size_px: self.font_size_px,
+            font_size_px: self.effective_render_font_size(),
             max_width_px: self.max_render_width_px(),
             variations: preview.variations(),
             foreground: fg,
@@ -1278,6 +1311,7 @@ pub enum Message {
     ToggleCanvasTheme,
     SetSortOrder(SortOrder),
     SetGridColumns(u8),
+    SetCompactList(bool),
     ResetFilters,
     ScrollToTop,
     ToggleSettings,
@@ -1691,11 +1725,24 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             effects.extend(state.schedule_visible_renders());
         }
         Message::SetGridColumns(cols) => {
+            state.compact_list = false;
             state.grid_columns = cols.clamp(1, 3);
             state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
             if let Some(eff) = state.active_preview_render_effect() {
                 effects.push(eff);
+            }
+        }
+        Message::SetCompactList(enabled) => {
+            if state.compact_list != enabled {
+                state.compact_list = enabled;
+                state.scroll_offset_y = 0.0;
+                state.bump_render_epoch();
+                effects.push(AppEffect::ScrollToTop);
+                effects.extend(state.schedule_visible_renders());
+                if let Some(eff) = state.active_preview_render_effect() {
+                    effects.push(eff);
+                }
             }
         }
         Message::ResetFilters => {

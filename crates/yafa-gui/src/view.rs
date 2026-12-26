@@ -513,10 +513,8 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
                 .color(TEXT_MUTED)
                 .wrapping(Wrapping::None),
         )
-        .width(Length::Fixed(122.0))
-        .height(Length::Fixed(32.0))
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
+        .center_x(Length::Fixed(122.0))
+        .center_y(Length::Fixed(32.0))
         .style(|_| container::Style {
             background: Some(Background::Color(BG_BASE)),
             border: hairline_border(HAIRLINE),
@@ -630,8 +628,38 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         .style(transparent_btn_style())
     };
 
+    let compact_active = state.compact_list;
+    let compact_btn = button(
+        container(
+            text("List")
+                .size(11)
+                .color(if compact_active { INK_DARK } else { TEXT_MUTED })
+                .wrapping(Wrapping::None),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(46.0))
+    .height(Length::Fixed(28.0))
+    .padding(0)
+    .on_press(Message::SetCompactList(true))
+    .style(move |_, status| button::Style {
+        background: Some(Background::Color(if compact_active {
+            CREAM
+        } else if matches!(status, button::Status::Hovered) {
+            BG_ELEVATED
+        } else {
+            BG_BASE
+        })),
+        text_color: if compact_active { INK_DARK } else { TEXT_MUTED },
+        border: subtle_border(if compact_active { CREAM } else { HAIRLINE }),
+        ..Default::default()
+    });
+
     let col_btn = |n: u8| {
-        let active = state.grid_columns == n;
+        let active = !state.compact_list && state.grid_columns == n;
         button(
             container(
                 text(format!("{n} col"))
@@ -701,7 +729,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             preset_btn("Names", SamplePreset::Names),
             preset_btn("Headline", SamplePreset::Headline),
             preset_btn("Pangram", SamplePreset::Pangram),
-            row![col_btn(1), col_btn(2), col_btn(3)].spacing(4),
+            row![compact_btn, col_btn(1), col_btn(2), col_btn(3)].spacing(4),
             canvas_btn,
             reset_btn,
         ]
@@ -969,7 +997,7 @@ fn view_grid<'a>(
         .into();
     }
 
-    let cols = state.grid_columns.clamp(1, 3) as usize;
+    let cols = state.effective_columns();
     let total_rows = cards.len().div_ceil(cols);
     let row_range = state.visible_row_range(cards.len());
     let card_h = state.card_height();
@@ -985,7 +1013,22 @@ fn view_grid<'a>(
         let end = (start + cols).min(cards.len());
         let mut grid_row = row![].spacing(0).width(Length::Fill);
         for card in &cards[start..end] {
-            if let Some(preview) = &state.active_preview
+            if state.compact_list {
+                if let Some(preview) = &state.active_preview
+                    && preview.card_id == card.id
+                {
+                    grid_row = grid_row.push(view_active_compact_preview_row(
+                        state,
+                        card,
+                        preview,
+                        card_preview_input_id,
+                        card_preview_handle.or_else(|| card_handles.get(&card.id)),
+                    ));
+                } else {
+                    grid_row =
+                        grid_row.push(view_compact_row(state, card, card_handles.get(&card.id)));
+                }
+            } else if let Some(preview) = &state.active_preview
                 && preview.card_id == card.id
             {
                 grid_row = grid_row.push(view_active_preview_card(
@@ -1145,16 +1188,54 @@ fn view_card<'a>(
     .on_press(Message::ActivateCardPreview(card.id.clone()))
     .interaction(Interaction::Text);
 
-    let foundry_label = card
-        .foundry
-        .as_deref()
-        .or(card.designer.as_deref())
-        .unwrap_or(&card.source_name);
+    let foundry_text = match card.foundry.as_deref().or(card.designer.as_deref()) {
+        Some(f) if !f.trim().is_empty() => format!("By {}", truncate_label(f, max_foundry_chars)),
+        _ if card.source_view == NavView::System => String::new(),
+        _ => format!("By {}", truncate_label(&card.source_name, max_foundry_chars)),
+    };
 
     let is_installing = state.installing_slugs.contains(&card.slug);
 
     // Fixed-height, single-line action button so state changes never shift card layout.
-    let action_btn: Element<'a, Message> = match (card.source_view, card.local_status) {
+    let action_btn = build_card_action(card, is_installing, is_hovered, meta_color);
+
+    let footer_row = row![
+        text(foundry_text)
+            .size(11)
+            .color(meta_color)
+            .wrapping(Wrapping::None),
+        space::horizontal(),
+        action_btn,
+    ]
+    .align_y(Alignment::Center);
+
+    let inner = container(
+        column![header_bar, preview_box, footer_row]
+            .spacing(6)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(card_h))
+    .padding(Padding::from([14, 20]))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(canvas_bg)),
+        border: hairline_border(border_color),
+        ..Default::default()
+    });
+
+    mouse_area(inner)
+        .on_enter(Message::CardHovered(Some(card.id.clone())))
+        .on_exit(Message::CardHovered(None))
+        .into()
+}
+
+fn build_card_action<'a>(
+    card: &'a FontCardItem,
+    is_installing: bool,
+    is_hovered: bool,
+    meta_color: Color,
+) -> Element<'a, Message> {
+    match (card.source_view, card.local_status) {
         (NavView::System, _) => {
             let (badge_text, badge_color) = match card.system_origin {
                 Some(SystemFontOrigin::UserInstalled) => ("User Installed", CREAM),
@@ -1211,29 +1292,142 @@ fn view_card<'a>(
         .on_press(Message::ToggleFamilyActive(card.slug.clone()))
         .style(card_action_btn_style(CREAM))
         .into(),
+    }
+}
+
+/// Dense single-column compact list row displaying many fonts simultaneously:
+/// `[ ★ Font Name ]  [ Live Specimen Strip ]  [ Styles · Var ]  [ Action / Origin ]`
+fn view_compact_row<'a>(
+    state: &'a AppState,
+    card: &'a FontCardItem,
+    cached_handle: Option<&'a image::Handle>,
+) -> Element<'a, Message> {
+    let is_hovered = state.hovered_card.as_deref() == Some(card.id.as_str());
+    let row_h = state.card_height();
+    let specimen_h = (row_h - 14.0).max(24.0);
+    let border_color = if is_hovered { HAIRLINE_HOVER } else { HAIRLINE };
+    let meta_color = if is_hovered { TEXT_PRIMARY } else { TEXT_MUTED };
+    let canvas_bg = match state.canvas_theme {
+        CanvasTheme::Dark => BG_BASE,
+        CanvasTheme::Light => PAPER_LIGHT,
     };
 
-    let footer_row = row![
+    let fav_btn = button(
+        text(if card.is_favorite { "★" } else { "☆" })
+            .size(12)
+            .color(if card.is_favorite { CREAM } else { meta_color })
+            .wrapping(Wrapping::None),
+    )
+    .padding([0, 4])
+    .on_press(Message::ToggleFavorite(card.slug.clone()))
+    .style(transparent_btn_style());
+
+    let name_cell = mouse_area(
+        container(
+            row![
+                fav_btn,
+                text(truncate_label(&card.name, 22))
+                    .size(12)
+                    .color(if is_hovered {
+                        match state.canvas_theme {
+                            CanvasTheme::Dark => CREAM,
+                            CanvasTheme::Light => INK_DARK,
+                        }
+                    } else {
+                        match state.canvas_theme {
+                            CanvasTheme::Dark => TEXT_PRIMARY,
+                            CanvasTheme::Light => INK_DARK,
+                        }
+                    })
+                    .wrapping(Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(210.0))
+        .height(Length::Fill)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::OpenDrawer(card.id.clone()))
+    .interaction(Interaction::Pointer);
+
+    let has_preview_source =
+        card.local_preview_path.is_some() || card.online_preview_url.is_some();
+    let preview_content: Element<'a, Message> = if let Some(handle) = cached_handle {
+        image(handle.clone())
+            .height(Length::Fixed(specimen_h))
+            .width(Length::Shrink)
+            .content_fit(ContentFit::ScaleDown)
+            .into()
+    } else if !has_preview_source {
         text(format!(
-            "By {}",
-            truncate_label(foundry_label, max_foundry_chars)
+            "{}  (no live preview)",
+            state.display_text_for_card(&card.name)
         ))
-        .size(11)
-        .color(meta_color)
-        .wrapping(Wrapping::None),
-        space::horizontal(),
-        action_btn,
+        .size(14)
+        .color(TEXT_MUTED)
+        .wrapping(Wrapping::None)
+        .into()
+    } else {
+        text(state.display_text_for_card(&card.name))
+            .size(state.effective_render_font_size().clamp(15.0, 26.0))
+            .color(match state.canvas_theme {
+                CanvasTheme::Dark => TEXT_PRIMARY,
+                CanvasTheme::Light => INK_DARK,
+            })
+            .wrapping(Wrapping::None)
+            .into()
+    };
+
+    let specimen_cell = mouse_area(
+        container(preview_content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Center)
+            .align_x(Alignment::Start),
+    )
+    .on_press(Message::ActivateCardPreview(card.id.clone()))
+    .interaction(Interaction::Text);
+
+    let style_txt = if card.is_variable {
+        format!("{} · Var", card.style_count)
+    } else {
+        format!(
+            "{} style{}",
+            card.style_count,
+            if card.style_count == 1 { "" } else { "s" }
+        )
+    };
+
+    let is_installing = state.installing_slugs.contains(&card.slug);
+    let action_btn = build_card_action(card, is_installing, is_hovered, meta_color);
+
+    let right_meta = row![
+        container(
+            text(style_txt)
+                .size(11)
+                .color(meta_color)
+                .wrapping(Wrapping::None)
+        )
+        .width(Length::Fixed(74.0))
+        .align_x(Alignment::End),
+        container(action_btn)
+            .width(Length::Fixed(96.0))
+            .align_x(Alignment::End),
     ]
+    .spacing(12)
     .align_y(Alignment::Center);
 
     let inner = container(
-        column![header_bar, preview_box, footer_row]
-            .spacing(6)
+        row![name_cell, specimen_cell, right_meta]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
             .height(Length::Fill),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(card_h))
-    .padding(Padding::from([14, 20]))
+    .height(Length::Fixed(row_h))
+    .padding(Padding::from([0, 18]))
     .style(move |_| container::Style {
         background: Some(Background::Color(canvas_bg)),
         border: hairline_border(border_color),
@@ -1244,6 +1438,127 @@ fn view_card<'a>(
         .on_enter(Message::CardHovered(Some(card.id.clone())))
         .on_exit(Message::CardHovered(None))
         .into()
+}
+
+/// Inline live preview active inside a single compact list row (keeps exact `card_height()`).
+fn view_active_compact_preview_row<'a>(
+    state: &'a AppState,
+    card: &'a FontCardItem,
+    preview: &'a CardPreviewState,
+    input_id: &Id,
+    handle: Option<&'a image::Handle>,
+) -> Element<'a, Message> {
+    let row_h = state.card_height();
+    let specimen_h = (row_h - 14.0).max(24.0);
+    let canvas_bg = match state.canvas_theme {
+        CanvasTheme::Dark => BG_BASE,
+        CanvasTheme::Light => PAPER_LIGHT,
+    };
+    let fg = match state.canvas_theme {
+        CanvasTheme::Dark => CREAM,
+        CanvasTheme::Light => INK_DARK,
+    };
+
+    let live_input = text_input("Type text…", &preview.text)
+        .id(input_id.clone())
+        .on_input(Message::CardPreviewTextChanged)
+        .size(12)
+        .padding([4, 8])
+        .width(Length::Fixed(185.0))
+        .style(inline_preview_input_style(state.canvas_theme));
+
+    let rendered_specimen: Element<'a, Message> = if let Some(h) = handle {
+        image(h.clone())
+            .height(Length::Fixed(specimen_h))
+            .width(Length::Shrink)
+            .content_fit(ContentFit::ScaleDown)
+            .into()
+    } else {
+        text(if preview.text.trim().is_empty() {
+            &preview.font_name
+        } else {
+            &preview.text
+        })
+        .size(state.effective_render_font_size().clamp(15.0, 26.0))
+        .color(fg)
+        .wrapping(Wrapping::None)
+        .into()
+    };
+
+    let mut controls = row![].spacing(8).align_y(Alignment::Center);
+    if preview.styles.len() > 1 {
+        controls = controls.push(
+            button(
+                text(format!("{} ◄", truncate_label(preview.active_style_label(), 12)))
+                    .size(11)
+                    .color(fg)
+                    .wrapping(Wrapping::None),
+            )
+            .height(Length::Fixed(24.0))
+            .padding([2, 6])
+            .on_press(Message::CardPreviewCycleStyle)
+            .style(transparent_btn_style()),
+        );
+    }
+    if let Some((min_w, cur_w, max_w)) = preview.weight_axis {
+        controls = controls.push(
+            slider(min_w..=max_w, cur_w, Message::CardPreviewWeightChanged)
+                .step(1.0_f32)
+                .width(84),
+        );
+    }
+    controls = controls
+        .push(
+            button(text("All").size(11).color(fg).wrapping(Wrapping::None))
+                .height(Length::Fixed(24.0))
+                .padding([2, 6])
+                .on_press(Message::CardPreviewApplyToAll)
+                .style(transparent_btn_style()),
+        )
+        .push(
+            button(text("View").size(11).color(fg).wrapping(Wrapping::None))
+                .height(Length::Fixed(24.0))
+                .padding([2, 6])
+                .on_press(Message::OpenDrawer(card.id.clone()))
+                .style(transparent_btn_style()),
+        )
+        .push(
+            button(
+                text("✕")
+                    .size(12)
+                    .color(TEXT_MUTED)
+                    .wrapping(Wrapping::None),
+            )
+            .height(Length::Fixed(24.0))
+            .padding([2, 6])
+            .on_press(Message::CloseCardPreview)
+            .style(transparent_btn_style()),
+        );
+
+    container(
+        row![
+            live_input,
+            container(rendered_specimen)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(Alignment::Center)
+                .align_x(Alignment::Start),
+            controls,
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fixed(row_h))
+    .padding(Padding::from([0, 18]))
+    .style(move |_| container::Style {
+        background: Some(Background::Color(canvas_bg)),
+        border: hairline_border(CREAM),
+        ..Default::default()
+    })
+    .into()
 }
 
 /// Fontshare-style inline live preview active inside a single card.
@@ -1645,11 +1960,9 @@ fn view_overview_modal<'a>(
 
     let specimen_section = column![
         container(preview)
-            .width(Length::Fill)
-            .height(Length::Fixed(168.0))
             .padding([18, 24])
             .center_x(Length::Fill)
-            .center_y(Length::Fill)
+            .center_y(Length::Fixed(168.0))
             .style(move |_| container::Style {
                 background: Some(Background::Color(canvas_bg)),
                 border: hairline_border(HAIRLINE),

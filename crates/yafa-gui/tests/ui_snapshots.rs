@@ -1,0 +1,382 @@
+//! Headless `tiny-skia` UI snapshot harness for visual verification of `yafa-gui`.
+//!
+//! Renders real `iced` widget trees off-screen with zero OS windows, zero cursor movement,
+//! and zero desktop focus interruption so visual UI regressions can be verified silently.
+//!
+//! Run with:
+//! `cargo test -p yafa-gui --test ui_snapshots -- --ignored`
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs::{self, File};
+use std::io::BufWriter;
+use std::path::{Path, PathBuf};
+
+use iced::widget::{Id, image};
+use iced::{Color, Font, Pixels, Size};
+use iced_runtime::core::mouse;
+use iced_runtime::core::renderer::{self, Headless};
+use iced_runtime::user_interface::{self, UserInterface};
+use yafa_core::{
+    AxisInfo, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LicenseKind, YafaPaths,
+};
+use yafa_gui::theme::{BG_BASE, app_theme};
+use yafa_gui::view;
+use yafa_gui::{AppState, Message, NavView, apply_message};
+use yafa_os::{SystemFontEntry, SystemFontOrigin};
+use yafa_render::{FontRenderer, RenderRequest};
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join(name)
+}
+
+fn render_handle(
+    font_renderer: &FontRenderer,
+    font_path: &Path,
+    text: &str,
+    size_px: f32,
+    fg: [u8; 4],
+    bg: [u8; 4],
+) -> Option<image::Handle> {
+    let req = RenderRequest::new(font_path.to_string_lossy().into_owned(), text, size_px)
+        .with_max_width(Some(900))
+        .with_colors(fg, bg)
+        .with_padding(6);
+    let spec = font_renderer.render_from_path(font_path, &req).ok()?;
+    Some(image::Handle::from_rgba(
+        spec.width,
+        spec.height,
+        spec.rgba.clone(),
+    ))
+}
+
+fn render_handles_for_state(
+    state: &AppState,
+    font_renderer: &FontRenderer,
+) -> (
+    HashMap<String, image::Handle>,
+    Option<image::Handle>,
+    Option<image::Handle>,
+) {
+    let (fg, bg) = state.canvas_theme.colors();
+    let size_px = state.effective_render_font_size();
+    let mut card_handles = HashMap::new();
+    for card in state.filtered_cards() {
+        if let Some(path) = &card.local_preview_path
+            && let Some(h) = render_handle(
+                font_renderer,
+                path,
+                &state.display_text_for_card(&card.name),
+                size_px,
+                fg,
+                bg,
+            )
+        {
+            card_handles.insert(card.id.clone(), h);
+        }
+    }
+
+    let drawer_handle = state.drawer.as_ref().and_then(|d| {
+        let path = d.effective_local_path()?;
+        render_handle(font_renderer, &path, &d.modal_text, d.modal_size_px, fg, bg)
+    });
+
+    let glyph_handle = state.drawer.as_ref().and_then(|d| {
+        let path = d.effective_local_path()?;
+        let grp = d.inspection.as_ref()?.charset_groups.get(d.selected_charset_idx)?;
+        render_handle(font_renderer, &path, &grp.sample, 28.0, fg, bg)
+    });
+
+    (card_handles, drawer_handle, glyph_handle)
+}
+
+fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create snapshot dir");
+    }
+    let file = File::create(path).expect("create png");
+    let writer = BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder.write_header().expect("write png header");
+    png_writer.write_image_data(rgba).expect("write png data");
+}
+
+fn capture_state_png(
+    renderer: &mut iced::Renderer,
+    font_renderer: &FontRenderer,
+    state: &AppState,
+    out_path: &Path,
+    width: u32,
+    height: u32,
+) {
+    let (card_handles, drawer_handle, glyph_handle) =
+        render_handles_for_state(state, font_renderer);
+    let search_id = Id::unique();
+    let preview_id = Id::unique();
+    let scroll_id = Id::unique();
+    let theme = app_theme();
+    let bounds = Size::new(width as f32, height as f32);
+
+    let element = view::view(
+        state,
+        &search_id,
+        &preview_id,
+        &scroll_id,
+        &card_handles,
+        None,
+        drawer_handle.as_ref(),
+        glyph_handle.as_ref(),
+    );
+
+    let mut ui = UserInterface::build(element, bounds, user_interface::Cache::new(), renderer);
+    ui.draw(
+        renderer,
+        &theme,
+        &renderer::Style {
+            text_color: Color::WHITE,
+        },
+        mouse::Cursor::Unavailable,
+    );
+
+    let rgba = renderer.screenshot(Size::new(width, height), 1.0, BG_BASE);
+    assert_eq!(rgba.len(), (width * height * 4) as usize);
+    save_png(out_path, width, height, &rgba);
+}
+
+fn build_demo_state() -> AppState {
+    let paths = YafaPaths::from_roots(
+        PathBuf::from(r"C:\Users\Demo\YafaFonts"),
+        PathBuf::from(r"C:\Users\Demo\AppData\Local\yafa"),
+    );
+    let mut state = AppState::workspace(paths);
+
+    let jb = fixture_path("JetBrainsMono-Regular.ttf");
+    let lato = fixture_path("Lato-Regular.ttf");
+    let opensans = fixture_path("OpenSans-VF.ttf");
+    let sourcesans = fixture_path("SourceSans3-Regular.otf");
+
+    state.local_families = vec![
+        FamilySummary {
+            slug: "open-sans".into(),
+            name: "Open Sans".into(),
+            designer: Some("Steve Matteson".into()),
+            foundry: Some("Ascender".into()),
+            source: Some("google_fonts".into()),
+            source_url: Some("https://fonts.google.com/specimen/Open+Sans".into()),
+            license: LicenseKind::Ofl,
+            license_text_file: None,
+            is_variable: true,
+            style_count: 2,
+            tags: BTreeSet::from(["sans-serif".into(), "variable".into()]),
+            axes: vec![AxisInfo {
+                tag: "wght".into(),
+                name: Some("Weight".into()),
+                min_value: 300.0,
+                default_value: 400.0,
+                max_value: 800.0,
+            }],
+            updated_at: 300,
+        },
+        FamilySummary {
+            slug: "jetbrains-mono".into(),
+            name: "JetBrains Mono".into(),
+            designer: Some("Philipp Nurullin".into()),
+            foundry: Some("JetBrains".into()),
+            source: Some("google_fonts".into()),
+            source_url: None,
+            license: LicenseKind::Ofl,
+            license_text_file: None,
+            is_variable: false,
+            style_count: 1,
+            tags: BTreeSet::from(["monospace".into(), "coding".into()]),
+            axes: Vec::new(),
+            updated_at: 200,
+        },
+    ];
+    state.local_preview_files.insert("open-sans".into(), opensans.clone());
+    state.local_preview_files.insert("jetbrains-mono".into(), jb.clone());
+    state.local_files_by_family.insert(
+        "open-sans".into(),
+        vec![IndexedFontFile {
+            rel_path: "open-sans/OpenSans-VF.ttf".into(),
+            family_slug: "open-sans".into(),
+            filename: "OpenSans-VF.ttf".into(),
+            size: 100,
+            mtime_secs: 0,
+            mtime_nanos: 0,
+            sha256: "a".into(),
+            format: FontFormat::Ttf,
+            subfamily: "Regular".into(),
+            full_name: Some("Open Sans Regular".into()),
+            postscript_name: None,
+            weight: 400,
+            width: 100.0,
+            style: FontStyle::Normal,
+            is_variable: true,
+            axes: vec![AxisInfo {
+                tag: "wght".into(),
+                name: Some("Weight".into()),
+                min_value: 300.0,
+                default_value: 400.0,
+                max_value: 800.0,
+            }],
+        }],
+    );
+    state.yafa_state.set_family_active("open-sans", true);
+
+    state.system_fonts = vec![
+        SystemFontEntry {
+            family_name: "Open Sans".into(),
+            subfamily_name: "Variable".into(),
+            designer: Some("Steve Matteson".into()),
+            foundry: Some("Ascender".into()),
+            path: opensans,
+            format: FontFormat::Ttf,
+            is_variable: true,
+            axes: vec![AxisInfo {
+                tag: "wght".into(),
+                name: Some("Weight".into()),
+                min_value: 300.0,
+                default_value: 400.0,
+                max_value: 800.0,
+            }],
+            weight: 400,
+            style: FontStyle::Normal,
+            origin: SystemFontOrigin::UserInstalled,
+        },
+        SystemFontEntry {
+            family_name: "JetBrains Mono".into(),
+            subfamily_name: "Regular".into(),
+            designer: Some("Philipp Nurullin".into()),
+            foundry: Some("JetBrains".into()),
+            path: jb,
+            format: FontFormat::Ttf,
+            is_variable: false,
+            axes: Vec::new(),
+            weight: 400,
+            style: FontStyle::Normal,
+            origin: SystemFontOrigin::UserInstalled,
+        },
+        SystemFontEntry {
+            family_name: "Lato".into(),
+            subfamily_name: "Regular".into(),
+            designer: None,
+            foundry: None,
+            path: lato,
+            format: FontFormat::Ttf,
+            is_variable: false,
+            axes: Vec::new(),
+            weight: 400,
+            style: FontStyle::Normal,
+            origin: SystemFontOrigin::UserInstalled,
+        },
+        SystemFontEntry {
+            family_name: "Source Sans 3".into(),
+            subfamily_name: "Regular".into(),
+            designer: Some("Paul D. Hunt".into()),
+            foundry: Some("Adobe".into()),
+            path: sourcesans,
+            format: FontFormat::Otf,
+            is_variable: false,
+            axes: Vec::new(),
+            weight: 400,
+            style: FontStyle::Normal,
+            origin: SystemFontOrigin::OsBundled,
+        },
+    ];
+
+    state.rebuild_filtered_cards();
+    state
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn render_headless_ui_snapshots() {
+    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("target")
+        .join("ui-snapshots");
+    let mut renderer =
+        <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"))
+            .await
+            .expect("create headless tiny-skia renderer");
+    let font_renderer = FontRenderer::default();
+    let mut state = build_demo_state();
+
+    // 1. My Library 2-col grid
+    capture_state_png(
+        &mut renderer,
+        &font_renderer,
+        &state,
+        &out_dir.join("01_library_grid.png"),
+        1320,
+        860,
+    );
+
+    // 2. System 2-col grid
+    apply_message(&mut state, Message::SelectView(NavView::System));
+    capture_state_png(
+        &mut renderer,
+        &font_renderer,
+        &state,
+        &out_dir.join("02_system_grid.png"),
+        1320,
+        860,
+    );
+
+    // 3. System Compact List mode
+    apply_message(&mut state, Message::SetCompactList(true));
+    capture_state_png(
+        &mut renderer,
+        &font_renderer,
+        &state,
+        &out_dir.join("03_system_compact_list.png"),
+        1320,
+        860,
+    );
+
+    // 4. Font Overview modal (with real inspected features + charset)
+    apply_message(&mut state, Message::OpenDrawer("system:open-sans".into()));
+    if let Some(path) = state
+        .drawer
+        .as_ref()
+        .and_then(|d| d.effective_local_path())
+        && let Ok(insp) =
+            font_renderer.inspect_from_path(&path.to_string_lossy(), &path, 0)
+    {
+        apply_message(
+            &mut state,
+            Message::FontInspected {
+                slug: "open-sans".into(),
+                inspection: insp,
+            },
+        );
+    }
+    capture_state_png(
+        &mut renderer,
+        &font_renderer,
+        &state,
+        &out_dir.join("04_overview_modal.png"),
+        1320,
+        860,
+    );
+
+    // 5. Settings modal
+    apply_message(&mut state, Message::CloseDrawer);
+    apply_message(&mut state, Message::ToggleSettings);
+    capture_state_png(
+        &mut renderer,
+        &font_renderer,
+        &state,
+        &out_dir.join("05_settings_modal.png"),
+        1320,
+        860,
+    );
+}

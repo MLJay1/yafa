@@ -5024,6 +5024,8 @@ name = "yafa-gui"
 version = "0.1.0"
 dependencies = [
  "iced",
+ "iced_runtime",
+ "png",
  "rfd",
  "tokio",
  "yafa-core",

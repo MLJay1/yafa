@@ -20,3 +20,7 @@ yafa-core.workspace = true
 yafa-os.workspace = true
 yafa-render.workspace = true
 yafa-sources.workspace = true
+
+[dev-dependencies]
+iced_runtime = "0.14.0"
+png.workspace = true

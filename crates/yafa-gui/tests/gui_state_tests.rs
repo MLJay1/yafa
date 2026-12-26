@@ -331,6 +331,20 @@ fn stale_while_revalidate_resize_and_dynamic_grid_virtualization() {
     // Dynamic card height scales down nicely at 14px so more cards fit on screen.
     apply_message(&mut state, Message::FontSizeChanged(14.0));
     assert!(state.card_height() < 130.0);
+
+    // Compact list mode switches to 1-column dense rows with smaller height & capped render size.
+    apply_message(&mut state, Message::FontSizeChanged(52.0));
+    let grid_h = state.card_height();
+    let compact_eff = apply_message(&mut state, Message::SetCompactList(true));
+    assert!(state.compact_list);
+    assert_eq!(state.effective_columns(), 1);
+    assert!(state.card_height() < grid_h * 0.5);
+    assert!(compact_eff.contains(&AppEffect::ScrollToTop));
+
+    // Selecting a column count exits compact list mode cleanly.
+    apply_message(&mut state, Message::SetGridColumns(2));
+    assert!(!state.compact_list);
+    assert_eq!(state.effective_columns(), 2);
 }
 
 #[test]
