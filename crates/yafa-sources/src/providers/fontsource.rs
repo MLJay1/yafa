@@ -188,9 +188,8 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         let license = item
             .license
             .as_deref()
-            .map(LicenseKind::infer_from_text)
-            .filter(|l| *l != LicenseKind::Unknown)
-            .unwrap_or(LicenseKind::Ofl);
+            .map(LicenseKind::from_spdx)
+            .unwrap_or_default();
 
         entries.push(CatalogEntry {
             provider: ProviderKind::Fontsource,

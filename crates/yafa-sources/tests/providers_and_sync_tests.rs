@@ -156,6 +156,12 @@ async fn syncs_all_providers_and_handles_ttl_and_304() {
       "axes": [{"tag": "wght", "min": 100, "max": 900, "defaultValue": 400}],
       "fonts": {"400": {}, "700": {}, "400i": {}},
       "license": "OFL"
+    },
+    {
+      "family": "Unlabeled",
+      "category": "Serif",
+      "fonts": {"400": {}},
+      "isOpenSource": true
     }
   ]
 }"#
@@ -234,6 +240,10 @@ async fn syncs_all_providers_and_handles_ttl_and_304() {
     assert!(inter.tags.contains("friendly"));
     assert_eq!(inter.tag_weights.get("friendly"), Some(&85.0));
     assert!(inter.tags.contains("modern"));
+
+    assert_eq!(inter.license, LicenseKind::Ofl);
+    let unlabeled = catalog.iter().find(|f| f.slug == "unlabeled").unwrap();
+    assert_eq!(unlabeled.license, LicenseKind::OpenSource);
 
     let clash = catalog.iter().find(|f| f.slug == "clash-display").unwrap();
     assert_eq!(clash.license, LicenseKind::ItfFree);
@@ -609,6 +619,14 @@ async fn fontsource_and_nerd_fonts_providers_parse_and_preview_cache_rejects_htm
     "imagePreviewFontSource": "3270/3270-Regular.ttf",
     "isMonospaced": true,
     "description": "Derived from x3270 with high nostalgic retro value"
+  }, {
+    "unpatchedName": "Monofur",
+    "patchedName": "Monofur",
+    "folderName": "Monofur",
+    "licenseId": "LicenseRef-Monofur",
+    "imagePreviewFontSource": "Monofur/Regular.ttf",
+    "isMonospaced": true,
+    "description": "Rounded"
   }]
 }"#
             .to_vec(),
@@ -632,7 +650,12 @@ async fn fontsource_and_nerd_fonts_providers_parse_and_preview_cache_rejects_htm
         Some("https://cdn.jsdelivr.net/fontsource/fonts/0xproto@latest/latin-400-normal.ttf")
     );
 
+    // Unrecognized licenses stay unknown instead of being presented as OFL.
+    let monofur = catalog.iter().find(|f| f.name.contains("Monofur")).unwrap();
+    assert_eq!(monofur.license, LicenseKind::Unknown);
+
     let nf_3270 = catalog.iter().find(|f| f.slug == "3270-nerd-font").unwrap();
+    assert_eq!(nf_3270.license, LicenseKind::OpenSource);
     assert!(nf_3270.tags.contains("coding"));
     assert!(nf_3270.tags.contains("vintage"));
     assert!(

@@ -167,6 +167,47 @@ fn schema_version_mismatch_rebuilds_disposable_cache_db() {
 }
 
 #[test]
+fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
+    use yafa_core::{FamilyRecord, LicenseKind, ProviderSyncState};
+
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("cache.db");
+    {
+        let mut db = CacheDb::open(&path).unwrap();
+        let family = FamilyRecord {
+            slug: "kept".into(),
+            name: "Kept".into(),
+            designer: None,
+            foundry: None,
+            source: None,
+            source_url: None,
+            license: LicenseKind::Ofl,
+            license_text_file: None,
+            is_variable: false,
+            style_count: 1,
+            tags: Default::default(),
+            axes: Vec::new(),
+        };
+        db.upsert_family(&family, "Regular").unwrap();
+        db.upsert_provider_sync_state(&ProviderSyncState {
+            provider: "nerd_fonts".into(),
+            etag: Some("old".into()),
+            last_modified: None,
+            last_synced_at: 1,
+        })
+        .unwrap();
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version = 2;")
+        .unwrap();
+
+    let db = CacheDb::open(&path).unwrap();
+    assert_eq!(db.list_all_families().unwrap().len(), 1);
+    assert!(db.get_provider_sync_state("nerd_fonts").unwrap().is_none());
+}
+
+#[test]
 fn provider_sync_state_and_catalog_entries_round_trip_and_replace() {
     use yafa_core::{CatalogCacheRow, ProviderSyncState};
 

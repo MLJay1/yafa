@@ -1,6 +1,9 @@
 #![allow(dead_code)]
 
+use std::fs::{self, File};
 use std::io::{Cursor, Write};
+use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use yafa_core::{FontFormat, FontStyle};
 use zip::ZipWriter;
@@ -384,4 +387,17 @@ fn write_u16(buf: &mut [u8], offset: usize, v: u16) {
 
 fn write_u32(buf: &mut [u8], offset: usize, v: u32) {
     buf[offset..offset + 4].copy_from_slice(&v.to_be_bytes());
+}
+
+/// Writes a file that looks like it was finished a while ago. Platforms without mandatory
+/// file locks leave freshly modified files alone because they may still be copied.
+pub fn write_settled(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+    File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
 }

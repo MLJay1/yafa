@@ -26,7 +26,7 @@
 | **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete (in working tree)** |
 | **Phase 4 (Watcher, QA & Packaging)** | `notify` live file watcher, collision resolution UI, reconciliation toast, cross-platform Windows/Linux QA pass, portable `.zip` / installer / AppImage / Flatpak packaging. | **Not Started** |
 
-**Automated Test Coverage (Current):** `48` total workspace tests (`yafa-core`: 21, `yafa-sources`: 11 + 2 ignored live smoke tests, `yafa-render`: 7 + 1 ignored contact-sheet test, `yafa-gui`: 6, `yafa-os`: 3 Windows HKCU/GDI tests), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `85` workspace tests (`yafa-core`: 41, `yafa-sources`: 11 + 2 ignored live smoke tests, `yafa-render`: 7 + 1 ignored contact-sheet test, `yafa-gui`: 15 + 1 ignored snapshot run, `yafa-os`: 11), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -65,6 +65,7 @@ Chosen/confirmed on first launch (defaults to `~/YafaFonts`; pointer stored in O
 ```text
 YafaFonts/
 ├── inbox/                      # Drop .zip / .ttf / .otf here anytime; auto-ingested
+│   └── _skipped/               # Items yafa could not fully import (never deleted)
 ├── library/
 │   └── <family-slug>/          # e.g., clash-display/, inter/, syne/
 │       ├── family.toml         # Source origin, direct source_url, license, normalized tags
@@ -73,12 +74,15 @@ YafaFonts/
 └── yafa.toml                   # Declarative state: collections, tags, favorites, active fonts, disabled providers, prefs
 ```
 
-> **Cross-Machine Declarative Sync:** `yafa.toml` stores organizational metadata (collections, favorites, custom tags, provider toggles, preferences) *and* the desired **Active** font/weight list. Launching `yafa` reconciles OS-active fonts to match `yafa.toml`.
+> **Cross-Machine Declarative Sync:** `yafa.toml` stores organizational metadata (collections, favorites, custom tags, provider toggles, preferences) *and* the desired **Active** font/weight list. Launching `yafa` reconciles OS-active fonts to match `yafa.toml`. Entries whose files are missing are kept and re-activated when the files return.
+
+> **Library on hold:** If `yafa.toml` is unreadable, or a previously used library is missing or empty, `yafa` saves nothing and leaves OS fonts untouched until the user picks "Check again", "Restore backup" or "Start fresh". `yafa.toml` is always written atomically.
 
 ### Disposable Cache (OS Cache Directory)
-Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be deleted and rebuilt at any time without data loss:
+Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be deleted without losing library data (only the `yafa.toml` backups are not rebuilt):
 - **`cache.db` (SQLite WAL + FTS5):** Fast local file index (`path`, `size`, `mtime`, `sha256`, parsed OpenType metadata), cached online provider catalogs, unified tag index, sync state (`ETag`/`Last-Modified`), and `pending_cleanup` queue.
 - **`preview-cache/`:** Bounded LRU disk cache (default 200 MB, cache keys versioned `v2:{slug}`) storing full Latin `.ttf`/`.otf` preview binaries fetched lazily as cards scroll into view. Validates desktop font magic bytes before writing, writes atomically via temp file + rename, and self-heals by evicting any corrupted entry if parsing fails.
+- **`state-backups/`:** The last 20 distinct versions of `yafa.toml` per library folder.
 
 ---
 
@@ -87,11 +91,12 @@ Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be de
 Runs automatically on startup (fast `(path, size, mtime)` diff against SQLite) and will run continuously via a debounced `notify` file watcher in Phase 4:
 
 - **Auto-Ingest (`inbox/` & loose files in `library/`):**
-  - Unpacks `.zip` archives with Zip-Slip path checking and 64 MiB per-entry cap, discards OS junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`), preserves `LICENSE*` / `OFL*` / `COPYING*` files.
+  - Unpacks `.zip` archives with Zip-Slip path checking and 64 MiB per-entry cap, discards OS junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`), preserves `LICENSE*` / `OFL*` / `COPYING*` / `FFL` / `EULA` files.
+  - **Never deletes unimported data:** A source is removed only if everything in it is verifiably in the library; otherwise it moves to `inbox/_skipped/` with a visible reason. Errors are isolated per file.
   - Parses OpenType `name` tables (`skrifa` — preferring Typographic Family ID 16/17 with fallback to ID 1/2) to determine canonical `<family-slug>`.
   - **Smart Dual-Format Deduplication:** Keeps **`.ttf` for variable** and **`.otf` for static** when an archive contains both formats for the same style.
-  - **Webfont Drops (`.woff` / `.woff2`):** Skipped with non-blocking notice (auto-decompression reserved for v1.1).
-  - **Hash Deduplication & Collisions:** Exact SHA-256 duplicates are skipped silently; filename collisions with differing hashes respect `CollisionPolicy` (`Prompt` / `Skip` / `Overwrite`).
+  - **Webfont Drops (`.woff` / `.woff2`):** Moved to `inbox/_skipped/` with non-blocking notice (auto-decompression reserved for v1.1).
+  - **Hash Deduplication & Collisions:** Exact SHA-256 duplicates are skipped silently if the existing copy is still on disk; filename collisions with differing hashes respect `CollisionPolicy` (`Prompt` / `Skip` / `Overwrite`).
 - **Deletions & Moves:** Missing files are pruned from SQLite/FTS5 and dead OS links/registry entries are cleaned up automatically.
 
 ---
@@ -105,7 +110,7 @@ Fonts have two local states (**In Library** vs. **Active**). **System fonts** ar
 | **Linux** | Symlink active files into `~/.local/share/fonts/yafa/<family-slug>/` + debounced `fc-cache` | Remove symlinks + debounced `fc-cache` | Discover via `fontconfig` / `/usr/share/fonts` & `~/.local/share/fonts` (excluding `yafa/`) |
 | **Windows** | Copy active files to `%LOCALAPPDATA%\Microsoft\Windows\Fonts\yafa\`, register in `HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`, call `AddFontResourceW` + broadcast `WM_FONTCHANGE` | Call `RemoveFontResourceW`, remove `HKCU` entry, broadcast `WM_FONTCHANGE`, delete copy (if locked by an open app, record in `pending_cleanup` for next launch) | Discover via `C:\Windows\Fonts` + `HKLM` / `HKCU` registry (excluding `yafa\`) |
 
-> **Note:** Copying active files into Windows' per-user Fonts folder (rather than registering paths inside `YafaFonts/library/`) keeps `YafaFonts/` 100% unlocked for editing, moving, or syncing even while fonts are open in design apps.
+> **Note:** Copying active files into Windows' per-user Fonts folder (rather than registering paths inside `YafaFonts/library/`) keeps `YafaFonts/` 100% unlocked for editing, moving, or syncing even while fonts are open in design apps. Each sync compares file contents and replaces outdated copies; a font the OS rejects does not stop the others.
 
 ---
 
@@ -125,7 +130,7 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 ### Deduplication, Canonical Tags & Licensing
 - **Cross-Source Merging:** Normalizes canonical family slug + verifies designer/foundry similarity (preventing false merges of unrelated fonts). Priority order: `Indie Foundries > Google Fonts (Variable) > Fontshare > Google Fonts (Static) > Fontsource Open > Nerd Fonts > Font Squirrel > Other`. Alternative sources remain selectable in the Font Overview modal.
 - **Data-Driven Tag Bar:** Canonicalizes provider tags into high-signal taxonomy (`sans-serif`, `serif`, `display`, `monospace`, `handwriting`, `variable`, `modern`, `editorial`, `friendly`, `vintage`, `sci-fi`, `coding`, `artistic`, `geometric`, `grotesque`, `slab`) and displays only tags populated in the active view with real match counts (no dead 0-font chips).
-- **Commercial Safety Defaults:** Online browsing defaults to **Commercial-safe** (`OFL`, `Apache`, `MIT`, `ITF Free`, `CC0`, `Commercial Free`) with a 1-click toolbar toggle to include personal/unknown licenses.
+- **Commercial Safety Defaults:** Online browsing defaults to **Commercial-safe** (`OFL`, `Apache`, `MIT`, `ITF Free`, `CC0`, `Open Source`, `Commercial Free`) with a 1-click toolbar toggle to include personal/unknown licenses. Ambiguous licenses always stay `Unknown`. The filter never hides local fonts; those show a license badge instead.
 
 ---
 
@@ -191,5 +196,5 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 - **TLS Backend:** `reqwest` intentionally uses `default-features = false, features = ["native-tls", ...]` so builds never require CMake/NASM (`aws-lc-rs`).
 - **Testing Tiers:**
   - **Fast offline suite (`cargo test --workspace`):** Covers `yafa-core`, `yafa-sources` (mocked HTTP), `yafa-render` (mathematical invariants: monotonic variable ink, kerning advance, ligature shaping, OpenType feature toggles, unicase fallback, LRU eviction), and `yafa-gui` (pure reducer state transitions).
-  - **Windows HKCU activation tests (`cargo test -p yafa-os`):** Requires write access to `HKCU\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts` (must run outside restricted sandboxes).
+  - **Windows HKCU activation tests (`cargo test -p yafa-os`):** Uses throwaway `HKCU\SOFTWARE\yafa-test-*` keys and temp folders, never the real font registry (must run outside restricted sandboxes).
   - **Opt-in live smoke & visual contact-sheet tests (`-- --ignored`):** Live provider/installer smoke checks in `yafa-sources` and composite specimen PNG contact-sheet generator in `yafa-render`.

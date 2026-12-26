@@ -9,6 +9,7 @@ use zip::ZipArchive;
 
 use crate::config::FamilyManifest;
 use crate::error::{Result, YafaError};
+use crate::fsutil::write_atomic;
 use crate::metadata::parse_font_bytes;
 use crate::model::{FontFormat, LicenseKind, ParsedFontMetadata, StyleDedupeKey};
 use crate::paths::YafaPaths;
@@ -46,7 +47,27 @@ pub enum IngestNotice {
     UnsafeArchivePathSkipped {
         path: String,
     },
+    /// An archive entry or file could not be read (encrypted, damaged, too large, locked).
+    UnreadableSkipped {
+        path: String,
+        reason: String,
+    },
+    /// A font was valid but could not be stored in the library.
+    WriteFailed {
+        path: String,
+        reason: String,
+    },
+    /// `family.toml` could not be read, so it was left untouched.
+    ManifestUnreadable {
+        family_slug: String,
+        reason: String,
+    },
 }
+
+/// SHA-256 digest of known library fonts and where a copy is expected on disk.
+///
+/// The index can be stale, so ingestion re-checks the file before treating a font as a duplicate.
+pub type KnownFonts = HashMap<String, Vec<PathBuf>>;
 
 /// Describes a family filename collision between an incoming file and an existing library file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,11 +83,35 @@ pub struct FamilyCollision {
 #[derive(Debug, Default, Clone)]
 pub struct IngestReport {
     pub installed_files: Vec<PathBuf>,
-    pub installed_sha256: HashSet<String>,
+    pub installed_hashes: KnownFonts,
     pub touched_families: BTreeSet<String>,
     pub duplicates_skipped: usize,
     pub collisions: Vec<FamilyCollision>,
     pub notices: Vec<IngestNotice>,
+    /// Source files that are now safely in the library (imported, saved license, or verified
+    /// duplicate), as paths relative to the source.
+    pub consumed: Vec<String>,
+    /// Source files that are *not* in the library. Deleting the source would lose them.
+    pub leftovers: Vec<String>,
+}
+
+impl IngestReport {
+    /// First reason why a font could not be stored, if any.
+    pub fn write_failure(&self) -> Option<&str> {
+        self.notices.iter().find_map(|n| match n {
+            IngestNotice::WriteFailed { reason, .. } => Some(reason.as_str()),
+            _ => None,
+        })
+    }
+}
+
+/// Everything found in an ingest source before filing it into the library.
+#[derive(Default)]
+struct Collected {
+    fonts: Vec<CandidateFont>,
+    licenses: Vec<CandidateLicense>,
+    /// Every file seen except OS junk, as paths relative to the source.
+    files: Vec<String>,
 }
 
 struct CandidateFont {
@@ -79,6 +124,7 @@ struct CandidateFont {
 }
 
 struct CandidateLicense {
+    display_path: String,
     filename: String,
     bytes: Vec<u8>,
     license_kind: LicenseKind,
@@ -89,11 +135,11 @@ struct CandidateLicense {
 pub fn ingest_path(
     source: &Path,
     paths: &YafaPaths,
-    known_sha256: &HashSet<String>,
+    known_fonts: &KnownFonts,
     policy: CollisionPolicy,
     source_label: Option<&str>,
 ) -> Result<IngestReport> {
-    ingest_path_with_origin(source, paths, known_sha256, policy, source_label, None)
+    ingest_path_with_origin(source, paths, known_fonts, policy, source_label, None)
 }
 
 /// Like [`ingest_path`], while also recording a direct `source_url` (e.g. font specimen page)
@@ -101,14 +147,13 @@ pub fn ingest_path(
 pub fn ingest_path_with_origin(
     source: &Path,
     paths: &YafaPaths,
-    known_sha256: &HashSet<String>,
+    known_fonts: &KnownFonts,
     policy: CollisionPolicy,
     source_label: Option<&str>,
     source_url: Option<&str>,
 ) -> Result<IngestReport> {
     let mut report = IngestReport::default();
-    let mut fonts: Vec<CandidateFont> = Vec::new();
-    let mut licenses: Vec<CandidateLicense> = Vec::new();
+    let mut found = Collected::default();
 
     if source.is_file() {
         let name = source
@@ -121,23 +166,33 @@ pub fn ingest_path_with_origin(
 
         let ext = path_extension(source);
         if ext == "zip" {
-            collect_from_zip(source, &mut fonts, &mut licenses, &mut report)?;
-        } else if FontFormat::is_webfont_extension(&ext) {
-            report.notices.push(IngestNotice::WebfontSkipped {
-                path: source.display().to_string(),
-            });
-            return Ok(report);
-        } else if FontFormat::is_supported_font_extension(&ext) {
-            let bytes = fs::read(source).map_err(|e| YafaError::io(source, e))?;
-            add_font_candidate(&name, &name, bytes, &mut fonts, &mut report);
+            collect_from_zip(source, &mut found, &mut report)?;
+        } else {
+            found.files.push(name.clone());
+            if FontFormat::is_webfont_extension(&ext) {
+                report.notices.push(IngestNotice::WebfontSkipped {
+                    path: source.display().to_string(),
+                });
+            } else if FontFormat::is_supported_font_extension(&ext) {
+                let bytes = fs::read(source).map_err(|e| YafaError::io(source, e))?;
+                add_font_candidate(&name, &name, bytes, &mut found.fonts, &mut report);
+            }
         }
     } else if source.is_dir() {
-        collect_from_dir(source, &mut fonts, &mut licenses, &mut report)?;
+        collect_from_dir(source, &mut found, &mut report);
     }
 
-    if fonts.is_empty() {
-        return Ok(report);
-    }
+    let Collected {
+        fonts,
+        licenses,
+        files,
+    } = found;
+    let hash_by_path: HashMap<String, String> = fonts
+        .iter()
+        .map(|f| (f.display_path.clone(), f.sha256.clone()))
+        .collect();
+    let mut stored_hashes: HashSet<String> = HashSet::new();
+    let mut stored_licenses: HashSet<String> = HashSet::new();
 
     // 1. In-batch exact SHA-256 deduplication.
     let mut batch_seen_hashes = HashSet::new();
@@ -168,29 +223,31 @@ pub fn ingest_path_with_origin(
     // 4. File each family cleanly into `library/<family-slug>/`.
     for (slug, candidates) in by_family {
         let family_dir = paths.family_dir(&slug);
-        fs::create_dir_all(&family_dir).map_err(|e| YafaError::io(&family_dir, e))?;
-
-        let mut family_hashes = collect_existing_dir_hashes(&family_dir)?;
+        let mut family_hashes = collect_existing_dir_hashes(&family_dir);
         let mut family_installed_any = false;
         let first_meta = candidates[0].metadata.clone();
 
         for candidate in candidates {
-            if known_sha256.contains(&candidate.sha256) || family_hashes.contains(&candidate.sha256)
+            if family_hashes.contains(&candidate.sha256)
+                || verified_copy_exists(known_fonts, &candidate.sha256)
             {
                 report.duplicates_skipped += 1;
+                stored_hashes.insert(candidate.sha256);
                 continue;
             }
 
             let target_path = family_dir.join(&candidate.filename);
             if target_path.exists() {
-                let existing_bytes =
-                    fs::read(&target_path).map_err(|e| YafaError::io(&target_path, e))?;
-                let existing_sha256 = sha256_hex(&existing_bytes);
-
-                if existing_sha256 == candidate.sha256 {
-                    report.duplicates_skipped += 1;
-                    continue;
-                }
+                let existing_sha256 = match fs::read(&target_path) {
+                    Ok(bytes) => sha256_hex(&bytes),
+                    Err(err) => {
+                        report.notices.push(IngestNotice::WriteFailed {
+                            path: candidate.display_path,
+                            reason: YafaError::io(&target_path, err).to_string(),
+                        });
+                        continue;
+                    }
+                };
 
                 match policy {
                     CollisionPolicy::Prompt => {
@@ -208,47 +265,73 @@ pub fn ingest_path_with_origin(
                 }
             }
 
-            fs::write(&target_path, &candidate.bytes)
-                .map_err(|e| YafaError::io(&target_path, e))?;
+            if let Err(err) = write_atomic(&target_path, &candidate.bytes) {
+                report.notices.push(IngestNotice::WriteFailed {
+                    path: candidate.display_path,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
             family_hashes.insert(candidate.sha256.clone());
-            report.installed_sha256.insert(candidate.sha256);
+            stored_hashes.insert(candidate.sha256.clone());
+            report
+                .installed_hashes
+                .entry(candidate.sha256)
+                .or_default()
+                .push(target_path.clone());
             report.installed_files.push(target_path);
             report.touched_families.insert(slug.clone());
             family_installed_any = true;
         }
 
-        if family_installed_any {
-            // Preserve license file(s) inside `library/<family-slug>/`.
-            let mut preserved_license_name: Option<String> = None;
-            let mut license_kind = LicenseKind::Unknown;
-
-            if let Some(lic) = best_license {
-                let dest = family_dir.join(&lic.filename);
-                if !dest.exists() {
-                    fs::write(&dest, &lic.bytes).map_err(|e| YafaError::io(&dest, e))?;
-                }
-                preserved_license_name = Some(lic.filename.clone());
-                license_kind = lic.license_kind;
+        // Preserve the license file inside `library/<family-slug>/`.
+        if let Some(lic) = best_license {
+            let dest = family_dir.join(&lic.filename);
+            if family_installed_any && !dest.exists() {
+                let _ = write_atomic(&dest, &lic.bytes);
             }
+            if fs::read(&dest).is_ok_and(|existing| existing == lic.bytes) {
+                stored_licenses.extend(
+                    licenses
+                        .iter()
+                        .filter(|other| other.bytes == lic.bytes)
+                        .map(|other| other.display_path.clone()),
+                );
+            }
+        }
+
+        if family_installed_any {
+            let license_name = best_license
+                .map(|lic| lic.filename.clone())
+                .filter(|name| family_dir.join(name).exists());
+            let license_kind = best_license.map_or(LicenseKind::Unknown, |lic| lic.license_kind);
 
             let manifest_path = paths.family_manifest(&slug);
-            let mut manifest = match FamilyManifest::load_optional(&manifest_path)? {
-                Some(mut existing) => {
+            let mut manifest = match FamilyManifest::load_optional(&manifest_path) {
+                Ok(Some(mut existing)) => {
                     existing.merge_from_metadata(
                         &first_meta,
                         source_label,
                         license_kind,
-                        preserved_license_name.as_deref(),
+                        license_name.as_deref(),
                     );
                     existing
                 }
-                None => FamilyManifest::from_metadata(
+                Ok(None) => FamilyManifest::from_metadata(
                     slug.clone(),
                     &first_meta,
                     source_label.map(str::to_string),
                     license_kind,
-                    preserved_license_name,
+                    license_name,
                 ),
+                // The fonts are stored; a damaged manifest is reported, never replaced.
+                Err(err) => {
+                    report.notices.push(IngestNotice::ManifestUnreadable {
+                        family_slug: slug,
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
             };
             if let Some(url) = source_url
                 && !url.trim().is_empty()
@@ -256,12 +339,39 @@ pub fn ingest_path_with_origin(
                 manifest.source_url = Some(url.to_string());
             }
             // Ensure slug matches directory name even if an existing manifest was edited.
-            manifest.slug = slug;
-            manifest.save(&manifest_path)?;
+            manifest.slug = slug.clone();
+            if let Err(err) = manifest.save(&manifest_path) {
+                report.notices.push(IngestNotice::ManifestUnreadable {
+                    family_slug: slug,
+                    reason: err.to_string(),
+                });
+            }
+        }
+    }
+
+    // 5. Account for every source file so callers know what may be deleted.
+    for path in files {
+        let stored = stored_licenses.contains(&path)
+            || hash_by_path
+                .get(&path)
+                .is_some_and(|sha| stored_hashes.contains(sha));
+        if stored {
+            report.consumed.push(path);
+        } else {
+            report.leftovers.push(path);
         }
     }
 
     Ok(report)
+}
+
+/// Returns `true` only if a library copy with this digest really is on disk right now.
+fn verified_copy_exists(known_fonts: &KnownFonts, sha256: &str) -> bool {
+    known_fonts.get(sha256).is_some_and(|candidates| {
+        candidates
+            .iter()
+            .any(|path| fs::read(path).is_ok_and(|bytes| sha256_hex(&bytes) == sha256))
+    })
 }
 
 /// Returns `true` if a path is OS junk that should be ignored during ingest/scan.
@@ -269,19 +379,27 @@ pub fn is_junk_path(path: &Path) -> bool {
     for component in path.components() {
         if let Component::Normal(os) = component {
             let s = os.to_string_lossy();
-            let lower = s.to_ascii_lowercase();
-            if s == "__MACOSX"
-                || s.starts_with("._")
-                || lower == ".ds_store"
-                || lower == "thumbs.db"
-                || lower == "desktop.ini"
-                || s.starts_with('.')
-            {
+            if s.starts_with('.') || is_os_junk_name(&s) {
                 return true;
             }
         }
     }
     false
+}
+
+/// Files and folders operating systems create on their own. Unlike other hidden files,
+/// these never hold user data and may be deleted together with an ingested source.
+pub(crate) fn is_os_junk(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, Component::Normal(os) if is_os_junk_name(&os.to_string_lossy())))
+}
+
+fn is_os_junk_name(name: &str) -> bool {
+    name == "__MACOSX"
+        || name.starts_with("._")
+        || [".ds_store", "thumbs.db", "desktop.ini"]
+            .iter()
+            .any(|junk| name.eq_ignore_ascii_case(junk))
 }
 
 /// Returns `true` if a filename looks like a license document to preserve.
@@ -290,14 +408,15 @@ pub fn is_license_filename(filename: &str) -> bool {
     if lower.starts_with("license") || lower.starts_with("ofl") || lower.starts_with("copying") {
         return true;
     }
-    if lower.contains("license") {
-        let ext = Path::new(&lower)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
-        return matches!(ext, "" | "txt" | "md");
-    }
-    false
+    let path = Path::new(&lower);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    // Fontshare ships its terms as `FFL.txt`, many foundries as `EULA.txt`.
+    let names_license = lower.contains("license")
+        || stem
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "ffl" | "eula"));
+    names_license && matches!(ext, "" | "txt" | "md")
 }
 
 /// Computes the lowercase hex SHA-256 digest of `bytes`.
@@ -314,27 +433,46 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 fn collect_from_zip(
     zip_path: &Path,
-    fonts: &mut Vec<CandidateFont>,
-    licenses: &mut Vec<CandidateLicense>,
+    found: &mut Collected,
     report: &mut IngestReport,
 ) -> Result<()> {
     let file = File::open(zip_path).map_err(|e| YafaError::io(zip_path, e))?;
     let mut archive = ZipArchive::new(file)?;
 
     for i in 0..archive.len() {
-        let entry = archive.by_index(i)?;
+        let listed_name = archive
+            .name_for_index(i)
+            .and_then(|name| name.ok())
+            .map(|name| name.into_owned());
+        let entry = match archive.by_index(i) {
+            Ok(entry) => entry,
+            Err(err) => {
+                let path = listed_name.unwrap_or_else(|| format!("entry {i}"));
+                found.files.push(path.clone());
+                report.notices.push(IngestNotice::UnreadableSkipped {
+                    path,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+        };
         if entry.is_dir() {
             continue;
         }
 
         let raw_name = entry.name()?.into_owned();
         let Some(safe_path) = entry.enclosed_name() else {
+            found.files.push(raw_name.clone());
             report
                 .notices
                 .push(IngestNotice::UnsafeArchivePathSkipped { path: raw_name });
             continue;
         };
 
+        if is_os_junk(&safe_path) {
+            continue;
+        }
+        found.files.push(raw_name.clone());
         if is_junk_path(&safe_path) {
             continue;
         }
@@ -352,40 +490,59 @@ fn collect_from_zip(
             continue;
         }
 
-        if FontFormat::is_supported_font_extension(&ext) {
-            let bytes = read_limited(entry, MAX_ZIP_ENTRY_BYTES, &raw_name)?;
-            add_font_candidate(&raw_name, &filename, bytes, fonts, report);
-        } else if is_license_filename(&filename) {
-            let bytes = read_limited(entry, MAX_ZIP_ENTRY_BYTES, &raw_name)?;
-            let license_kind = LicenseKind::infer_from_text(&String::from_utf8_lossy(&bytes));
-            licenses.push(CandidateLicense {
-                filename,
-                bytes,
-                license_kind,
-            });
+        let is_font = FontFormat::is_supported_font_extension(&ext);
+        if !is_font && !is_license_filename(&filename) {
+            continue;
+        }
+        let bytes = match read_limited(entry, MAX_ZIP_ENTRY_BYTES, &raw_name) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                report.notices.push(IngestNotice::UnreadableSkipped {
+                    path: raw_name,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+        };
+        if is_font {
+            add_font_candidate(&raw_name, &filename, bytes, &mut found.fonts, report);
+        } else {
+            add_license_candidate(raw_name, filename, bytes, &mut found.licenses);
         }
     }
 
     Ok(())
 }
 
-fn collect_from_dir(
-    dir: &Path,
-    fonts: &mut Vec<CandidateFont>,
-    licenses: &mut Vec<CandidateLicense>,
-    report: &mut IngestReport,
-) -> Result<()> {
-    for entry in WalkDir::new(dir).follow_links(false) {
+fn collect_from_dir(dir: &Path, found: &mut Collected, report: &mut IngestReport) {
+    for entry in WalkDir::new(dir).follow_links(false).sort_by_file_name() {
         let entry = match entry {
             Ok(e) => e,
-            Err(_) => continue,
+            Err(err) => {
+                let path = err
+                    .path()
+                    .map(|p| p.strip_prefix(dir).unwrap_or(p).display().to_string())
+                    .unwrap_or_else(|| dir.display().to_string());
+                found.files.push(path.clone());
+                report.notices.push(IngestNotice::UnreadableSkipped {
+                    path,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
         };
-        if !entry.file_type().is_file() {
+        if entry.file_type().is_dir() {
             continue;
         }
         let path = entry.path();
         let rel = path.strip_prefix(dir).unwrap_or(path);
-        if is_junk_path(rel) {
+        if is_os_junk(rel) {
+            continue;
+        }
+        let display_path = rel.display().to_string();
+        found.files.push(display_path.clone());
+        // Links are listed but never followed or deleted through.
+        if !entry.file_type().is_file() || is_junk_path(rel) {
             continue;
         }
 
@@ -393,28 +550,49 @@ fn collect_from_dir(
             Some(f) => f.to_string_lossy().into_owned(),
             None => continue,
         };
-        let display_path = rel.display().to_string();
         let ext = path_extension(path);
 
         if FontFormat::is_webfont_extension(&ext) {
             report
                 .notices
                 .push(IngestNotice::WebfontSkipped { path: display_path });
-        } else if FontFormat::is_supported_font_extension(&ext) {
-            let bytes = fs::read(path).map_err(|e| YafaError::io(path, e))?;
-            add_font_candidate(&display_path, &filename, bytes, fonts, report);
-        } else if is_license_filename(&filename) {
-            let bytes = fs::read(path).map_err(|e| YafaError::io(path, e))?;
-            let license_kind = LicenseKind::infer_from_text(&String::from_utf8_lossy(&bytes));
-            licenses.push(CandidateLicense {
-                filename,
-                bytes,
-                license_kind,
-            });
+            continue;
+        }
+        let is_font = FontFormat::is_supported_font_extension(&ext);
+        if !is_font && !is_license_filename(&filename) {
+            continue;
+        }
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                report.notices.push(IngestNotice::UnreadableSkipped {
+                    path: display_path,
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+        };
+        if is_font {
+            add_font_candidate(&display_path, &filename, bytes, &mut found.fonts, report);
+        } else {
+            add_license_candidate(display_path, filename, bytes, &mut found.licenses);
         }
     }
+}
 
-    Ok(())
+fn add_license_candidate(
+    display_path: String,
+    filename: String,
+    bytes: Vec<u8>,
+    licenses: &mut Vec<CandidateLicense>,
+) {
+    let license_kind = LicenseKind::infer_from_text(&String::from_utf8_lossy(&bytes));
+    licenses.push(CandidateLicense {
+        display_path,
+        filename,
+        bytes,
+        license_kind,
+    });
 }
 
 fn add_font_candidate(
@@ -524,24 +702,19 @@ fn select_best_license(licenses: &[CandidateLicense]) -> Option<&CandidateLicens
         .or_else(|| licenses.first())
 }
 
-fn collect_existing_dir_hashes(family_dir: &Path) -> Result<HashSet<String>> {
-    let mut hashes = HashSet::new();
-    if !family_dir.exists() {
-        return Ok(hashes);
-    }
-    for entry in fs::read_dir(family_dir).map_err(|e| YafaError::io(family_dir, e))? {
-        let entry = entry.map_err(|e| YafaError::io(family_dir, e))?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        if FontFormat::is_supported_font_extension(&path_extension(&path))
-            && let Ok(bytes) = fs::read(&path)
-        {
-            hashes.insert(sha256_hex(&bytes));
-        }
-    }
-    Ok(hashes)
+fn collect_existing_dir_hashes(family_dir: &Path) -> HashSet<String> {
+    let Ok(entries) = fs::read_dir(family_dir) else {
+        return HashSet::new();
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file() && FontFormat::is_supported_font_extension(&path_extension(path))
+        })
+        .filter_map(|path| fs::read(path).ok())
+        .map(|bytes| sha256_hex(&bytes))
+        .collect()
 }
 
 fn read_limited<R: Read>(mut reader: R, limit: u64, name: &str) -> Result<Vec<u8>> {

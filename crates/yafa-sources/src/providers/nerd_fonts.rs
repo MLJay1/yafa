@@ -134,9 +134,8 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         let license = font
             .license_id
             .as_deref()
-            .map(LicenseKind::infer_from_text)
-            .filter(|l| *l != LicenseKind::Unknown)
-            .unwrap_or(LicenseKind::Ofl);
+            .map(LicenseKind::from_spdx)
+            .unwrap_or_default();
 
         let preview_font_url = font
             .image_preview_font_source

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use yafa_core::{AxisInfo, FontFormat, FontStyle};
 
 use crate::error::Result;
+use crate::sync::files_match;
 
 /// A single local library font file requested to be activated in the OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,11 +23,20 @@ pub struct ManagedActiveFont {
     pub active_path: PathBuf,
 }
 
+/// A single font the OS could not activate, deactivate or update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivationFailure {
+    pub family_slug: String,
+    pub filename: String,
+    pub reason: String,
+}
+
 /// Summary returned by [`OsFontManager::activate_fonts`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ActivationReport {
     pub activated: Vec<PathBuf>,
     pub skipped_already_active: usize,
+    pub failed: Vec<ActivationFailure>,
 }
 
 /// Summary returned by [`OsFontManager::deactivate_fonts`].
@@ -34,6 +44,7 @@ pub struct ActivationReport {
 pub struct DeactivationReport {
     pub deactivated: Vec<PathBuf>,
     pub pending_cleanup: Vec<PathBuf>,
+    pub failed: Vec<ActivationFailure>,
 }
 
 /// Summary returned by `sync_active_fonts`.
@@ -43,6 +54,22 @@ pub struct SyncReport {
     pub deactivated: usize,
     pub pending_cleanup_recorded: usize,
     pub pending_cleanup_cleared: usize,
+    /// Active copies replaced because the library file changed.
+    pub updated: usize,
+    /// Fonts that could not be processed. All other fonts were still synced.
+    pub failures: Vec<ActivationFailure>,
+}
+
+impl SyncReport {
+    /// One-line description of `failures`, or `None` if everything worked.
+    pub fn failure_summary(&self) -> Option<String> {
+        let first = self.failures.first()?;
+        let more = match self.failures.len() - 1 {
+            0 => String::new(),
+            n => format!(" (and {n} more)"),
+        };
+        Some(format!("{}: {}{more}", first.filename, first.reason))
+    }
 }
 
 /// Distinguishes built-in OS fonts from unmanaged fonts installed by the user or third-party apps.
@@ -84,6 +111,7 @@ pub struct SystemFontEntry {
 /// Cross-platform OS font activation and read-only system font discovery interface.
 pub trait OsFontManager: Send + Sync {
     /// Activates the provided library fonts in the OS user font space.
+    /// A font that cannot be activated is listed in `failed` and does not stop the others.
     fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport>;
 
     /// Deactivates the provided `(family_slug, filename)` pairs from the OS user font space.
@@ -91,6 +119,12 @@ pub trait OsFontManager: Send + Sync {
 
     /// Lists all font files currently present under `yafa`'s managed OS activation folder.
     fn list_active_managed(&self) -> Result<Vec<ManagedActiveFont>>;
+
+    /// Returns `false` when the active copy no longer matches the library file.
+    /// Must return `true` when the library file cannot be read, so working fonts stay active.
+    fn is_up_to_date(&self, target: &ActivationTarget, active: &ManagedActiveFont) -> bool {
+        files_match(&target.source_path, &active.active_path).unwrap_or(true)
+    }
 
     /// Discovers read-only system fonts excluding `yafa`'s managed activation folder.
     fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>>;

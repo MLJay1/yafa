@@ -90,6 +90,8 @@ pub enum LicenseKind {
     Mit,
     ItfFree,
     PublicDomain,
+    /// Another open license that permits commercial use (BSD, UFL, Bitstream Vera, CC BY …).
+    OpenSource,
     CommercialFree,
     PersonalOnly,
     #[default]
@@ -104,6 +106,7 @@ impl LicenseKind {
             Self::Mit => "mit",
             Self::ItfFree => "itf_free",
             Self::PublicDomain => "public_domain",
+            Self::OpenSource => "open_source",
             Self::CommercialFree => "commercial_free",
             Self::PersonalOnly => "personal_only",
             Self::Unknown => "unknown",
@@ -117,6 +120,7 @@ impl LicenseKind {
             "mit" => Self::Mit,
             "itf_free" => Self::ItfFree,
             "public_domain" => Self::PublicDomain,
+            "open_source" => Self::OpenSource,
             "commercial_free" => Self::CommercialFree,
             "personal_only" => Self::PersonalOnly,
             _ => Self::Unknown,
@@ -126,50 +130,6 @@ impl LicenseKind {
     /// Returns `true` when the license allows commercial use.
     pub fn is_commercial_safe(&self) -> bool {
         !matches!(self, Self::PersonalOnly | Self::Unknown)
-    }
-
-    /// Best-effort license classification from license file contents or OpenType name strings.
-    pub fn infer_from_text(text: &str) -> Self {
-        let lower = text.to_ascii_lowercase();
-        if lower.contains("sil open font license")
-            || lower.contains("openfontlicense")
-            || lower.contains("scripts.sil.org/ofl")
-            || lower.contains("open font license")
-            || lower
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|w| w == "ofl")
-        {
-            Self::Ofl
-        } else if lower.contains("apache license")
-            || lower.contains("apache-2.0")
-            || lower.contains("apache 2")
-        {
-            Self::Apache
-        } else if lower.contains("mit license")
-            || lower.contains("permission is hereby granted, free of charge")
-        {
-            Self::Mit
-        } else if lower.contains("indian type foundry") && lower.contains("free")
-            || lower.contains("itf free")
-        {
-            Self::ItfFree
-        } else if lower.contains("cc0")
-            || lower.contains("public domain")
-            || lower.contains("unlicense")
-        {
-            Self::PublicDomain
-        } else if lower.contains("personal use only")
-            || lower.contains("for personal use")
-            || lower.contains("non-commercial")
-            || lower.contains("noncommercial")
-            || lower.contains("demo version")
-        {
-            Self::PersonalOnly
-        } else if lower.contains("commercial use") || lower.contains("free for commercial") {
-            Self::CommercialFree
-        } else {
-            Self::Unknown
-        }
     }
 }
 

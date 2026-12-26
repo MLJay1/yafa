@@ -3,15 +3,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use walkdir::WalkDir;
+
 use crate::config::{FamilyManifest, YafaState};
 use crate::db::{CacheDb, FamilyRecord, IndexedFontFile};
 use crate::error::{Result, YafaError};
 use crate::ingest::{
-    CollisionPolicy, FamilyCollision, IngestNotice, ingest_path, is_junk_path, sha256_hex,
+    CollisionPolicy, FamilyCollision, IngestNotice, IngestReport, KnownFonts, ingest_path,
+    is_junk_path, is_os_junk, sha256_hex,
 };
 use crate::metadata::parse_font_bytes;
 use crate::model::{AxisInfo, FontFormat, LicenseKind};
 use crate::paths::{YafaPaths, normalize_rel_path};
+use crate::state_guard::LibraryProblem;
+
+/// Folder inside `inbox/` that receives everything yafa could not import. Never scanned.
+pub const SKIPPED_DIR_NAME: &str = "_skipped";
 
 /// Summary of work performed during [`reconcile_startup`].
 #[derive(Debug, Default, Clone)]
@@ -22,36 +29,110 @@ pub struct ReconcileReport {
     pub unchanged_skipped: usize,
     pub removed_files: Vec<String>,
     pub removed_families: Vec<String>,
-    pub removed_active_entries: Vec<String>,
+    /// `active` entries whose fonts are currently not in the library. They stay in `yafa.toml`.
+    pub missing_active_entries: Vec<String>,
     pub duplicates_skipped: usize,
     pub collisions: Vec<FamilyCollision>,
     pub notices: Vec<IngestNotice>,
     pub state_modified: bool,
+    /// Things the user should know about; none of them stopped reconciliation.
+    pub issues: Vec<LibraryIssue>,
+    /// Set when nothing was changed because the library looks unavailable.
+    pub problem: Option<LibraryProblem>,
 }
 
-/// Runs startup reconciliation:
-/// 1. Auto-ingests items in `YafaFonts/inbox/`.
-/// 2. Auto-ingests loose font/archive files sitting directly in `YafaFonts/library/`.
-/// 3. Performs a fast `(path, size, mtime)` diff against SQLite for `library/<family-slug>/`.
-/// 4. Removes deleted files/families from SQLite and cleans stale `yafa.toml` `active` entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueSeverity {
+    Info,
+    Warning,
+}
+
+/// A user-facing note about a single file, archive or family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryIssue {
+    pub severity: IssueSeverity,
+    pub subject: String,
+    pub detail: String,
+}
+
+impl LibraryIssue {
+    pub fn info(subject: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            severity: IssueSeverity::Info,
+            subject: subject.into(),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn warning(subject: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            severity: IssueSeverity::Warning,
+            ..Self::info(subject, detail)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReconcileOptions {
+    pub collision_policy: CollisionPolicy,
+    /// The user confirmed that an empty `library/` is intended.
+    pub allow_empty_library: bool,
+}
+
+/// [`reconcile_library`] with default options apart from the collision policy.
 pub fn reconcile_startup(
     paths: &YafaPaths,
     db: &mut CacheDb,
     state: &mut YafaState,
     collision_policy: CollisionPolicy,
 ) -> Result<ReconcileReport> {
+    reconcile_library(
+        paths,
+        db,
+        state,
+        ReconcileOptions {
+            collision_policy,
+            allow_empty_library: false,
+        },
+    )
+}
+
+/// Runs startup reconciliation:
+/// 1. Auto-ingests items in `YafaFonts/inbox/`.
+/// 2. Auto-ingests loose font/archive files sitting directly in `YafaFonts/library/`.
+/// 3. Performs a fast `(path, size, mtime)` diff against SQLite for `library/<family-slug>/`.
+/// 4. Removes deleted files/families from SQLite.
+///
+/// A problem with one file or family is reported in `issues` and never stops the rest.
+/// If the library looks unavailable, nothing is changed and `problem` is set.
+pub fn reconcile_library(
+    paths: &YafaPaths,
+    db: &mut CacheDb,
+    state: &mut YafaState,
+    options: ReconcileOptions,
+) -> Result<ReconcileReport> {
     paths.ensure_dirs()?;
 
     let mut report = ReconcileReport::default();
-    let mut known_sha256 = db.all_known_sha256()?;
+
+    let indexed_files = db.get_file_fingerprints()?.len();
+    if indexed_files > 0 && !options.allow_empty_library && !has_family_dirs(&paths.library)? {
+        report.problem = Some(LibraryProblem::LibraryEmpty {
+            path: paths.library.clone(),
+            indexed_files,
+        });
+        return Ok(report);
+    }
+
+    let mut known_fonts = db.known_font_paths(&paths.library)?;
 
     // 1. Auto-ingest `inbox/`.
     ingest_top_level_entries(
         &paths.inbox,
         false,
         paths,
-        &mut known_sha256,
-        collision_policy,
+        &mut known_fonts,
+        options.collision_policy,
         &mut report,
     )?;
 
@@ -60,8 +141,8 @@ pub fn reconcile_startup(
         &paths.library,
         true,
         paths,
-        &mut known_sha256,
-        collision_policy,
+        &mut known_fonts,
+        options.collision_policy,
         &mut report,
     )?;
 
@@ -90,9 +171,29 @@ pub fn reconcile_startup(
         let mut family_has_font = false;
         let mut family_meta_sample = None;
 
-        for file_entry in fs::read_dir(&family_dir).map_err(|e| YafaError::io(&family_dir, e))? {
-            let file_entry = file_entry.map_err(|e| YafaError::io(&family_dir, e))?;
-            let path = file_entry.path();
+        let entries: Vec<PathBuf> = match fs::read_dir(&family_dir)
+            .and_then(|entries| entries.map(|e| e.map(|e| e.path())).collect())
+        {
+            Ok(entries) => entries,
+            Err(err) => {
+                // Unreadable is not deleted: keep what the index already knows.
+                let prefix = format!("{slug}/");
+                let known = existing_fingerprints
+                    .keys()
+                    .filter(|rel| rel.starts_with(&prefix));
+                for rel in known {
+                    seen_rel_paths.insert(rel.clone());
+                    populated_families.insert(slug.clone());
+                }
+                report.issues.push(LibraryIssue::warning(
+                    slug,
+                    format!("The folder could not be read: {err}"),
+                ));
+                continue;
+            }
+        };
+
+        for path in entries {
             if !path.is_file() {
                 continue;
             }
@@ -119,7 +220,25 @@ pub fn reconcile_startup(
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
 
-            let fs_meta = fs::metadata(&path).map_err(|e| YafaError::io(&path, e))?;
+            let mut keep_indexed = |err: std::io::Error| {
+                report.issues.push(LibraryIssue::warning(
+                    rel_path.clone(),
+                    format!("The font file could not be read: {err}"),
+                ));
+                let known = existing_fingerprints.contains_key(&rel_path);
+                if known {
+                    seen_rel_paths.insert(rel_path.clone());
+                }
+                known
+            };
+
+            let fs_meta = match fs::metadata(&path) {
+                Ok(meta) => meta,
+                Err(err) => {
+                    family_has_font |= keep_indexed(err);
+                    continue;
+                }
+            };
             let size = fs_meta.len();
             let (mtime_secs, mtime_nanos) = system_time_to_pair(fs_meta.modified().ok());
 
@@ -134,10 +253,20 @@ pub fn reconcile_startup(
                 continue;
             }
 
-            let bytes = fs::read(&path).map_err(|e| YafaError::io(&path, e))?;
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    family_has_font |= keep_indexed(err);
+                    continue;
+                }
+            };
             let faces = match parse_font_bytes(&bytes) {
                 Ok(f) => f,
                 Err(err) => {
+                    report.issues.push(LibraryIssue::warning(
+                        rel_path.clone(),
+                        format!("Not a readable font: {err}"),
+                    ));
                     report.notices.push(IngestNotice::CorruptFontSkipped {
                         path: rel_path,
                         reason: err.to_string(),
@@ -219,7 +348,12 @@ pub fn reconcile_startup(
                         LicenseKind::Unknown,
                         None,
                     );
-                    manifest.save(&manifest_path)?;
+                    if let Err(err) = manifest.save(&manifest_path) {
+                        report.issues.push(LibraryIssue::warning(
+                            slug.clone(),
+                            format!("family.toml could not be saved: {err}"),
+                        ));
+                    }
                     dirty_families.insert(slug);
                 }
             }
@@ -260,7 +394,7 @@ pub fn reconcile_startup(
     }
     for slug in dirty_families {
         if populated_families.contains(&slug) {
-            refresh_family_record(paths, db, state, &slug)?;
+            refresh_family_record(paths, db, state, &slug, &mut report.issues)?;
         }
     }
 
@@ -274,22 +408,26 @@ pub fn reconcile_startup(
         }
     }
 
-    // 6. Clean stale `active` entries from `yafa.toml`.
+    // 6. Report active entries that cannot be served right now.
     let existing_family_set: HashSet<String> = populated_families.into_iter().collect();
-    let removed_active = state.remove_missing_files(&seen_rel_paths, &existing_family_set);
-    if !removed_active.is_empty() {
-        report.state_modified = true;
-        report.removed_active_entries = removed_active;
-    }
+    report.missing_active_entries =
+        state.missing_active_entries(&seen_rel_paths, &existing_family_set);
 
     Ok(report)
+}
+
+fn has_family_dirs(library: &Path) -> Result<bool> {
+    let entries = fs::read_dir(library).map_err(|e| YafaError::io(library, e))?;
+    Ok(entries
+        .flatten()
+        .any(|e| e.path().is_dir() && !is_junk_path(Path::new(&e.file_name()))))
 }
 
 fn ingest_top_level_entries(
     dir: &Path,
     files_only: bool,
     paths: &YafaPaths,
-    known_sha256: &mut HashSet<String>,
+    known_fonts: &mut KnownFonts,
     collision_policy: CollisionPolicy,
     report: &mut ReconcileReport,
 ) -> Result<()> {
@@ -304,9 +442,10 @@ fn ingest_top_level_entries(
         let Some(name) = path.file_name() else {
             continue;
         };
-        if is_junk_path(Path::new(name)) {
+        if is_junk_path(Path::new(name)) || (!files_only && name == SKIPPED_DIR_NAME) {
             continue;
         }
+        let subject = name.to_string_lossy().into_owned();
         if files_only {
             if !path.is_file() {
                 continue;
@@ -324,36 +463,286 @@ fn ingest_top_level_entries(
             }
         }
 
+        // Deleting an imported source through a link would delete the user's originals.
+        if path
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+        {
+            report.issues.push(LibraryIssue::warning(
+                subject,
+                "This is a link. Copy the actual files here to import them.",
+            ));
+            continue;
+        }
+        if is_in_use(&path) {
+            report.issues.push(LibraryIssue::info(
+                subject,
+                "Still in use, probably because it is being copied. Refresh to try again.",
+            ));
+            continue;
+        }
+
         let source_label = if files_only { "local-drop" } else { "inbox" };
-        let ingest_report = ingest_path(
+        let mut ingested = match ingest_path(
             &path,
             paths,
-            known_sha256,
+            known_fonts,
             collision_policy,
             Some(source_label),
-        )?;
-
-        let had_collisions = !ingest_report.collisions.is_empty();
-        report.ingested_files.extend(ingest_report.installed_files);
-        report
-            .ingested_families
-            .extend(ingest_report.touched_families);
-        report.duplicates_skipped += ingest_report.duplicates_skipped;
-        report.collisions.extend(ingest_report.collisions);
-        report.notices.extend(ingest_report.notices);
-        known_sha256.extend(ingest_report.installed_sha256);
-
-        // Keep source intact when unresolved Prompt collisions occurred so nothing is lost.
-        if !had_collisions {
-            if path.is_file() {
-                let _ = fs::remove_file(&path);
-            } else if path.is_dir() && !files_only {
-                let _ = fs::remove_dir_all(&path);
+        ) {
+            Ok(ingested) => ingested,
+            Err(YafaError::Zip(err)) => {
+                let reason = format!("The archive could not be opened: {err}");
+                set_aside(
+                    &path,
+                    IssueSeverity::Warning,
+                    subject,
+                    reason,
+                    paths,
+                    report,
+                );
+                continue;
             }
+            Err(err) => {
+                report.issues.push(LibraryIssue::warning(
+                    subject,
+                    format!("Could not be imported: {err}"),
+                ));
+                continue;
+            }
+        };
+
+        for (sha256, stored_at) in std::mem::take(&mut ingested.installed_hashes) {
+            known_fonts.entry(sha256).or_default().extend(stored_at);
         }
+        settle_source(&path, subject, &ingested, paths, report);
+
+        report.ingested_files.extend(ingested.installed_files);
+        report.ingested_families.extend(ingested.touched_families);
+        report.duplicates_skipped += ingested.duplicates_skipped;
+        report.collisions.extend(ingested.collisions);
+        report.notices.extend(ingested.notices);
     }
 
     Ok(())
+}
+
+/// Decides what happens to an ingested source. Only files that are verifiably in the library
+/// are deleted; everything else stays in place or moves to `inbox/_skipped/`.
+fn settle_source(
+    path: &Path,
+    subject: String,
+    ingested: &IngestReport,
+    paths: &YafaPaths,
+    report: &mut ReconcileReport,
+) {
+    for notice in &ingested.notices {
+        if let IngestNotice::ManifestUnreadable {
+            family_slug,
+            reason,
+        } = notice
+        {
+            report.issues.push(LibraryIssue::warning(
+                family_slug.clone(),
+                format!("family.toml could not be updated: {reason}"),
+            ));
+        }
+    }
+
+    if let Some(reason) = ingested.write_failure() {
+        report.issues.push(LibraryIssue::warning(
+            subject,
+            format!("Could not be saved to the library, so it stays where it is: {reason}"),
+        ));
+        return;
+    }
+    if !ingested.collisions.is_empty() {
+        report.issues.push(LibraryIssue::warning(
+            subject,
+            format!(
+                "The library already has a different version of {}. Both are unchanged.",
+                summarize_names(ingested.collisions.iter().filter_map(|c| {
+                    Some(c.target_path.file_name()?.to_string_lossy().into_owned())
+                }))
+            ),
+        ));
+        return;
+    }
+
+    if path.is_dir() {
+        for rel in &ingested.consumed {
+            let _ = fs::remove_file(path.join(rel));
+        }
+        remove_empty_tree(path);
+        if !path.exists() {
+            return;
+        }
+    } else if ingested.leftovers.is_empty() {
+        if let Err(err) = fs::remove_file(path) {
+            report.issues.push(LibraryIssue::info(
+                subject,
+                format!("Imported, but the original could not be removed: {err}"),
+            ));
+        }
+        return;
+    }
+
+    let severity = if ingested.consumed.is_empty() {
+        IssueSeverity::Warning
+    } else {
+        IssueSeverity::Info
+    };
+    let reason = leftover_reason(path, ingested);
+    set_aside(path, severity, subject, reason, paths, report);
+}
+
+/// Moves a source yafa could not (fully) import to `inbox/_skipped/` and reports why.
+fn set_aside(
+    path: &Path,
+    severity: IssueSeverity,
+    subject: String,
+    reason: String,
+    paths: &YafaPaths,
+    report: &mut ReconcileReport,
+) {
+    if recently_modified(path) {
+        report.issues.push(LibraryIssue::info(
+            subject,
+            format!(
+                "{reason} It was changed just now, so it stays in place until the next refresh."
+            ),
+        ));
+        return;
+    }
+
+    let detail = match move_to_skipped(path, paths) {
+        Ok(()) => format!("{reason} Moved to inbox/{SKIPPED_DIR_NAME}."),
+        Err(err) => format!("{reason} It stays in place because moving it failed: {err}"),
+    };
+    report.issues.push(LibraryIssue {
+        severity,
+        subject,
+        detail,
+    });
+}
+
+fn move_to_skipped(path: &Path, paths: &YafaPaths) -> std::io::Result<()> {
+    let dir = paths.inbox.join(SKIPPED_DIR_NAME);
+    fs::create_dir_all(&dir)?;
+
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut target = dir.join(format!("{stem}{ext}"));
+    let mut n = 2;
+    while target.symlink_metadata().is_ok() {
+        target = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    fs::rename(path, target)
+}
+
+fn leftover_reason(path: &Path, ingested: &IngestReport) -> String {
+    if path.is_file() && ingested.leftovers.len() == 1 && ingested.consumed.is_empty() {
+        for notice in &ingested.notices {
+            match notice {
+                IngestNotice::WebfontSkipped { .. } => {
+                    return "Web fonts (.woff, .woff2) can't be installed.".into();
+                }
+                IngestNotice::CorruptFontSkipped { reason, .. } => {
+                    return format!("Not a readable font: {reason}.");
+                }
+                _ => {}
+            }
+        }
+    }
+    let names = summarize_names(ingested.leftovers.iter().cloned());
+    match ingested.installed_files.len() {
+        0 if ingested.duplicates_skipped > 0 => {
+            format!("The fonts are already in the library. Not imported: {names}.")
+        }
+        0 => format!("No installable fonts found. Not imported: {names}."),
+        n => format!("Imported {n} font file(s). Not imported: {names}."),
+    }
+}
+
+fn summarize_names(names: impl Iterator<Item = String>) -> String {
+    let names: Vec<String> = names.collect();
+    let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(3) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
+    }
+}
+
+/// Deletes OS junk and empty folders below (and including) `dir`; keeps everything else.
+fn remove_empty_tree(dir: &Path) {
+    for entry in WalkDir::new(dir)
+        .follow_links(false)
+        .contents_first(true)
+        .into_iter()
+        .flatten()
+    {
+        let path = entry.path();
+        if entry.file_type().is_dir() {
+            // Fails on non-empty folders, which is exactly what should be kept.
+            let _ = fs::remove_dir(path);
+        } else if is_os_junk(path.strip_prefix(dir).unwrap_or(path)) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Returns `true` while another program has the file (or a file in the folder) open,
+/// e.g. Explorer or a browser still writing it.
+#[cfg(windows)]
+fn is_in_use(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+        .any(|entry| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(entry.path())
+                .is_err_and(|err| {
+                    matches!(
+                        err.raw_os_error(),
+                        Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)
+                    )
+                })
+        })
+}
+
+/// Other platforms have no mandatory locks; [`recently_modified`] covers unfinished copies.
+#[cfg(not(windows))]
+fn is_in_use(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn recently_modified(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+fn recently_modified(path: &Path) -> bool {
+    const SETTLE_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok()?.modified().ok())
+        .any(|modified| modified.elapsed().is_ok_and(|age| age < SETTLE_TIME))
 }
 
 fn refresh_family_record(
@@ -361,6 +750,7 @@ fn refresh_family_record(
     db: &mut CacheDb,
     state: &YafaState,
     slug: &str,
+    issues: &mut Vec<LibraryIssue>,
 ) -> Result<()> {
     let files = db.list_family_files(slug)?;
     if files.is_empty() {
@@ -368,7 +758,28 @@ fn refresh_family_record(
     }
 
     let manifest_path = paths.family_manifest(slug);
-    let manifest = FamilyManifest::load_optional(&manifest_path)?;
+    let manifest = match FamilyManifest::load_optional(&manifest_path) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            issues.push(LibraryIssue::warning(
+                slug,
+                format!("family.toml can't be read, so its details are not updated: {err}"),
+            ));
+            // Fall back to what was indexed last instead of dropping name, license and source.
+            db.get_family_detail(slug)?.map(|detail| FamilyManifest {
+                schema_version: 1,
+                slug: slug.to_string(),
+                name: detail.family.name,
+                source: detail.family.source,
+                source_url: detail.family.source_url,
+                designer: detail.family.designer,
+                foundry: detail.family.foundry,
+                license: detail.family.license,
+                license_text_file: detail.family.license_text_file,
+                tags: detail.family.tags,
+            })
+        }
+    };
 
     let mut tags = manifest
         .as_ref()

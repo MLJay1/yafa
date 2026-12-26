@@ -1,0 +1,299 @@
+//! License classification from free text and SPDX identifiers.
+//!
+//! The result feeds the "commercial-safe" filter, so every ambiguous case must resolve to
+//! [`LicenseKind::Unknown`] or [`LicenseKind::PersonalOnly`], never to a permissive kind.
+
+use crate::model::LicenseKind;
+
+/// Phrases that forbid commercial use outright, even next to the name of an open license.
+const RESTRICTED: &[&str] = &[
+    "personal use only",
+    "only for personal use",
+    "personal non commercial",
+    "non commercial use only",
+    "noncommercial use only",
+    "not for commercial",
+    "not licensed for commercial",
+    "not free for commercial",
+    "no commercial use",
+    "commercial use is prohibited",
+    "commercial use prohibited",
+    "commercial use is not",
+    "commercial use not",
+    "commercial use is forbidden",
+    "commercial use requires",
+    "cc by nc",
+    "creativecommons.org/licenses/by nc",
+    "attribution noncommercial",
+    "attribution non commercial",
+];
+
+/// Phrases that point at personal use without being conclusive on their own.
+const PERSONAL_HINTS: &[&str] = &[
+    "for personal use",
+    "non commercial",
+    "noncommercial",
+    "demo version",
+];
+
+/// Phrases that explicitly grant commercial use.
+const COMMERCIAL_GRANTS: &[&str] = &[
+    "free for commercial",
+    "free for both personal and commercial",
+    "free for personal and commercial",
+    "free for private and commercial",
+    "free for any commercial",
+    "commercial use is allowed",
+    "commercial use allowed",
+    "commercial use is permitted",
+    "commercial use permitted",
+    "commercial use is free",
+    "used for commercial",
+    "used commercially",
+    "personal and commercial use",
+    "commercial and personal use",
+];
+
+/// Words that make a sentence about commercial use conditional or negative.
+const QUALIFIERS: &[&str] = &[
+    "no",
+    "not",
+    "non",
+    "never",
+    "without",
+    "cannot",
+    "can't",
+    "don't",
+    "mustn't",
+    "unless",
+    "except",
+    "excluding",
+    "only",
+    "prohibited",
+    "forbidden",
+    "restricted",
+    "require",
+    "requires",
+    "required",
+    "purchase",
+    "buy",
+    "paid",
+    "pay",
+    "payment",
+    "fee",
+    "contact",
+];
+
+impl LicenseKind {
+    /// Best-effort classification from license file contents or OpenType name strings.
+    pub fn infer_from_text(text: &str) -> Self {
+        let lower = text.to_lowercase().replace(['’', '‘'], "'");
+        let flat = lower
+            .split(|c: char| c.is_whitespace() || matches!(c, '-' | '‐' | '‑' | '–'))
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let has = |needle: &str| flat.contains(needle);
+        let has_word = |word: &str| {
+            flat.split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == word)
+        };
+
+        if RESTRICTED.iter().any(|p| has(p)) {
+            return Self::PersonalOnly;
+        }
+
+        if has("open font license")
+            || has("openfontlicense")
+            || has("scripts.sil.org/ofl")
+            || has_word("ofl")
+        {
+            return Self::Ofl;
+        }
+        if has("apache license") || has("apache 2") {
+            return Self::Apache;
+        }
+        if has("mit license") || has("permission is hereby granted, free of charge") {
+            return Self::Mit;
+        }
+        if has("itf free") || (has("indian type foundry") && has("free font license")) {
+            return Self::ItfFree;
+        }
+        let public_domain = has("public domain")
+            && ![
+                "not public domain",
+                "not in the public domain",
+                "not in public domain",
+            ]
+            .iter()
+            .any(|p| has(p));
+        if has_word("cc0") || has_word("unlicense") || public_domain {
+            return Self::PublicDomain;
+        }
+
+        // Any qualified sentence about commercial use means a person has to read the terms.
+        let commercial_is_qualified = flat
+            .split(['.', ';', '!', '?'])
+            .filter(|sentence| sentence.contains("commercial"))
+            .any(|sentence| {
+                sentence
+                    .split(|c: char| !c.is_alphanumeric() && c != '\'')
+                    .any(|w| QUALIFIERS.contains(&w))
+            });
+        let commercial_is_granted = COMMERCIAL_GRANTS.iter().any(|p| has(p));
+
+        if commercial_is_granted && !commercial_is_qualified {
+            Self::CommercialFree
+        } else if PERSONAL_HINTS.iter().any(|p| has(p)) {
+            Self::PersonalOnly
+        } else {
+            Self::Unknown
+        }
+    }
+
+    /// Exact classification of an SPDX license expression such as `OFL-1.1-no-RFN`,
+    /// `Bitstream-Vera AND MIT` or `MIT OR OFL-1.1`. Unrecognized identifiers stay `Unknown`.
+    pub fn from_spdx(expression: &str) -> Self {
+        let lower = expression
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['(', ')'], "");
+        // `OR` lets the user choose, so the best alternative counts.
+        let alternatives: Vec<Self> = lower
+            .split(" or ")
+            .map(Self::from_spdx_conjunction)
+            .collect();
+        alternatives
+            .iter()
+            .copied()
+            .find(Self::is_commercial_safe)
+            .or_else(|| alternatives.first().copied())
+            .unwrap_or(Self::Unknown)
+    }
+
+    /// `AND` means every part applies, so one unsafe part decides the whole expression.
+    fn from_spdx_conjunction(expression: &str) -> Self {
+        let parts: Vec<Self> = expression.split(" and ").map(Self::from_spdx_id).collect();
+        if let Some(bad) = parts.iter().copied().find(|k| !k.is_commercial_safe()) {
+            return bad;
+        }
+        match parts.as_slice() {
+            [first, rest @ ..] if rest.iter().all(|k| k == first) => *first,
+            _ => Self::OpenSource,
+        }
+    }
+
+    fn from_spdx_id(id: &str) -> Self {
+        let id = id.split(" with ").next().unwrap_or(id).trim();
+        match id {
+            "ofl" | "ofl-1.0" | "ofl-1.1" => Self::Ofl,
+            _ if id.starts_with("ofl-1.0-") || id.starts_with("ofl-1.1-") => Self::Ofl,
+            "apache" | "apache-2.0" => Self::Apache,
+            "mit" => Self::Mit,
+            "cc0-1.0" | "unlicense" => Self::PublicDomain,
+            "bsd-2-clause"
+            | "bsd-3-clause"
+            | "bsd-3-clause-clear"
+            | "isc"
+            | "zlib"
+            | "wtfpl"
+            | "bitstream-vera"
+            | "licenseref-ubuntufont"
+            | "ubuntu-font-1.0"
+            | "ufl"
+            | "ufl-1.0"
+            | "cc-by-3.0"
+            | "cc-by-4.0"
+            | "cc-by-sa-3.0"
+            | "cc-by-sa-4.0"
+            | "lgpl-2.1-only"
+            | "lgpl-2.1-or-later"
+            | "gpl-2.0-only"
+            | "gpl-2.0-or-later"
+            | "gpl-3.0-only"
+            | "gpl-3.0-or-later" => Self::OpenSource,
+            _ if id.starts_with("cc-by-nc") => Self::PersonalOnly,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restrictive_wording_is_never_commercial_safe() {
+        for text in [
+            "Not licensed for commercial use.",
+            "Free for non commercial use only",
+            "Free for non-commercial use.",
+            "Commercial use is prohibited without a license",
+            "For personal use. Commercial use requires payment",
+            "FREE FOR PERSONAL USE ONLY",
+            "Free for personal use, contact me for commercial use",
+            "This font can’t be used for commercial projects",
+            "You may not use this font for commercial use",
+            "Commercial use: please buy a license",
+            "Desktop license. Commercial use subject to terms.",
+            "Licensed under CC BY-NC 4.0",
+            "Demo version. The full family uses the SIL Open Font License. Personal use only.",
+            "This work is not in the public domain",
+        ] {
+            let kind = LicenseKind::infer_from_text(text);
+            assert!(!kind.is_commercial_safe(), "{text:?} -> {kind:?}");
+        }
+    }
+
+    #[test]
+    fn recognizes_open_and_explicitly_free_licenses() {
+        for (text, expected) in [
+            (
+                "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+                LicenseKind::Ofl,
+            ),
+            ("https://scripts.sil.org/OFL", LicenseKind::Ofl),
+            (
+                "Licensed under the Apache License, Version 2.0",
+                LicenseKind::Apache,
+            ),
+            ("MIT License", LicenseKind::Mit),
+            (
+                "ITF Free Font License (FFL)\nIndian Type Foundry designs fonts. In addition to \
+                 commercial fonts that are available for a fee, ITF offers free fonts.",
+                LicenseKind::ItfFree,
+            ),
+            ("Released into the public domain", LicenseKind::PublicDomain),
+            ("100% free for commercial use", LicenseKind::CommercialFree),
+            (
+                "Free for personal and commercial use. Do not resell the files.",
+                LicenseKind::CommercialFree,
+            ),
+        ] {
+            assert_eq!(LicenseKind::infer_from_text(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn spdx_expressions_are_matched_exactly() {
+        for (id, expected) in [
+            ("OFL-1.1", LicenseKind::Ofl),
+            ("OFL-1.1-no-RFN", LicenseKind::Ofl),
+            ("OFL-1.1-RFN", LicenseKind::Ofl),
+            ("Apache-2.0", LicenseKind::Apache),
+            ("CC0-1.0", LicenseKind::PublicDomain),
+            ("CC-BY-SA-4.0", LicenseKind::OpenSource),
+            ("LicenseRef-UbuntuFont", LicenseKind::OpenSource),
+            ("Bitstream-Vera AND MIT", LicenseKind::OpenSource),
+            ("OFL-1.1 AND CC-BY-4.0", LicenseKind::OpenSource),
+            ("MIT OR OFL-1.1-no-RFN", LicenseKind::Mit),
+            ("OFL-1.1-no-RFN or LGPL-2.1-only", LicenseKind::Ofl),
+            ("LicenseRef-Monofur", LicenseKind::Unknown),
+            ("MIT AND LicenseRef-Monofur", LicenseKind::Unknown),
+            ("CC-BY-NC-4.0", LicenseKind::PersonalOnly),
+            ("", LicenseKind::Unknown),
+        ] {
+            assert_eq!(LicenseKind::from_spdx(id), expected, "{id:?}");
+        }
+    }
+}

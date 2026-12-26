@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,9 +7,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, YafaError};
+use crate::ingest::KnownFonts;
 use crate::model::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag};
 
-const SCHEMA_VERSION: i32 = 2;
+/// 3: license classification changed; cached catalogs must be fetched and classified again.
+const SCHEMA_VERSION: i32 = 3;
 
 /// Fast change-detection fingerprint stored in `local_files`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +157,15 @@ impl CacheDb {
             return Ok(());
         }
 
+        if version == 2 {
+            // Keep the local index: it is how a missing library folder is recognized.
+            let tx = self.conn.transaction()?;
+            tx.execute_batch("DELETE FROM catalog_entries; DELETE FROM provider_sync_state;")?;
+            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            tx.commit()?;
+            return Ok(());
+        }
+
         let tx = self.conn.transaction()?;
         tx.execute_batch(
             "
@@ -269,17 +280,24 @@ impl CacheDb {
         Ok(map)
     }
 
-    /// Returns all distinct SHA-256 hashes currently indexed in `local_files`.
-    pub fn all_known_sha256(&self) -> Result<HashSet<String>> {
+    /// Returns the digest of every indexed font with the library paths it was indexed at.
+    /// The index may be stale, so callers must check the files before relying on them.
+    pub fn known_font_paths(&self, library: &Path) -> Result<KnownFonts> {
         let mut stmt = self
             .conn
-            .prepare("SELECT DISTINCT sha256 FROM local_files")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut set = HashSet::new();
+            .prepare("SELECT sha256, rel_path FROM local_files")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut known = KnownFonts::new();
         for row in rows {
-            set.insert(row?);
+            let (sha256, rel_path) = row?;
+            known
+                .entry(sha256)
+                .or_default()
+                .push(library.join(rel_path));
         }
-        Ok(set)
+        Ok(known)
     }
 
     /// Looks up the first indexed file matching a given SHA-256 digest.

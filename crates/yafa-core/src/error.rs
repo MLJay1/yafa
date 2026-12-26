@@ -44,6 +44,11 @@ impl YafaError {
         }
     }
 
+    /// Returns `true` when the underlying cause is a missing file or directory.
+    pub fn is_not_found(&self) -> bool {
+        matches!(self, Self::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
+    }
+
     pub fn invalid_font(reason: impl Into<String>) -> Self {
         Self::InvalidFont {
             reason: reason.into(),

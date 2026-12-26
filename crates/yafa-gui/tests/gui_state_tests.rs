@@ -695,7 +695,10 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
 
     // Creating a collection does NOT blank the current screen; deleting cleans up selection.
     apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
-    apply_message(&mut state, Message::NewCollectionInputChanged("Brand".into()));
+    apply_message(
+        &mut state,
+        Message::NewCollectionInputChanged("Brand".into()),
+    );
     apply_message(&mut state, Message::CreateCollection);
     assert!(state.selected_collection.is_none());
     assert!(state.yafa_state.collections.contains_key("Brand"));

@@ -67,7 +67,7 @@ fn yafa_state_round_trip_and_deterministic_toml() {
 }
 
 #[test]
-fn remove_missing_files_cleans_stale_active_entries() {
+fn missing_active_entries_are_reported_and_only_removed_on_request() {
     let mut state = YafaState::default();
     state.set_family_active("deleted-family", true);
     state.set_file_active("partial-family", "Keep.otf", true);
@@ -83,10 +83,20 @@ fn remove_missing_files_cleans_stale_active_entries() {
         .map(str::to_string)
         .collect();
 
-    let removed = state.remove_missing_files(&existing_rel_paths, &existing_families);
-    assert_eq!(removed.len(), 3);
-    assert!(!state.active.contains_key("deleted-family"));
-    assert!(!state.active.contains_key("now-empty"));
+    let before = state.clone();
+    let missing = state.missing_active_entries(&existing_rel_paths, &existing_families);
+    assert_eq!(
+        missing,
+        [
+            "deleted-family",
+            "now-empty/Removed.ttf",
+            "partial-family/Gone.otf"
+        ]
+    );
+    assert_eq!(state, before);
+
+    state.forget_active_entries(&missing);
+    assert_eq!(state.active.len(), 1);
     assert_eq!(
         state.active.get("partial-family"),
         Some(&ActiveSelection::files(["Keep.otf".to_string()]))

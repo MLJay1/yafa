@@ -166,7 +166,7 @@ pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             .license
             .as_deref()
             .map(LicenseKind::from_str_lossy)
-            .unwrap_or(LicenseKind::Ofl);
+            .unwrap_or_default();
         let foundry = item.foundry.or_else(|| item.designer.clone());
 
         entries.push(CatalogEntry {

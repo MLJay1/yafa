@@ -4,12 +4,13 @@ use std::path::PathBuf;
 
 use yafa_core::{
     ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FormatPreference, IndexedFontFile,
-    LicenseKind, YafaPaths, YafaState, normalize_tag, slugify_family,
+    LibraryIssue, LibraryProblem, LicenseKind, YafaPaths, YafaState, normalize_tag, slugify_family,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::FontInspection;
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
+use crate::library::Recovery;
 use crate::search::CompiledQuery;
 
 pub const DEFAULT_HEADLINE_TEXT: &str = "The Quick Brown Fox";
@@ -344,6 +345,13 @@ pub struct LibrarySnapshot {
     pub online_families: Vec<MergedCatalogFamily>,
     pub system_fonts: Vec<SystemFontEntry>,
     pub notice: Option<String>,
+    /// Set when the library could not be opened normally. Nothing may be saved while it is.
+    pub problem: Option<LibraryProblem>,
+    /// Age of the newest `yafa.toml` backup, only filled in when there is a `problem`.
+    pub backup_age: Option<String>,
+    pub issues: Vec<LibraryIssue>,
+    /// Active entries whose fonts are not in the library folder right now.
+    pub missing_active: Vec<String>,
 }
 
 /// Pure application state decoupled from windowing so state transitions are unit-testable.
@@ -376,6 +384,14 @@ pub struct AppState {
     pub installing_slugs: HashSet<String>,
     pub new_collection_input: String,
     pub status_banner: Option<String>,
+    /// The library has not been read yet, so `yafa_state` is a placeholder.
+    pub library_loading: bool,
+    pub library_problem: Option<LibraryProblem>,
+    pub backup_age: Option<String>,
+    pub confirm_start_fresh: bool,
+    pub library_issues: Vec<LibraryIssue>,
+    pub missing_active: Vec<String>,
+    pub show_issue_details: bool,
     pub is_syncing_catalog: bool,
     pub local_families: Vec<FamilySummary>,
     pub local_preview_files: HashMap<String, PathBuf>,
@@ -427,6 +443,13 @@ impl AppState {
             installing_slugs: HashSet::new(),
             new_collection_input: String::new(),
             status_banner: None,
+            library_loading: false,
+            library_problem: None,
+            backup_age: None,
+            confirm_start_fresh: false,
+            library_issues: Vec::new(),
+            missing_active: Vec::new(),
+            show_issue_details: false,
             is_syncing_catalog: false,
             local_families: Vec::new(),
             local_preview_files: HashMap::new(),
@@ -519,6 +542,25 @@ impl AppState {
         }
     }
 
+    /// Why `yafa.toml` must not be written right now, if so.
+    pub fn save_block_reason(&self) -> Option<&'static str> {
+        if self.library_loading {
+            Some("Your library is still loading. Try again in a moment.")
+        } else if self.library_problem.is_some() {
+            Some("Not changed: your library needs attention first (see above the font list).")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the commercial-safe filter applies to what is currently shown. It guards the
+    /// choice of online fonts; fonts already on this machine are always listed.
+    pub fn license_filter_applies(&self) -> bool {
+        self.active_view == NavView::BrowseOnline
+            || self.favorites_only
+            || self.selected_collection.is_some()
+    }
+
     /// Zero-copy slice of the currently filtered & sorted font cards.
     pub fn filtered_cards(&self) -> &[FontCardItem] {
         &self.cached_cards
@@ -608,7 +650,9 @@ impl AppState {
         let active_offer = all_offers.find(|offer| !disabled.contains(offer.provider.as_str()))?;
         let alts: Vec<FontSourceOffer> = std::iter::once(&fam.primary_source)
             .chain(fam.alternative_sources.iter())
-            .filter(|o| !disabled.contains(o.provider.as_str()) && o.provider != active_offer.provider)
+            .filter(|o| {
+                !disabled.contains(o.provider.as_str()) && o.provider != active_offer.provider
+            })
             .cloned()
             .collect();
 
@@ -841,7 +885,7 @@ impl AppState {
                     }
                 }
                 !(self.commercial_safe_only
-                    && card.source_view != NavView::System
+                    && card.source_view == NavView::BrowseOnline
                     && !card.license.is_commercial_safe())
             })
             .collect();
@@ -1379,6 +1423,16 @@ pub enum Message {
     LibraryReloaded(Box<LibrarySnapshot>),
     SyncFailed(String),
 
+    // Library problems & import notes
+    CheckLibraryAgain,
+    RestoreStateBackup,
+    AskStartFresh(bool),
+    StartFresh,
+    AcceptEmptyLibrary,
+    ToggleIssueDetails,
+    DismissIssues,
+    ForgetMissingFonts,
+
     // Floating Font Overview modal
     OpenDrawer(String),
     CloseDrawer,
@@ -1409,12 +1463,35 @@ pub enum Message {
     Noop,
 }
 
+impl Message {
+    /// Messages whose only purpose is a change to `yafa.toml`, the library or OS fonts.
+    fn changes_library(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateCollection
+                | Self::DeleteCollection(_)
+                | Self::ToggleCollectionMembership { .. }
+                | Self::ToggleFavorite(_)
+                | Self::InstallOnlineFamily(_)
+                | Self::ToggleFamilyActive(_)
+                | Self::ToggleFileActive { .. }
+                | Self::AddCustomTag
+                | Self::RemoveCustomTag { .. }
+                | Self::ToggleActivateOnInstall
+                | Self::SetFormatPreference(_)
+                | Self::ToggleProvider(_)
+                | Self::ForgetMissingFonts
+        )
+    }
+}
+
 /// Side effects emitted by [`apply_message`] and executed by the `iced` runtime shell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AppEffect {
     PickFolderDialog,
     BootstrapLibrary(PathBuf),
     ReloadLibrary,
+    RecoverLibrary(Recovery),
     SyncCatalog {
         force: bool,
     },
@@ -1487,7 +1564,31 @@ pub enum AppEffect {
 }
 
 /// Pure reducer: mutates `state` and returns side effects to execute asynchronously.
+///
+/// While the library is loading or needs attention, `yafa_state` does not reflect the file on
+/// disk. Nothing may be written then, or the user's favorites and activations would be lost.
 pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
+    if let Some(reason) = state.save_block_reason()
+        && message.changes_library()
+    {
+        state.status_banner = Some(reason.to_string());
+        return Vec::new();
+    }
+    let mut effects = reduce(state, message);
+    if state.save_block_reason().is_some() {
+        effects.retain(|effect| {
+            !matches!(
+                effect,
+                AppEffect::SaveAndSyncActive
+                    | AppEffect::SaveStateOnly
+                    | AppEffect::InstallOffer { .. }
+            )
+        });
+    }
+    effects
+}
+
+fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
     let mut effects = Vec::new();
 
     match message {
@@ -1527,6 +1628,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 } else {
                     let chosen = PathBuf::from(trimmed);
                     state.screen = Screen::Workspace;
+                    state.library_loading = true;
                     effects.push(AppEffect::BootstrapLibrary(chosen));
                     effects.push(AppEffect::FocusSearchInput);
                 }
@@ -2200,6 +2302,12 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             let snap = *snapshot;
             let first_bootstrap = !state.has_bootstrapped;
             state.has_bootstrapped = true;
+            state.library_loading = false;
+            state.library_problem = snap.problem;
+            state.backup_age = snap.backup_age;
+            state.confirm_start_fresh = false;
+            state.library_issues = snap.issues;
+            state.missing_active = snap.missing_active;
             state.paths = Some(snap.paths);
             state.yafa_state = snap.state;
             state.commercial_safe_only = state.yafa_state.preferences.commercial_safe_only;
@@ -2262,6 +2370,34 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 state.is_syncing_catalog = true;
                 effects.push(AppEffect::SyncCatalog { force: false });
             }
+        }
+
+        // --- Library problems & import notes ---
+        Message::CheckLibraryAgain => {
+            state.status_banner = Some("Checking your library…".to_string());
+            effects.push(AppEffect::ReloadLibrary);
+        }
+        Message::RestoreStateBackup => {
+            effects.push(AppEffect::RecoverLibrary(Recovery::RestoreBackup));
+        }
+        Message::AskStartFresh(ask) => state.confirm_start_fresh = ask,
+        Message::StartFresh => {
+            effects.push(AppEffect::RecoverLibrary(Recovery::StartFresh));
+        }
+        Message::AcceptEmptyLibrary => {
+            effects.push(AppEffect::RecoverLibrary(Recovery::AcceptEmptyLibrary));
+        }
+        Message::ToggleIssueDetails => state.show_issue_details = !state.show_issue_details,
+        Message::DismissIssues => {
+            state.library_issues.clear();
+            state.missing_active.clear();
+            state.show_issue_details = false;
+        }
+        Message::ForgetMissingFonts => {
+            let entries = std::mem::take(&mut state.missing_active);
+            state.yafa_state.forget_active_entries(&entries);
+            state.rebuild_filtered_cards();
+            effects.push(AppEffect::SaveAndSyncActive);
         }
 
         // --- Floating Font Overview Modal ---

@@ -482,6 +482,82 @@ mod windows_tests {
     }
 
     #[test]
+    fn windows_updates_changed_files_and_isolates_rejected_ones() {
+        let tmp = TempDir::new().unwrap();
+        let reg_guard = TestRegistryGuard::new();
+        let old_family = format!("YafaTestOld{}", std::process::id());
+        let new_family = format!("YafaTestNew{}", std::process::id());
+
+        let paths = YafaPaths::from_roots(tmp.path().join("YafaFonts"), tmp.path().join("cache"));
+        paths.ensure_dirs().unwrap();
+        let library_file = paths.family_dir("upd").join("Upd.ttf");
+        fs::create_dir_all(library_file.parent().unwrap()).unwrap();
+        fs::write(&library_file, build_valid_gdi_ttf(&old_family)).unwrap();
+
+        let mut db = CacheDb::open(&paths.cache_db).unwrap();
+        let mut state = YafaState::default();
+        state.set_family_active("upd", true);
+        reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+
+        let active_dir = tmp.path().join("os-fonts").join("yafa");
+        let manager = WindowsFontManager::with_config(active_dir.clone(), &reg_guard.fonts_subkey);
+        assert_eq!(
+            sync_active_fonts(&manager, &paths, &db, &state)
+                .unwrap()
+                .activated,
+            1
+        );
+        assert!(is_font_family_loaded_in_gdi(&old_family));
+
+        // New version while an app holds the old copy: the old font keeps working.
+        let new_bytes = build_valid_gdi_ttf(&new_family);
+        fs::write(&library_file, &new_bytes).unwrap();
+        reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+        let active_copy = active_dir.join("upd").join("Upd.ttf");
+        let lock = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&active_copy)
+            .unwrap();
+        let blocked = sync_active_fonts(&manager, &paths, &db, &state).unwrap();
+        assert_eq!((blocked.updated, blocked.failures.len()), (0, 1));
+        assert!(db.list_pending_cleanup().unwrap().is_empty());
+        assert!(is_font_family_loaded_in_gdi(&old_family));
+        drop(lock);
+
+        // Once released, the next sync brings in the new version.
+        let done = sync_active_fonts(&manager, &paths, &db, &state).unwrap();
+        assert_eq!((done.updated, done.failures.len()), (1, 0));
+        assert!(fs::read(&active_copy).unwrap() == new_bytes);
+        assert!(is_font_family_loaded_in_gdi(&new_family));
+        assert!(!is_font_family_loaded_in_gdi(&old_family));
+
+        // Windows rejects one file; the other one is still activated and nothing is left over.
+        let bad = tmp.path().join("bad.ttf");
+        fs::write(&bad, b"not a font").unwrap();
+        let good_family = format!("YafaTestGood{}", std::process::id());
+        let good = tmp.path().join("good.ttf");
+        fs::write(&good, build_valid_gdi_ttf(&good_family)).unwrap();
+        let target = |name: &str, source: &std::path::Path| ActivationTarget {
+            family_slug: "mix".into(),
+            filename: name.into(),
+            source_path: source.to_path_buf(),
+            display_name: Some(format!("Yafa Mix {name}")),
+            format: FontFormat::Ttf,
+        };
+        let report = manager
+            .activate_fonts(&[target("bad.ttf", &bad), target("good.ttf", &good)])
+            .unwrap();
+        assert_eq!((report.activated.len(), report.failed.len()), (1, 1));
+        assert!(!active_dir.join("mix").join("bad.ttf").exists());
+        assert!(is_font_family_loaded_in_gdi(&good_family));
+
+        let all = [("upd", "Upd.ttf"), ("mix", "good.ttf")].map(|(a, b)| (a.into(), b.into()));
+        manager.deactivate_fonts(&all).unwrap();
+        assert!(!is_font_family_loaded_in_gdi(&good_family));
+    }
+
+    #[test]
     fn windows_discover_system_fonts_excludes_yafa_dir_and_classifies_origins() {
         let tmp = TempDir::new().unwrap();
         let reg_guard = TestRegistryGuard::new();
@@ -505,9 +581,11 @@ mod windows_tests {
             "expected OS-bundled Windows fonts classified as OsBundled"
         );
         assert!(
-            os_bundled
-                .iter()
-                .all(|f| f.path.to_string_lossy().to_ascii_lowercase().contains("\\fonts\\")),
+            os_bundled.iter().all(|f| f
+                .path
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("\\fonts\\")),
             "OS-bundled fonts must reside in Windows Fonts directory"
         );
     }

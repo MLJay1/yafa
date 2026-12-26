@@ -459,15 +459,21 @@ pub fn ingest_downloaded_bundle(
         temp_dir.path().to_path_buf()
     };
 
-    let known_hashes = db.all_known_sha256()?;
+    let known_fonts = db.known_font_paths(&paths.library)?;
     let report = ingest_path_with_origin(
         &ingest_target,
         paths,
-        &known_hashes,
+        &known_fonts,
         policy,
         Some(offer.provider.as_str()),
         bundle.source_url.as_deref(),
     )?;
+
+    if let Some(reason) = report.write_failure() {
+        return Err(SourceError::Parse(format!(
+            "could not save fonts to the library: {reason}"
+        )));
+    }
 
     if report.installed_files.is_empty()
         && report.duplicates_skipped == 0

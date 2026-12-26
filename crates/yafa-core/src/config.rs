@@ -1,13 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, YafaError};
+use crate::fsutil::write_atomic;
 use crate::model::{FormatPreference, LicenseKind, ParsedFontMetadata, normalize_tag};
 use crate::paths::default_library_root;
 
@@ -158,15 +156,24 @@ impl YafaState {
         read_toml(path)
     }
 
+    /// Loads the state, returning the default only when the file does not exist.
     pub fn load_or_default(path: &Path) -> Result<Self> {
-        if path.exists() {
-            Self::load(path)
-        } else {
-            Ok(Self::default())
+        match Self::load(path) {
+            Err(err) if err.is_not_found() => Ok(Self::default()),
+            other => other,
         }
     }
 
+    /// Saves the state atomically. Refuses to replace an existing file that cannot be read,
+    /// because it may hold favorites, collections and activations this process never saw.
     pub fn save(&self, path: &Path) -> Result<()> {
+        if let Err(err) = Self::load(path)
+            && !err.is_not_found()
+        {
+            return Err(YafaError::Config(format!(
+                "not overwriting an unreadable file: {err}"
+            )));
+        }
         write_toml_atomic(path, self)
     }
 
@@ -235,48 +242,40 @@ impl YafaState {
         }
     }
 
-    /// Removes `active` entries referencing families or files that no longer exist
-    /// under `YafaFonts/library/`.
+    /// Lists `active` entries whose family or file is currently not in `YafaFonts/library/`.
     ///
+    /// The entries themselves stay untouched: a synced or removable library may simply be
+    /// incomplete right now, and dropping them would spread to every other machine.
     /// `existing_rel_paths` must use forward slashes (`"<family-slug>/<filename>"`).
-    /// Returns human-readable descriptions of the removed entries.
-    pub fn remove_missing_files(
-        &mut self,
+    pub fn missing_active_entries(
+        &self,
         existing_rel_paths: &HashSet<String>,
         existing_families: &HashSet<String>,
     ) -> Vec<String> {
-        let mut removed = Vec::new();
-        let slugs: Vec<String> = self.active.keys().cloned().collect();
-
-        for slug in slugs {
-            if !existing_families.contains(&slug) {
-                self.active.remove(&slug);
-                removed.push(slug);
-                continue;
-            }
-
-            if let Some(ActiveSelection::Files(files)) = self.active.get_mut(&slug) {
-                let stale_files: Vec<String> = files
-                    .iter()
-                    .filter(|filename| {
-                        let rel = format!("{slug}/{filename}");
-                        !existing_rel_paths.contains(&rel)
-                    })
-                    .cloned()
-                    .collect();
-
-                for stale in stale_files {
-                    files.remove(&stale);
-                    removed.push(format!("{slug}/{stale}"));
-                }
-
-                if files.is_empty() {
-                    self.active.remove(&slug);
-                }
+        let mut missing = Vec::new();
+        for (slug, selection) in &self.active {
+            if !existing_families.contains(slug) {
+                missing.push(slug.clone());
+            } else if let ActiveSelection::Files(files) = selection {
+                missing.extend(
+                    files
+                        .iter()
+                        .map(|filename| format!("{slug}/{filename}"))
+                        .filter(|rel| !existing_rel_paths.contains(rel)),
+                );
             }
         }
+        missing
+    }
 
-        removed
+    /// Removes the given `active` entries, as returned by [`Self::missing_active_entries`].
+    pub fn forget_active_entries(&mut self, entries: &[String]) {
+        for entry in entries {
+            match entry.split_once('/') {
+                Some((slug, filename)) => self.set_file_active(slug, filename, false),
+                None => self.set_family_active(entry, false),
+            }
+        }
     }
 }
 
@@ -423,27 +422,5 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 fn write_toml_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let rendered = toml::to_string_pretty(value)?;
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|e| YafaError::io(parent, e))?;
-
-    let filename = path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "config.toml".to_string());
-    let nonce = ATOMIC_WRITE_NONCE.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(
-        ".{filename}.tmp-{}-{nonce}",
-        std::process::id()
-    ));
-
-    fs::write(&tmp_path, rendered.as_bytes()).map_err(|e| YafaError::io(&tmp_path, e))?;
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        // On Windows, a concurrent reader (or antivirus scan) can momentarily block rename;
-        // clean up temp file and surface error cleanly if replacement still fails.
-        let _ = fs::remove_file(&tmp_path);
-        return Err(YafaError::io(path, err));
-    }
-
-    Ok(())
+    write_atomic(path, toml::to_string_pretty(value)?.as_bytes())
 }

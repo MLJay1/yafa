@@ -1,0 +1,236 @@
+# yafa: codebase analysis and improvement plan
+
+Date: 2026-12-26. Base: commit `a79aa79` plus the uncommitted compact-list and snapshot work. No source code was changed for this report.
+
+**Status: phase 1 is implemented (2026-12-26), see [section 10](#10-phase-1-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
+
+## Summary
+
+The architecture is sound: the crates are cleanly separated, the reducer is testable, clippy is clean, and rendering is fast. The problems are at the edges, where yafa meets real files, real sync folders and real provider data.
+
+1. **yafa can lose user data.** The inbox deletes files it never imported, and one unreadable `yafa.toml` deactivates every font and discards favorites and collections.
+2. **A crafted link can run a command on Windows.** The link can come from a font file's own metadata.
+3. **Online sources are less reliable than they look.** Fontshare does not load at all, large Nerd Fonts will usually time out, and licenses are sometimes shown as safe when they are not.
+4. **Failures are mostly silent.** Many of the bugs below went unnoticed because errors are swallowed or reduced to "1 provider failed".
+
+I recommend fixing data safety first (phase 1), then providers (phase 2), before adding features.
+
+### How each finding was checked
+
+| Mark | Meaning |
+|---|---|
+| **Reproduced** | Triggered in an experiment using yafa's own crates and temporary folders |
+| **Live data** | Checked against the real provider response or a copy of the local catalog database |
+| **Code** | Found by reading the code; not triggered |
+
+The `yafa-core`, `yafa-sources`, `yafa-render` and `yafa-gui` tests pass. The `yafa-os` tests were not run for this report because I assumed they write to the real Windows font registry. That was wrong: they use throwaway registry keys and temporary folders, and they have been run since. Nothing was run on Linux.
+
+---
+
+## 1. Critical: data loss, security, licensing
+
+### 1.1 The inbox deletes files it did not import (Reproduced)
+`yafa-core/src/reconcile.rs:346`
+
+The source is deleted whenever there was no filename collision, even if nothing was imported. In the test, a `.woff2`, a PDF, a half-copied `.ttf` and a folder with notes were all deleted, with 0 files imported. Loose files in `library/` go through the same code.
+
+**Fix:** delete only files that were imported or are verified duplicates. Move everything else to `inbox/_skipped/` and show the reason. Skip files that are still being written.
+
+### 1.2 Re-adding a deleted font destroys it (Reproduced)
+`reconcile.rs:46`, `yafa-sources/src/sync.rs:462`
+
+Known hashes come from the database before the disk is scanned. If you delete a family folder and drop the same file into the inbox again, it counts as a duplicate and is deleted. The font is then in neither place. Online reinstalls use the same stale hash list.
+
+**Fix:** scan the library first, and treat a file as a duplicate only if the existing copy is still on disk.
+
+### 1.3 An unreadable `yafa.toml` wipes your setup (Reproduced)
+`yafa-gui/src/runtime.rs:994`, `:458`
+
+Any read or parse error silently becomes an empty state. With a sync-conflict marker in the file, active fonts went from 1 to 0, and favorites and collections were empty. The next save would write that empty state to disk.
+
+**Fix:** treat only "file not found" as a new setup. On any other error, keep the file, stop saving and OS changes, and offer to restore a backup. Keep a few rotating backups.
+
+### 1.4 A temporarily missing folder permanently drops activations (Reproduced)
+`yafa-core/src/config.rs:243`
+
+If a family is missing for one launch (cloud sync not finished, drive unplugged), its activation is removed from `yafa.toml` and stays removed when the folder returns. Because that file is synced, the loss spreads to other machines.
+
+**Fix:** keep the entry and mark it "missing". Remove it only when the user uninstalls the font. If the whole library is missing or empty, make no changes at all.
+
+### 1.5 Command injection through "Source ↗" (Reproduced)
+`yafa-gui/src/runtime.rs:1094`
+
+Links open through `cmd /c start`, and `&` in a URL starts a second command. A harmless test with the same argument layout did execute the second command. The only check is that the URL starts with `http`. The URL can come from a font's embedded license field (`config.rs:345`), so a downloaded font could carry one. Normal links containing `&` also break.
+
+**Fix:** open links with `ShellExecuteW`, and parse and validate the URL first.
+
+### 1.6 Restrictive licenses shown as commercial-safe (Reproduced, Live data)
+`yafa-core/src/model.rs:168`
+
+| License text | Result today |
+|---|---|
+| "Not licensed for commercial use." | Commercial-safe |
+| "Free for non commercial use only" | Commercial-safe |
+| "Commercial use is prohibited without a license" | Commercial-safe |
+
+Unknown licenses from Google, Fontsource and Nerd Fonts are also relabelled as OFL (`google_fonts.rs:243`, `fontsource.rs:188`, `nerd_fonts.rs:134`). Google no longer sends a license field for any of its 1,961 families. Nerd Fonts entries such as CC-BY-SA, Ubuntu and Bitstream Vera are therefore mislabelled.
+
+**Fix:** match known license IDs exactly, check negative phrases first, and keep "Unknown" as unknown. For Google, show "Open source (see license)" until the bundled license file has been read.
+
+---
+
+## 2. High: broken or misleading features
+
+### Online sources
+
+| # | Problem | Evidence | Fix |
+|---|---|---|---|
+| 2.1 | **Fontshare loads nothing.** The API no longer sends the `tag` field, so parsing the whole list fails (`fontshare.rs:191`). All 100 fonts are missing. | Reproduced | Accept both formats. Skip bad entries instead of failing the provider. |
+| 2.2 | **Large downloads hit the 30-second limit** (`http.rs:46`). JetBrains Mono is 134 MB and Iosevka 403 MB, so they need about 36 and 107 Mbit/s sustained. No progress or cancel. | Live data | Use an idle timeout, stream to disk, add progress, cancel and a size limit. |
+| 2.3 | **The catalog never refreshes itself.** The planned 7-day refresh only runs if the catalog is empty (`state.rs:2261`). | Code | Check age at startup and refresh in the background. |
+| 2.4 | **Fontsource installs miss characters.** Only the default subset is downloaded (`sync.rs:290`); 776 of 843 non-Google families have more than one. | Live data | Prefer a complete desktop file; otherwise tell the user what is included. |
+| 2.5 | **"Static" downloads the variable font too** (`sync.rs:392`). Dosis returned 7 static files plus the variable one. | Reproduced | Filter in both directions. |
+| 2.6 | **The weight slider does nothing for online Google variable fonts.** The preview file is static. 567 families are affected. | Reproduced (Dosis) | Load the real variable file on demand, or hide the slider until installed. |
+| 2.7 | **One download can create several families.** Hack Nerd Font became 3 families and 12 files; Clash Display became 2. All are activated. | Reproduced | Group them as one install and let the user choose variants. |
+| 2.8 | **Two cards can share one ID.** 111 slugs appear twice, so an install or preview can use the wrong source (`state.rs:2082`). | Live data, effect from code | Use a unique card ID (provider + font ID) for previews and installs. |
+
+### Library and activation
+
+| # | Problem | Evidence | Fix |
+|---|---|---|---|
+| 2.9 | **One bad file blocks everything.** A corrupt zip or malformed `family.toml` aborts the whole import, silently, on every launch (`runtime.rs:1003`). | Reproduced | Handle errors per item and list them in the UI. |
+| 2.10 | **One rejected font stops all later activations** on Windows (`windows.rs:155`). | Code | Continue and report per font. |
+| 2.11 | **Your own fonts can be hidden.** "Commercial-safe" is on by default and also filters My Library (`state.rs:843`). It hides 1 of the 8 families in the current library while the sidebar still counts 8. | Reproduced | Apply it only to online fonts; show a license badge on local ones. |
+| 2.12 | **Updated font files never reach Windows.** Only the filename is compared (`yafa-os/src/sync.rs:123`), so apps keep the old version. | Reproduced (mock OS layer) | Store and compare the content hash. |
+| 2.13 | **Fonts can't be updated.** A newer file with the same name is a collision, no dialog exists, and the banner can still report an install. | Code | Add an Update / Keep both / Skip dialog. |
+| 2.14 | **Edits to `family.toml` are ignored** until a font file changes, although it is documented as the source of truth. | Reproduced | Track its modification time too. |
+| 2.15 | **Changes made during a reload are lost.** The reload replaces the state with an older snapshot (`state.rs:2204`). | Code | Merge changes, or send all state writes through one owner. |
+
+---
+
+## 3. Medium: previews and data quality
+
+- **Failed previews look like real ones (Code).** The card shows the sample in the interface font (`view.rs:1170`) and retries on every scroll. Buda, for example, fails with HTTP 400 because it has no Regular weight (Reproduced). Show "Preview unavailable", remember the failure, and request a weight that exists.
+- **Sizes are not comparable (Code).** Wide samples are shrunk to fit the card (`view.rs:1157`), so "52px" differs between fonts. Clip or wrap at the true size.
+- **Old renders can replace new ones (Code).** Overview renders carry no sequence number (`state.rs:2013`), and slider drags start unlimited tasks. Number the requests and keep only the latest.
+- **Slider steps are lost (Reproduced).** The cache key rounds to 0.1 (`yafa-render/src/types.rs:63`) but short axes move in 0.05 steps, so 0.05 and 0.10 show the same image.
+- **Font collections show the wrong face (Live data, Code).** This machine has 74 faces in 16 `.ttc` files, and only the first face of each is rendered. Cambria Math shows as Cambria.
+- **Displays above 100% scaling will look blurry (Code).** Samples are rendered without the scale factor.
+- **"Popular" and "New" mix unrelated scales (Live data).** Fontsource update dates fill the top of "New". Rank within each provider, then combine.
+- **The preview cache is full (Live data).** It holds 198 of 200 MB in 291 files, and entries never refresh. Include provider and version in the key, and prefer smaller files.
+- **Linux (Code).** Two quick changes can skip the final `fc-cache` run (`linux.rs:233`), and links are not repaired if the library moves.
+- **Files (Code).** Font writes are not atomic, zips have no total size limit, and non-Latin family names all become `unnamed-font`.
+
+---
+
+## 4. Performance
+
+Measured in a release build with the real catalog (3,114 families) and 591 system faces.
+
+| Operation | Time | Verdict |
+|---|---|---|
+| Load and merge catalog | 42 ms | Fine |
+| Read system fonts (533 files, 491 MB) | 513 ms first, 198 ms repeated | Worth caching; a cold start is probably slower |
+| Update results per keystroke | 12–22 ms on the UI thread | Causes dropped frames |
+| Render a card at 52 px | 1.1 ms | Fine |
+| Render a card at 140 px | 5.6 ms, 1 MB | Fine in the background |
+| Sidebar and system counts per frame | under 0.1 ms | Not worth changing |
+
+**Worth doing:**
+1. **Load in stages.** Nothing appears until import, OS sync, catalog and system scan are all done. Show the library first, then the rest. This also fixes "Your library is empty" appearing while loading.
+2. **Don't reload everything after each install.** Update only the affected family.
+3. **Cache system font metadata** by path, size and modification time.
+4. **Filter by index instead of copying about 3,000 cards per keystroke**, and prepare lowercase search text once.
+5. **Batch database writes** during import into one transaction (Code; not measured).
+
+---
+
+## 5. Usability
+
+**Fix soon**
+- Deleting a collection takes one click on "×", with no confirmation or undo (`view.rs:315`).
+- Messages appear in one small, truncated status line and never clear. Add a message area with details.
+- Name the provider that failed, with the reason and a Retry button.
+- Add a loading state that is separate from the empty state.
+- The hover highlight can flicker or vanish when moving between cards (`view.rs:1226`, Code).
+
+**Improve**
+- "Active" and "Enabled" buttons show a state but trigger the opposite. Use switches.
+- "Popular" means little for local and system fonts. Default to A–Z there.
+- "Names", "Headline" and "Pangram" look like plain labels, not buttons.
+- The font overview wraps features three per row and leaves about half the width empty.
+- "Reveal in Folder" doesn't select the file.
+- Add arrow keys, Enter, Space to activate, and visible focus.
+- Remember window size and position.
+
+---
+
+## 6. Missing features
+
+Most are already on the roadmap in `PLAN.md`. Suggested order by everyday value:
+
+1. Uninstall a font (moves to the recycle bin)
+2. Collision and update dialog
+3. Drag and drop onto the window
+4. Watch the inbox while the app is open
+5. Activate a whole collection; select several fonts
+6. Rename collections; change the library folder in Settings
+7. Filter by language or by a text such as `äöüß€`
+8. Paragraph preview with line height and letter spacing; side-by-side comparison
+9. Export a collection with its licenses
+10. WOFF/WOFF2 import and release packages
+
+---
+
+## 7. Architecture and tests
+
+- **Duplicate logic.** `sync_provider`, `install_offer`, `filter_catalog` and the core full-text search exist, but the GUI uses its own versions in `runtime.rs`. Move install and sync into one shared service; a CLI would need it too.
+- **Very large files.** `view.rs` (3,041 lines) and `state.rs` (2,546) should be split by screen. Do this alongside the changes that touch them, not as a separate rewrite.
+- **Errors need structure.** Use one `Issue { severity, source, message, action }` type instead of `unwrap_or_default()` and dropped results.
+- **Provider tests use outdated samples,** which is why the Fontshare failure went unnoticed. Save real responses as fixtures and run a scheduled live check.
+- **Missing tests:** skipped inbox files, malformed state, missing library, updated files, partial OS failures.
+- **No CI.** Add Windows and Linux builds with tests, clippy and UI snapshots.
+
+---
+
+## 8. Proposed order
+
+| Phase | Content | Done when |
+|---|---|---|
+| **1. Safety** (done) | 1.1–1.6, 2.9–2.12 | Every reproduced case is a passing regression test |
+| **2. Online sources** | 2.1–2.8, preview failures, provider errors in the UI | All 6 providers load live; a 134 MB install works with progress |
+| **3. Speed and correctness** | Staged startup, search, render order, 2.14, 2.15 | Library visible before the system scan ends; search update under 8 ms |
+| **4. Everyday workflow** | Uninstall, 2.13, drag and drop, inbox watcher, collection activation, section 5 | Each works end to end, with snapshots reviewed |
+| **5. Extras** | Rest of section 6, CI, packaging | Per feature |
+
+CI can start with phase 1, since it protects everything after it.
+
+## 9. Decisions
+
+All four recommendations were accepted on 2026-12-26.
+
+| Question | Decision |
+|---|---|
+| What happens to inbox files yafa can't import? | Move to `inbox/_skipped/`, never delete |
+| How should fonts with unknown licenses appear online? | Hidden by "Commercial-safe", labelled "Unknown" |
+| Which Nerd Font variants should install by default? | Only the standard one; Mono and Propo optional |
+| What should uninstall do? | Move to the recycle bin after confirmation |
+
+## 10. Phase 1: what changed
+
+| # | Now |
+|---|---|
+| 1.1 | An inbox item is deleted only when everything in it is safely in the library. Anything else moves to `inbox/_skipped/`, and the app shows why. Files still being copied are left alone. |
+| 1.2 | A file counts as a duplicate only if an identical copy is still on disk. |
+| 1.3 | An unreadable `yafa.toml` puts the library on hold: nothing is saved and active fonts stay as they are. The app offers "Check again", "Restore backup" and "Start fresh". Up to 20 versions are kept in the cache folder. |
+| 1.4 | Activations of missing fonts are kept and listed. A missing or suddenly empty library also goes on hold. |
+| 1.5 | Links are parsed, limited to `http`/`https`, and opened without a command shell. |
+| 1.6 | Restrictive wording always wins, license IDs are matched exactly, and unknown stays unknown. New kind "Open source" for Google Fonts and less common open licenses. |
+| 2.9 | Errors are handled per file and listed in the app. |
+| 2.10 | A rejected font no longer stops the others; failures are listed by name. |
+| 2.11 | "Commercial-safe" applies to online fonts only. Local fonts show "License unknown" or "Personal use only". |
+| 2.12 | Changed files replace the active copy. If an app has the old copy locked, yafa retries at the next sync. |
+
+**Also fixed, not in the original findings:** clicking something that saves (such as a favorite) before the library had finished loading replaced `yafa.toml` with an empty one. Saving now waits for the library. `yafa.toml` and font files are also written atomically (part of section 3).
+
+**Not covered:** the Linux code compiles with its tests but has not been run on Linux.

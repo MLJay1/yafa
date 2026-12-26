@@ -67,15 +67,19 @@ fn reconciles_adversarial_zip_with_dedupe_and_cleanup() {
     ]);
 
     let zip_path = paths.inbox.join("bundle.zip");
-    fs::write(&zip_path, &zip_bytes).unwrap();
+    common::write_settled(&zip_path, &zip_bytes);
 
     let mut db = CacheDb::open(&paths.cache_db).unwrap();
     let mut state = YafaState::default();
 
     let report = reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
 
-    // Clean inbox after successful ingest.
+    // The archive also holds files that were not imported, so it is set aside, not deleted.
     assert!(!zip_path.exists());
+    assert_eq!(
+        fs::read(paths.inbox.join("_skipped").join("bundle.zip")).unwrap(),
+        zip_bytes
+    );
     // Zip slip path must not exist outside library.
     assert!(!paths.library.join("evil.ttf").exists());
     assert!(!tmp.path().join("evil.ttf").exists());
@@ -223,7 +227,7 @@ fn handles_filename_collisions_under_prompt_skip_and_overwrite() {
 }
 
 #[test]
-fn deletion_prunes_sqlite_fts_and_stale_active_entries() {
+fn deletion_prunes_sqlite_fts_but_keeps_active_entries() {
     let tmp = TempDir::new().unwrap();
     let paths = test_paths(&tmp);
     paths.ensure_dirs().unwrap();
@@ -248,9 +252,9 @@ fn deletion_prunes_sqlite_fts_and_stale_active_entries() {
     let report = reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
     assert_eq!(report.removed_files, vec!["temporary-serif/TempSerif.ttf"]);
     assert_eq!(report.removed_families, vec!["temporary-serif"]);
-    assert!(report.state_modified);
-    assert_eq!(report.removed_active_entries, vec!["temporary-serif"]);
-    assert!(!state.active.contains_key("temporary-serif"));
+    assert!(!report.state_modified);
+    assert_eq!(report.missing_active_entries, vec!["temporary-serif"]);
+    assert!(state.active.contains_key("temporary-serif"));
     assert!(db.list_all_families().unwrap().is_empty());
 }
 
@@ -299,4 +303,32 @@ fn reconcile_respects_activate_on_install_preference_and_syncs_custom_tags() {
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].slug, "auto-active-sans");
+}
+
+#[test]
+fn fontshare_license_file_is_recognized_and_kept() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+    let font = build_test_font(&TestFontSpec::default().with_family("Clash Test"));
+    let zip_bytes = build_zip(&[
+        ("Clash_Complete/Fonts/OTF/Clash.otf", &font),
+        (
+            "Clash_Complete/License/FFL.txt",
+            b"Fontshare\n\nITF Free Font License (FFL)\nVersion 2.0\n\nNotice to User\n\n\
+              Indian Type Foundry designs, produces and distributes font software",
+        ),
+    ]);
+    let zip_path = paths.inbox.join("clash.zip");
+    common::write_settled(&zip_path, &zip_bytes);
+
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+
+    let manifest = FamilyManifest::load(&paths.family_manifest("clash-test")).unwrap();
+    assert_eq!(manifest.license, LicenseKind::ItfFree);
+    assert!(paths.family_dir("clash-test").join("FFL.txt").exists());
+    // Everything in the archive was imported, so nothing is left to set aside.
+    assert!(!paths.inbox.join("_skipped").join("clash.zip").exists());
 }

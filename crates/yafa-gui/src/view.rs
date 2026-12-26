@@ -7,10 +7,13 @@ use iced::widget::{
     stack, text, text_input,
 };
 use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
-use yafa_core::{ActiveMode, ActiveSelection, FormatPreference, LicenseKind};
+use yafa_core::{
+    ActiveMode, ActiveSelection, FormatPreference, IssueSeverity, LibraryProblem, LicenseKind,
+};
 use yafa_os::SystemFontOrigin;
 use yafa_sources::{ALL_PROVIDERS, LocalStatus, ProviderTagSupport};
 
+use crate::library::describe_problem;
 use crate::state::{
     AppState, CanvasTheme, CardPreviewState, DrawerState, FontCardItem, MAX_FONT_SIZE_PX,
     MIN_FONT_SIZE_PX, Message, NavView, SamplePreset, Screen, SortOrder, SystemOriginFilter,
@@ -145,7 +148,15 @@ fn view_workspace<'a>(
         card_preview_handle,
     );
 
-    let center_pane = column![controls, meta_bar, grid]
+    let center_pane = column![controls, meta_bar]
+        .push(
+            state
+                .library_problem
+                .as_ref()
+                .map(|p| view_library_problem(state, p)),
+        )
+        .push(view_library_issues(state))
+        .push(grid)
         .width(Length::Fill)
         .height(Length::Fill);
 
@@ -177,6 +188,166 @@ fn view_workspace<'a>(
     }
 
     root_layers.into()
+}
+
+/// Explains why the library is on hold and offers the ways out.
+fn view_library_problem<'a>(state: &'a AppState, problem: &LibraryProblem) -> Element<'a, Message> {
+    let (title, detail) = describe_problem(problem);
+    let mut actions = row![small_btn("Check again", Message::CheckLibraryAgain, true)].spacing(8);
+
+    if state.confirm_start_fresh {
+        actions = row![
+            text("Favorites, collections and active fonts will be reset. The old file is kept.")
+                .size(12)
+                .color(WARN_AMBER),
+            small_btn("Reset", Message::StartFresh, true),
+            small_btn("Cancel", Message::AskStartFresh(false), false),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+    } else if matches!(problem, LibraryProblem::LibraryEmpty { .. }) {
+        actions = actions.push(small_btn(
+            "It's meant to be empty",
+            Message::AcceptEmptyLibrary,
+            false,
+        ));
+    } else {
+        if let Some(age) = &state.backup_age
+            && !matches!(problem, LibraryProblem::FolderMissing { .. })
+        {
+            actions = actions.push(small_btn(
+                format!("Restore backup ({age})"),
+                Message::RestoreStateBackup,
+                false,
+            ));
+        }
+        actions = actions.push(small_btn(
+            "Start fresh…",
+            Message::AskStartFresh(true),
+            false,
+        ));
+    }
+
+    notice_panel(
+        column![
+            text(title).size(14).color(WARN_AMBER),
+            text(detail).size(12).color(TEXT_PRIMARY),
+            actions,
+        ]
+        .spacing(10),
+        WARN_AMBER,
+    )
+}
+
+/// One-line summary of import and activation notes, expandable to the full list.
+fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
+    let missing = state.missing_active.len();
+    let total = state.library_issues.len() + usize::from(missing > 0);
+    if total == 0 {
+        return None;
+    }
+    let has_warning = missing > 0
+        || state
+            .library_issues
+            .iter()
+            .any(|i| i.severity == IssueSeverity::Warning);
+    let accent = if has_warning { WARN_AMBER } else { HAIRLINE };
+
+    let summary = row![
+        text(format!(
+            "{total} note{} about your library",
+            if total == 1 { "" } else { "s" }
+        ))
+        .size(12)
+        .color(if has_warning {
+            WARN_AMBER
+        } else {
+            TEXT_PRIMARY
+        }),
+        space::horizontal(),
+        small_btn(
+            if state.show_issue_details {
+                "Hide"
+            } else {
+                "Details"
+            },
+            Message::ToggleIssueDetails,
+            false,
+        ),
+        small_btn("Dismiss", Message::DismissIssues, false),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut content = column![summary].spacing(10);
+    if state.show_issue_details {
+        let mut list = column![].spacing(8).padding(Padding::ZERO.right(14));
+        if missing > 0 {
+            list = list.push(
+                row![
+                    column![
+                        text("Active fonts not in the library")
+                            .size(12)
+                            .color(TEXT_PRIMARY),
+                        text(format!(
+                            "{}. They are activated again as soon as the files are back.",
+                            state.missing_active.join(", ")
+                        ))
+                        .size(12)
+                        .color(TEXT_MUTED),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    small_btn("Forget them", Message::ForgetMissingFonts, false),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        for issue in &state.library_issues {
+            list = list.push(
+                column![
+                    text(&issue.subject).size(12).color(TEXT_PRIMARY),
+                    text(&issue.detail).size(12).color(TEXT_MUTED),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            );
+        }
+        content = content.push(container(scrollable(list)).max_height(200));
+    }
+    Some(notice_panel(content, accent))
+}
+
+fn notice_panel<'a>(
+    content: impl Into<Element<'a, Message>>,
+    accent: Color,
+) -> Element<'a, Message> {
+    container(content)
+        .width(Length::Fill)
+        .padding([10, 16])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(BG_SURFACE)),
+            border: hairline_border(accent),
+            ..Default::default()
+        })
+        .into()
+}
+
+fn small_btn<'a>(
+    label: impl text::IntoFragment<'a>,
+    message: Message,
+    primary: bool,
+) -> Element<'a, Message> {
+    let color = if primary { INK_DARK } else { TEXT_PRIMARY };
+    let btn = button(text(label).size(12).color(color).wrapping(Wrapping::None))
+        .padding([5, 12])
+        .on_press(message);
+    if primary {
+        btn.style(cream_btn_style()).into()
+    } else {
+        btn.style(ghost_btn_style(false)).into()
+    }
 }
 
 fn view_sidebar(state: &AppState) -> Element<'_, Message> {
@@ -502,13 +673,10 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         ..Default::default()
     });
 
-    let is_system_only_view = state.active_view == NavView::System
-        && !state.favorites_only
-        && state.selected_collection.is_none();
     let safe_active = state.commercial_safe_only;
-    let safe_btn: Element<'a, Message> = if is_system_only_view {
+    let safe_btn: Element<'a, Message> = if !state.license_filter_applies() {
         container(
-            text("Licenses N/A")
+            text("All licenses")
                 .size(11)
                 .color(TEXT_MUTED)
                 .wrapping(Wrapping::None),
@@ -982,10 +1150,15 @@ fn view_grid<'a>(
             column![
                 text(title).size(18).color(TEXT_PRIMARY),
                 text(subtitle).size(12).color(TEXT_MUTED),
-                button(text(cta_label).size(12).color(INK_DARK).wrapping(Wrapping::None))
-                    .padding([8, 18])
-                    .on_press(cta_msg)
-                    .style(cream_btn_style()),
+                button(
+                    text(cta_label)
+                        .size(12)
+                        .color(INK_DARK)
+                        .wrapping(Wrapping::None)
+                )
+                .padding([8, 18])
+                .on_press(cta_msg)
+                .style(cream_btn_style()),
             ]
             .spacing(10)
             .align_x(Alignment::Center),
@@ -1148,8 +1321,7 @@ fn view_card<'a>(
     .on_press(Message::OpenDrawer(card.id.clone()))
     .interaction(Interaction::Pointer);
 
-    let has_preview_source =
-        card.local_preview_path.is_some() || card.online_preview_url.is_some();
+    let has_preview_source = card.local_preview_path.is_some() || card.online_preview_url.is_some();
     let preview_content: Element<'a, Message> = if let Some(handle) = cached_handle {
         image(handle.clone())
             .height(Length::Fixed((preview_h - 4.0).max(20.0)))
@@ -1191,7 +1363,10 @@ fn view_card<'a>(
     let foundry_text = match card.foundry.as_deref().or(card.designer.as_deref()) {
         Some(f) if !f.trim().is_empty() => format!("By {}", truncate_label(f, max_foundry_chars)),
         _ if card.source_view == NavView::System => String::new(),
-        _ => format!("By {}", truncate_label(&card.source_name, max_foundry_chars)),
+        _ => format!(
+            "By {}",
+            truncate_label(&card.source_name, max_foundry_chars)
+        ),
     };
 
     let is_installing = state.installing_slugs.contains(&card.slug);
@@ -1205,8 +1380,10 @@ fn view_card<'a>(
             .color(meta_color)
             .wrapping(Wrapping::None),
         space::horizontal(),
-        action_btn,
     ]
+    .push(license_warning(card))
+    .push(action_btn)
+    .spacing(10)
     .align_y(Alignment::Center);
 
     let inner = container(
@@ -1227,6 +1404,23 @@ fn view_card<'a>(
         .on_enter(Message::CardHovered(Some(card.id.clone())))
         .on_exit(Message::CardHovered(None))
         .into()
+}
+
+/// Marks fonts that may not be free for commercial work. OS fonts carry no license data.
+fn license_warning<'a>(card: &FontCardItem) -> Option<Element<'a, Message>> {
+    let label = match card.license {
+        _ if card.source_view == NavView::System => return None,
+        LicenseKind::Unknown => "License unknown",
+        LicenseKind::PersonalOnly => "Personal use only",
+        _ => return None,
+    };
+    Some(
+        text(label)
+            .size(11)
+            .color(WARN_AMBER)
+            .wrapping(Wrapping::None)
+            .into(),
+    )
 }
 
 fn build_card_action<'a>(
@@ -1351,8 +1545,7 @@ fn view_compact_row<'a>(
     .on_press(Message::OpenDrawer(card.id.clone()))
     .interaction(Interaction::Pointer);
 
-    let has_preview_source =
-        card.local_preview_path.is_some() || card.online_preview_url.is_some();
+    let has_preview_source = card.local_preview_path.is_some() || card.online_preview_url.is_some();
     let preview_content: Element<'a, Message> = if let Some(handle) = cached_handle {
         image(handle.clone())
             .height(Length::Fixed(specimen_h))
@@ -1403,6 +1596,7 @@ fn view_compact_row<'a>(
     let action_btn = build_card_action(card, is_installing, is_hovered, meta_color);
 
     let right_meta = row![
+        container(license_warning(card).unwrap_or_else(|| space::horizontal().width(0).into())),
         container(
             text(style_txt)
                 .size(11)
@@ -1489,10 +1683,13 @@ fn view_active_compact_preview_row<'a>(
     if preview.styles.len() > 1 {
         controls = controls.push(
             button(
-                text(format!("{} ◄", truncate_label(preview.active_style_label(), 12)))
-                    .size(11)
-                    .color(fg)
-                    .wrapping(Wrapping::None),
+                text(format!(
+                    "{} ◄",
+                    truncate_label(preview.active_style_label(), 12)
+                ))
+                .size(11)
+                .color(fg)
+                .wrapping(Wrapping::None),
             )
             .height(Length::Fixed(24.0))
             .padding([2, 6])
@@ -2922,6 +3119,7 @@ fn license_label(kind: LicenseKind) -> &'static str {
         LicenseKind::Mit => "MIT",
         LicenseKind::ItfFree => "ITF Free Font License",
         LicenseKind::PublicDomain => "Public Domain / CC0",
+        LicenseKind::OpenSource => "Open source (see license)",
         LicenseKind::CommercialFree => "Commercial Free",
         LicenseKind::PersonalOnly => "Personal Use Only",
         LicenseKind::Unknown => "Unknown",

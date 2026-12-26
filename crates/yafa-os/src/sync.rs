@@ -2,10 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use yafa_core::{ActiveMode, ActiveSelection, CacheDb, FontFormat, YafaPaths, YafaState};
+use yafa_core::{
+    ActiveMode, ActiveSelection, CacheDb, FontFormat, YafaPaths, YafaState, parse_font_file,
+};
 
-use crate::error::Result;
-use crate::types::{ActivationTarget, OsFontManager, SyncReport};
+use crate::error::{OsError, Result};
+use crate::types::{ActivationFailure, ActivationTarget, OsFontManager, SyncReport};
 
 /// Attempts to delete previously locked active font copies recorded in `cache.db`'s
 /// `pending_cleanup` table. Returns how many entries were cleared.
@@ -40,6 +42,9 @@ pub fn process_pending_cleanup(db: &CacheDb) -> Result<usize> {
 
 /// Reconciles OS-active fonts managed by `yafa` to match the declarative `state.active`
 /// list in `YafaFonts/yafa.toml`.
+///
+/// Fails without touching any font if the library folder is unavailable: "no library" must
+/// not be read as "no fonts wanted".
 pub fn sync_active_fonts(
     manager: &dyn OsFontManager,
     paths: &YafaPaths,
@@ -47,6 +52,7 @@ pub fn sync_active_fonts(
     state: &YafaState,
 ) -> Result<SyncReport> {
     let mut report = SyncReport::default();
+    fs::read_dir(&paths.library).map_err(|e| OsError::io(&paths.library, e))?;
 
     // Resolve desired active `(family_slug, filename)` -> `ActivationTarget`.
     let mut desired: BTreeMap<(String, String), ActivationTarget> = BTreeMap::new();
@@ -120,11 +126,16 @@ pub fn sync_active_fonts(
         current_map
     };
 
-    let to_activate: Vec<ActivationTarget> = desired
-        .iter()
-        .filter(|(key, _)| !current_map.contains_key(*key) || reactivated_from_pending.contains(*key))
-        .map(|(_, target)| target.clone())
-        .collect();
+    let mut to_activate: Vec<ActivationTarget> = Vec::new();
+    let mut outdated: Vec<ActivationTarget> = Vec::new();
+    for (key, target) in &desired {
+        match current_map.get(key) {
+            Some(_) if reactivated_from_pending.contains(key) => to_activate.push(target.clone()),
+            Some(active) if !manager.is_up_to_date(target, active) => outdated.push(target.clone()),
+            Some(_) => {}
+            None => to_activate.push(target.clone()),
+        }
+    }
 
     let to_deactivate: Vec<(String, String)> = current_map
         .keys()
@@ -132,14 +143,52 @@ pub fn sync_active_fonts(
         .cloned()
         .collect();
 
+    // Replace copies whose library file changed, but only with a file that is a usable font.
+    outdated.retain(|target| match parse_font_file(&target.source_path) {
+        Ok(_) => true,
+        Err(err) => {
+            report.failures.push(failure(
+                target,
+                format!("the new version can't be used, so the old one stays active ({err})"),
+            ));
+            false
+        }
+    });
+    if !outdated.is_empty() {
+        let keys: Vec<(String, String)> = outdated
+            .iter()
+            .map(|t| (t.family_slug.clone(), t.filename.clone()))
+            .collect();
+        let removed = manager.deactivate_fonts(&keys)?;
+        // A copy locked by an open app is still the old version. It is re-registered below
+        // and picked up again by the next sync, so it must not be queued for deletion.
+        let mut locked = 0;
+        for target in &outdated {
+            let suffix = Path::new(&target.family_slug).join(&target.filename);
+            if removed.pending_cleanup.iter().any(|p| p.ends_with(&suffix)) {
+                locked += 1;
+                report.failures.push(failure(
+                    target,
+                    "in use by another app; the new version is activated once that app is closed"
+                        .into(),
+                ));
+            }
+        }
+        report.updated = outdated.len() - locked;
+        report.failures.extend(removed.failed);
+        to_activate.extend(outdated);
+    }
+
     if !to_activate.is_empty() {
         let act = manager.activate_fonts(&to_activate)?;
         report.activated = act.activated.len();
+        report.failures.extend(act.failed);
     }
 
     if !to_deactivate.is_empty() {
         let deact = manager.deactivate_fonts(&to_deactivate)?;
         report.deactivated = deact.deactivated.len();
+        report.failures.extend(deact.failed);
         for locked in deact.pending_cleanup {
             db.add_pending_cleanup(&locked.to_string_lossy())?;
             report.pending_cleanup_recorded += 1;
@@ -147,6 +196,27 @@ pub fn sync_active_fonts(
     }
 
     Ok(report)
+}
+
+fn failure(target: &ActivationTarget, reason: String) -> ActivationFailure {
+    ActivationFailure {
+        family_slug: target.family_slug.clone(),
+        filename: target.filename.clone(),
+        reason,
+    }
+}
+
+/// Compares two files by content, skipping the read when size and modification time agree.
+/// (Copying a file keeps its modification time on Windows.)
+pub(crate) fn files_match(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (meta_a, meta_b) = (fs::metadata(a)?, fs::metadata(b)?);
+    if meta_a.len() != meta_b.len() {
+        return Ok(false);
+    }
+    if meta_a.modified()? == meta_b.modified()? {
+        return Ok(true);
+    }
+    Ok(fs::read(a)? == fs::read(b)?)
 }
 
 pub(crate) fn remove_dir_if_empty(dir: &Path) -> std::io::Result<()> {

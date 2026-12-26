@@ -4,11 +4,14 @@
 pub mod config;
 pub mod db;
 pub mod error;
+mod fsutil;
 pub mod ingest;
+mod license;
 pub mod metadata;
 pub mod model;
 pub mod paths;
 pub mod reconcile;
+pub mod state_guard;
 
 pub use config::{
     ActiveMode, ActiveSelection, AppConfig, FamilyManifest, UserPreferences, YafaState,
@@ -19,7 +22,7 @@ pub use db::{
 };
 pub use error::{Result, YafaError};
 pub use ingest::{
-    CollisionPolicy, FamilyCollision, IngestNotice, IngestReport, ingest_path,
+    CollisionPolicy, FamilyCollision, IngestNotice, IngestReport, KnownFonts, ingest_path,
     ingest_path_with_origin,
 };
 pub use metadata::{parse_font_bytes, parse_font_file};
@@ -28,4 +31,11 @@ pub use model::{
     StyleDedupeKey, normalize_tag, slugify_family,
 };
 pub use paths::{YafaPaths, default_cache_dir, default_config_file, default_library_root};
-pub use reconcile::{ReconcileReport, reconcile_startup};
+pub use reconcile::{
+    IssueSeverity, LibraryIssue, ReconcileOptions, ReconcileReport, SKIPPED_DIR_NAME,
+    reconcile_library, reconcile_startup,
+};
+pub use state_guard::{
+    LibraryProblem, StateBackup, latest_state_backup, open_library_state, record_state_backup,
+    replace_library_state,
+};

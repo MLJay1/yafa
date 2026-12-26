@@ -13,8 +13,8 @@ use yafa_core::{FontFormat, parse_font_file};
 use crate::error::{OsError, Result};
 use crate::sync::remove_dir_if_empty;
 use crate::types::{
-    ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    SystemFontEntry, SystemFontOrigin,
+    ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
+    OsFontManager, SystemFontEntry, SystemFontOrigin,
 };
 
 /// Linux font activation manager using symlinks under `~/.local/share/fonts/yafa/`
@@ -60,16 +60,22 @@ impl OsFontManager for LinuxFontManager {
 
         for target in targets {
             let family_dir = self.yafa_fonts_dir.join(&target.family_slug);
-            fs::create_dir_all(&family_dir).map_err(|e| OsError::io(&family_dir, e))?;
-
             let link_path = family_dir.join(&target.filename);
             if link_path.symlink_metadata().is_ok() {
                 report.skipped_already_active += 1;
                 continue;
             }
 
-            symlink(&target.source_path, &link_path).map_err(|e| OsError::io(&link_path, e))?;
-            report.activated.push(link_path);
+            let linked = fs::create_dir_all(&family_dir)
+                .and_then(|()| symlink(&target.source_path, &link_path));
+            match linked {
+                Ok(()) => report.activated.push(link_path),
+                Err(err) => report.failed.push(ActivationFailure {
+                    family_slug: target.family_slug.clone(),
+                    filename: target.filename.clone(),
+                    reason: OsError::io(&link_path, err).to_string(),
+                }),
+            }
         }
 
         if !report.activated.is_empty() {
@@ -90,7 +96,14 @@ impl OsFontManager for LinuxFontManager {
             let family_dir = self.yafa_fonts_dir.join(family_slug);
             let link_path = family_dir.join(filename);
             if link_path.symlink_metadata().is_ok() {
-                fs::remove_file(&link_path).map_err(|e| OsError::io(&link_path, e))?;
+                if let Err(err) = fs::remove_file(&link_path) {
+                    report.failed.push(ActivationFailure {
+                        family_slug: family_slug.clone(),
+                        filename: filename.clone(),
+                        reason: OsError::io(&link_path, err).to_string(),
+                    });
+                    continue;
+                }
                 let _ = remove_dir_if_empty(&family_dir);
                 report.deactivated.push(link_path);
                 any_changed = true;
@@ -146,6 +159,11 @@ impl OsFontManager for LinuxFontManager {
         }
 
         Ok(entries)
+    }
+
+    /// Links always show the current library file; only a link to another place is outdated.
+    fn is_up_to_date(&self, target: &ActivationTarget, active: &ManagedActiveFont) -> bool {
+        fs::read_link(&active.active_path).is_ok_and(|to| to == target.source_path)
     }
 
     fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>> {

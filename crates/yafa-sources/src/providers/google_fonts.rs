@@ -128,6 +128,8 @@ struct GfFamily {
     fonts: BTreeMap<String, serde_json::Value>,
     #[serde(default)]
     license: Option<String>,
+    #[serde(rename = "isOpenSource", default)]
+    is_open_source: bool,
     #[serde(default)]
     popularity: Option<u32>,
     #[serde(rename = "dateAdded", default)]
@@ -243,13 +245,14 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         let license = fam
             .license
             .as_deref()
-            .map(LicenseKind::infer_from_text)
-            .unwrap_or(LicenseKind::Ofl);
-        let license = if license == LicenseKind::Unknown {
-            LicenseKind::Ofl
-        } else {
-            license
-        };
+            .map(LicenseKind::from_spdx)
+            // The catalog no longer names the license, only that the family is open source.
+            // The exact license is read from the bundled license file on install.
+            .unwrap_or(if fam.is_open_source {
+                LicenseKind::OpenSource
+            } else {
+                LicenseKind::Unknown
+            });
 
         // Google Fonts' real downloadable manifest endpoint (the legacy /download?family= returns HTML).
         let download_url = Some(format!(

@@ -29,10 +29,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use yafa_core::{FontFormat, parse_font_file};
 
 use crate::error::{OsError, Result};
-use crate::sync::remove_dir_if_empty;
+use crate::sync::{files_match, remove_dir_if_empty};
 use crate::types::{
-    ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    SystemFontEntry, SystemFontOrigin,
+    ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
+    OsFontManager, SystemFontEntry, SystemFontOrigin,
 };
 
 pub const DEFAULT_FONTS_REG_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
@@ -99,6 +99,62 @@ impl WindowsFontManager {
         format!("{label} ({format_tag}) [yafa]")
     }
 
+    /// Copies, registers and loads one font. Returns `None` if it was already active.
+    /// Leaves no partial copy or registry value behind on failure.
+    fn activate_one(
+        &self,
+        hkey: HKEY,
+        target: &ActivationTarget,
+        existing_reg_paths: &HashSet<String>,
+    ) -> Result<Option<PathBuf>> {
+        let family_dir = self.yafa_fonts_dir.join(&target.family_slug);
+        fs::create_dir_all(&family_dir).map_err(|e| OsError::io(&family_dir, e))?;
+
+        let active_path = family_dir.join(&target.filename);
+        let was_present = active_path.exists();
+        if was_present && existing_reg_paths.contains(&normalize_win_path(&active_path)) {
+            return Ok(None);
+        }
+
+        let discard_new_copy = || {
+            if !was_present {
+                let _ = fs::remove_file(&active_path);
+                let _ = remove_dir_if_empty(&family_dir);
+            }
+        };
+
+        // A copy left over from a locked deactivation may be outdated. If it is still locked,
+        // keep using it; the next sync notices the difference and tries again.
+        let needs_copy =
+            !was_present || !files_match(&target.source_path, &active_path).unwrap_or(true);
+        if needs_copy
+            && let Err(err) = fs::copy(&target.source_path, &active_path)
+            && !was_present
+        {
+            discard_new_copy();
+            return Err(OsError::io(&active_path, err));
+        }
+
+        let value_name = Self::registry_value_name(target);
+        if let Err(err) = set_reg_sz(hkey, &value_name, &active_path.to_string_lossy()) {
+            discard_new_copy();
+            return Err(err);
+        }
+
+        let wide_path = to_wide_null(&active_path);
+        let added = unsafe { AddFontResourceW(wide_path.as_ptr()) };
+        if added == 0 {
+            let wide_name = to_wide_null(&value_name);
+            unsafe {
+                RegDeleteValueW(hkey, wide_name.as_ptr());
+            }
+            discard_new_copy();
+            return Err(OsError::Config("Windows rejected this font file".into()));
+        }
+
+        Ok(Some(active_path))
+    }
+
     fn remove_registry_entries_for_path(&self, active_path: &Path) -> Result<()> {
         let target_norm = normalize_win_path(active_path);
         let Some(hkey) = open_reg_key(
@@ -153,50 +209,15 @@ impl OsFontManager for WindowsFontManager {
             .collect();
 
         for target in targets {
-            let family_dir = self.yafa_fonts_dir.join(&target.family_slug);
-            fs::create_dir_all(&family_dir).map_err(|e| OsError::io(&family_dir, e))?;
-
-            let active_path = family_dir.join(&target.filename);
-            let norm_active = normalize_win_path(&active_path);
-            let file_already_present = active_path.exists();
-
-            if file_already_present && existing_reg_paths.contains(&norm_active) {
-                report.skipped_already_active += 1;
-                continue;
+            match self.activate_one(hkey, target, &existing_reg_paths) {
+                Ok(Some(active_path)) => report.activated.push(active_path),
+                Ok(None) => report.skipped_already_active += 1,
+                Err(err) => report.failed.push(ActivationFailure {
+                    family_slug: target.family_slug.clone(),
+                    filename: target.filename.clone(),
+                    reason: err.to_string(),
+                }),
             }
-
-            if !file_already_present {
-                fs::copy(&target.source_path, &active_path)
-                    .map_err(|e| OsError::io(&active_path, e))?;
-            }
-
-            let value_name = Self::registry_value_name(target);
-            let value_data = active_path.to_string_lossy().into_owned();
-            if let Err(err) = set_reg_sz(hkey, &value_name, &value_data) {
-                if !file_already_present {
-                    let _ = fs::remove_file(&active_path);
-                }
-                return Err(err);
-            }
-
-            let wide_path = to_wide_null(&active_path);
-            let added = unsafe { AddFontResourceW(wide_path.as_ptr()) };
-            if added == 0 {
-                // Roll back registry entry & newly copied file if Windows rejected the font.
-                let wide_name = to_wide_null(&value_name);
-                unsafe {
-                    RegDeleteValueW(hkey, wide_name.as_ptr());
-                }
-                if !file_already_present {
-                    let _ = fs::remove_file(&active_path);
-                }
-                return Err(OsError::Win32 {
-                    operation: "AddFontResourceW",
-                    code: 0,
-                });
-            }
-
-            report.activated.push(active_path);
         }
 
         if !report.activated.is_empty() {
@@ -221,7 +242,13 @@ impl OsFontManager for WindowsFontManager {
             unsafe {
                 RemoveFontResourceW(wide_path.as_ptr());
             }
-            self.remove_registry_entries_for_path(&active_path)?;
+            if let Err(err) = self.remove_registry_entries_for_path(&active_path) {
+                report.failed.push(ActivationFailure {
+                    family_slug: family_slug.clone(),
+                    filename: filename.clone(),
+                    reason: err.to_string(),
+                });
+            }
 
             if active_path.exists() {
                 match fs::remove_file(&active_path) {

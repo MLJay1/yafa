@@ -17,7 +17,8 @@ use iced_runtime::core::mouse;
 use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
-    AxisInfo, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LicenseKind, YafaPaths,
+    AxisInfo, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LibraryIssue, LibraryProblem,
+    LicenseKind, YafaPaths,
 };
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
@@ -87,7 +88,11 @@ fn render_handles_for_state(
 
     let glyph_handle = state.drawer.as_ref().and_then(|d| {
         let path = d.effective_local_path()?;
-        let grp = d.inspection.as_ref()?.charset_groups.get(d.selected_charset_idx)?;
+        let grp = d
+            .inspection
+            .as_ref()?
+            .charset_groups
+            .get(d.selected_charset_idx)?;
         render_handle(font_renderer, &path, &grp.sample, 28.0, fg, bg)
     });
 
@@ -199,8 +204,12 @@ fn build_demo_state() -> AppState {
             updated_at: 200,
         },
     ];
-    state.local_preview_files.insert("open-sans".into(), opensans.clone());
-    state.local_preview_files.insert("jetbrains-mono".into(), jb.clone());
+    state
+        .local_preview_files
+        .insert("open-sans".into(), opensans.clone());
+    state
+        .local_preview_files
+        .insert("jetbrains-mono".into(), jb.clone());
     state.local_files_by_family.insert(
         "open-sans".into(),
         vec![IndexedFontFile {
@@ -344,12 +353,8 @@ async fn render_headless_ui_snapshots() {
 
     // 4. Font Overview modal (with real inspected features + charset)
     apply_message(&mut state, Message::OpenDrawer("system:open-sans".into()));
-    if let Some(path) = state
-        .drawer
-        .as_ref()
-        .and_then(|d| d.effective_local_path())
-        && let Ok(insp) =
-            font_renderer.inspect_from_path(&path.to_string_lossy(), &path, 0)
+    if let Some(path) = state.drawer.as_ref().and_then(|d| d.effective_local_path())
+        && let Ok(insp) = font_renderer.inspect_from_path(&path.to_string_lossy(), &path, 0)
     {
         apply_message(
             &mut state,
@@ -379,4 +384,52 @@ async fn render_headless_ui_snapshots() {
         1320,
         860,
     );
+
+    // 6. Library on hold: unreadable yafa.toml with a backup available
+    let library_file = PathBuf::from(r"C:\Users\Demo\YafaFonts\yafa.toml");
+    let mut state = build_demo_state();
+    state.library_problem = Some(LibraryProblem::StateUnreadable {
+        path: library_file,
+        reason: "TOML parse error".into(),
+    });
+    state.backup_age = Some("2 hours ago".into());
+    let mut capture = |state: &AppState, name: &str| {
+        capture_state_png(
+            &mut renderer,
+            &font_renderer,
+            state,
+            &out_dir.join(name),
+            1320,
+            860,
+        );
+    };
+    capture(&state, "06_library_problem.png");
+
+    // 7. Same, asking before everything is reset
+    apply_message(&mut state, Message::AskStartFresh(true));
+    capture(&state, "07_start_fresh_confirm.png");
+
+    // 8. Import notes (collapsed, then expanded) and license warnings on local fonts
+    let mut state = build_demo_state();
+    state.local_families[1].license = LicenseKind::Unknown;
+    state.rebuild_filtered_cards();
+    state.library_issues = vec![
+        LibraryIssue::info(
+            "clash-display.zip",
+            "Imported 7 font file(s). Not imported: Fonts/WEB/css/clash-display.css, \
+             Fonts/WEB/README.md, Fonts/WEB/fonts/ClashDisplay-Bold.eot and 21 more. \
+             Moved to inbox/_skipped.",
+        ),
+        LibraryIssue::warning(
+            "invoice.pdf",
+            "No installable fonts found. Not imported: invoice.pdf. Moved to inbox/_skipped.",
+        ),
+    ];
+    state.missing_active = vec!["merriweather".into()];
+    capture(&state, "08_library_notes.png");
+    apply_message(&mut state, Message::ToggleIssueDetails);
+    capture(&state, "09_library_notes_expanded.png");
+    apply_message(&mut state, Message::DismissIssues);
+    apply_message(&mut state, Message::SetCompactList(true));
+    capture(&state, "10_library_compact_license.png");
 }

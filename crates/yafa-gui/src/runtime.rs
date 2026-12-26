@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,10 +11,10 @@ use iced::widget::{Id, image, operation};
 use iced::{Element, Subscription, Task, Theme};
 use tokio::sync::Semaphore;
 use yafa_core::{
-    AppConfig, CacheDb, CollisionPolicy, FamilySummary, IndexedFontFile, YafaPaths, YafaState,
-    default_config_file, default_library_root, reconcile_startup,
+    AppConfig, CacheDb, CollisionPolicy, YafaPaths, default_config_file, default_library_root,
+    open_library_state, reconcile_startup,
 };
-use yafa_os::{OsFontManager, PlatformFontManager, sync_active_fonts};
+use yafa_os::{OsFontManager, PlatformFontManager, open_web_url, sync_active_fonts};
 use yafa_render::{FontRenderer, RenderRequest};
 use yafa_sources::{
     DEFAULT_CATALOG_TTL_SECS, FontProvider, FontSquirrelProvider, FontshareProvider,
@@ -24,8 +23,10 @@ use yafa_sources::{
     download_offer_bundle, ingest_downloaded_bundle, load_merged_catalog,
 };
 
+use crate::library::{LoadOptions, describe_problem, load_library, recover_library};
 use crate::state::{
-    AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, SpecimenBitmap, apply_message,
+    AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, Screen, SpecimenBitmap,
+    apply_message,
 };
 use crate::theme::app_theme;
 use crate::view;
@@ -64,17 +65,18 @@ impl YafaApp {
         let scrollable_id = Id::unique();
 
         let cfg_path = default_config_file().ok();
-        let loaded_cfg = cfg_path
-            .as_deref()
-            .filter(|p| p.exists())
-            .and_then(|p| AppConfig::load(p).ok());
+        let (loaded_cfg, cfg_error) = match cfg_path.as_deref().map(AppConfig::load) {
+            Some(Ok(cfg)) => (Some(cfg), None),
+            Some(Err(err)) if !err.is_not_found() => (None, Some(err)),
+            _ => (None, None),
+        };
 
         let (state, init_effects) = if let Some(cfg) = loaded_cfg {
-            let paths = YafaPaths::from_app_config(&cfg).unwrap_or_else(|_| {
-                YafaPaths::from_roots(cfg.library_path.clone(), PathBuf::from(".yafa-cache"))
-            });
+            let paths = resolve_paths(&cfg);
+            let mut state = AppState::workspace(paths.clone());
+            state.library_loading = true;
             (
-                AppState::workspace(paths.clone()),
+                state,
                 vec![
                     AppEffect::BootstrapLibrary(paths.root),
                     AppEffect::FocusSearchInput,
@@ -84,7 +86,15 @@ impl YafaApp {
             let default_dir = default_library_root()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| "YafaFonts".to_string());
-            (AppState::onboarding(default_dir), Vec::new())
+            let mut state = AppState::onboarding(default_dir);
+            if let (Some(_), Screen::Onboarding { error, .. }) = (cfg_error, &mut state.screen) {
+                *error = Some(
+                    "Your settings file can't be read. If you already have a library, choose its \
+                     folder to keep using it."
+                        .to_string(),
+                );
+            }
+            (state, Vec::new())
         };
 
         let latest_render_epoch = Arc::new(AtomicU64::new(state.render_epoch));
@@ -271,7 +281,7 @@ impl YafaApp {
                 Task::perform(
                     async move {
                         let _guard = lock.lock().await;
-                        tokio::task::spawn_blocking(move || bootstrap_library_sync(root, true))
+                        tokio::task::spawn_blocking(move || open_library(root))
                             .await
                             .expect("bootstrap task panicked")
                     },
@@ -282,14 +292,45 @@ impl YafaApp {
                 let Some(paths) = self.state.paths.clone() else {
                     return Task::none();
                 };
-                let root = paths.root;
                 let lock = Arc::clone(&self.state_sync_lock);
                 Task::perform(
                     async move {
                         let _guard = lock.lock().await;
-                        tokio::task::spawn_blocking(move || bootstrap_library_sync(root, false))
-                            .await
-                            .expect("reload task panicked")
+                        tokio::task::spawn_blocking(move || {
+                            let manager = PlatformFontManager::new().ok();
+                            load_library(
+                                paths,
+                                manager.as_ref().map(|m| m as &dyn OsFontManager),
+                                LoadOptions {
+                                    previously_used: true,
+                                    allow_empty_library: false,
+                                },
+                            )
+                        })
+                        .await
+                        .expect("reload task panicked")
+                    },
+                    |snap| Message::LibraryReloaded(Box::new(snap)),
+                )
+            }
+            AppEffect::RecoverLibrary(recovery) => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let lock = Arc::clone(&self.state_sync_lock);
+                Task::perform(
+                    async move {
+                        let _guard = lock.lock().await;
+                        tokio::task::spawn_blocking(move || {
+                            let manager = PlatformFontManager::new().ok();
+                            recover_library(
+                                paths,
+                                manager.as_ref().map(|m| m as &dyn OsFontManager),
+                                recovery,
+                            )
+                        })
+                        .await
+                        .expect("recovery task panicked")
                     },
                     |snap| Message::LibraryReloaded(Box::new(snap)),
                 )
@@ -443,6 +484,9 @@ impl YafaApp {
                             .map_err(|e| e.to_string())?;
                         let _guard = lock.lock().await;
                         tokio::task::spawn_blocking(move || {
+                            // Never install on top of a state that can't be read and saved.
+                            let mut yafa_state = open_library_state(&paths, true)
+                                .map_err(|p| describe_problem(&p).0.to_string())?;
                             let mut db =
                                 CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
                             let report = ingest_downloaded_bundle(
@@ -454,8 +498,6 @@ impl YafaApp {
                             )
                             .map_err(|e| e.to_string())?;
 
-                            let mut yafa_state =
-                                YafaState::load_or_default(&paths.state_file).unwrap_or_default();
                             // Index newly written font files immediately in cache.db before OS sync.
                             let reconcile = reconcile_startup(
                                 &paths,
@@ -467,17 +509,14 @@ impl YafaApp {
 
                             let mut state_dirty = reconcile.state_modified;
                             let mut activated_count = 0usize;
+                            let mut activation_problem = None;
                             if activate_on_install {
                                 if !report.touched_families.is_empty() {
                                     for fam_slug in &report.touched_families {
                                         yafa_state.set_family_active(fam_slug, true);
                                         state_dirty = true;
                                     }
-                                } else if db
-                                    .get_family_detail(&slug_inner)
-                                    .ok()
-                                    .flatten()
-                                    .is_some()
+                                } else if db.get_family_detail(&slug_inner).ok().flatten().is_some()
                                 {
                                     yafa_state.set_family_active(&slug_inner, true);
                                     state_dirty = true;
@@ -485,7 +524,9 @@ impl YafaApp {
                             }
 
                             if state_dirty {
-                                yafa_state.save(&paths.state_file).map_err(|e| e.to_string())?;
+                                yafa_state
+                                    .save(&paths.state_file)
+                                    .map_err(|e| e.to_string())?;
                             }
 
                             if activate_on_install {
@@ -495,10 +536,15 @@ impl YafaApp {
                                     sync_active_fonts(&manager, &paths, &db, &yafa_state)
                                         .map_err(|e| e.to_string())?;
                                 activated_count = sync_rep.activated;
+                                activation_problem = sync_rep.failure_summary();
                             }
 
                             let count = report.installed_files.len();
-                            if activate_on_install {
+                            if let Some(problem) = activation_problem {
+                                Ok(format!(
+                                    "Installed {count} file(s). Activation failed for {problem}"
+                                ))
+                            } else if activate_on_install {
                                 if activated_count > 0 {
                                     Ok(format!(
                                         "Installed & activated {count} file(s) for '{slug_inner}'."
@@ -540,9 +586,12 @@ impl YafaApp {
                                 .map_err(|e| format!("Failed to open cache DB: {e}"))?;
                             let manager = PlatformFontManager::new()
                                 .map_err(|e| format!("OS font manager error: {e}"))?;
-                            sync_active_fonts(&manager, &paths, &db, &yafa_state)
+                            let report = sync_active_fonts(&manager, &paths, &db, &yafa_state)
                                 .map_err(|e| format!("OS font sync failed: {e}"))?;
-                            Ok::<(), String>(())
+                            match report.failure_summary() {
+                                Some(problem) => Err(format!("Activation failed for {problem}")),
+                                None => Ok(()),
+                            }
                         })
                         .await
                         .map_err(|e| format!("Sync task failed: {e}"))?
@@ -909,10 +958,12 @@ impl YafaApp {
                 let _ = open_in_file_manager(&path);
                 Task::none()
             }
-            AppEffect::OpenExternalUrl(url) => {
-                let _ = open_url(&url);
-                Task::none()
-            }
+            AppEffect::OpenExternalUrl(url) => match open_web_url(&url) {
+                Ok(()) => Task::none(),
+                Err(err) => Task::done(Message::SyncFailed(format!(
+                    "Opening the link failed: {err}"
+                ))),
+            },
             AppEffect::ScrollToTop => operation::scroll_to(
                 self.scrollable_id.clone(),
                 AbsoluteOffset {
@@ -980,95 +1031,38 @@ async fn render_with_self_heal(
     .flatten()
 }
 
-fn bootstrap_library_sync(root: PathBuf, save_app_config: bool) -> LibrarySnapshot {
+/// Opens the library at `root` with the real OS layer.
+fn open_library(root: PathBuf) -> LibrarySnapshot {
     let cfg = AppConfig { library_path: root };
-    if save_app_config && let Ok(cfg_path) = default_config_file() {
-        let _ = cfg.save(&cfg_path);
-    }
+    let cfg_path = default_config_file().ok();
+    let previously_used = cfg_path
+        .as_deref()
+        .and_then(|p| AppConfig::load(p).ok())
+        .is_some_and(|known| known == cfg);
 
-    let paths = YafaPaths::from_app_config(&cfg).unwrap_or_else(|_| {
+    let manager = PlatformFontManager::new().ok();
+    let snapshot = load_library(
+        resolve_paths(&cfg),
+        manager.as_ref().map(|m| m as &dyn OsFontManager),
+        LoadOptions {
+            previously_used,
+            allow_empty_library: false,
+        },
+    );
+    // Remember a newly chosen folder only once it has been opened successfully.
+    if !previously_used
+        && snapshot.problem.is_none()
+        && let Some(path) = cfg_path
+    {
+        let _ = cfg.save(&path);
+    }
+    snapshot
+}
+
+fn resolve_paths(cfg: &AppConfig) -> YafaPaths {
+    YafaPaths::from_app_config(cfg).unwrap_or_else(|_| {
         YafaPaths::from_roots(cfg.library_path.clone(), PathBuf::from(".yafa-cache"))
-    });
-    let _ = paths.ensure_dirs();
-
-    let mut state = YafaState::load_or_default(&paths.state_file).unwrap_or_default();
-    let mut local_families: Vec<FamilySummary> = Vec::new();
-    let mut local_preview_files: HashMap<String, PathBuf> = HashMap::new();
-    let mut local_files_by_family: HashMap<String, Vec<IndexedFontFile>> = HashMap::new();
-    let mut license_texts: HashMap<String, String> = HashMap::new();
-    let mut online_families = Vec::new();
-    let mut notice = None;
-
-    if let Ok(mut db) = CacheDb::open(&paths.cache_db) {
-        if let Ok(report) = reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt)
-        {
-            if report.state_modified {
-                let _ = state.save(&paths.state_file);
-            }
-            if !report.ingested_files.is_empty() || !report.removed_files.is_empty() {
-                notice = Some(format!(
-                    "Reconciled {} ingested, {} removed.",
-                    report.ingested_files.len(),
-                    report.removed_files.len()
-                ));
-            }
-        }
-
-        if let Ok(manager) = PlatformFontManager::new() {
-            let _ = sync_active_fonts(&manager, &paths, &db, &state);
-        }
-
-        if let Ok(families) = db.list_all_families() {
-            for fam in &families {
-                if let Ok(files) = db.list_family_files(&fam.slug) {
-                    if let Some(best) = files
-                        .iter()
-                        .find(|f| f.is_variable && f.style == yafa_core::FontStyle::Normal)
-                        .or_else(|| {
-                            files
-                                .iter()
-                                .find(|f| f.weight == 400 && f.style == yafa_core::FontStyle::Normal)
-                        })
-                        .or_else(|| files.iter().find(|f| f.style == yafa_core::FontStyle::Normal))
-                        .or_else(|| files.iter().find(|f| f.is_variable))
-                        .or_else(|| files.iter().find(|f| f.weight == 400))
-                        .or_else(|| files.first())
-                    {
-                        local_preview_files
-                            .insert(fam.slug.clone(), paths.library.join(&best.rel_path));
-                    }
-                    local_files_by_family.insert(fam.slug.clone(), files);
-                }
-                if let Some(lic_name) = &fam.license_text_file {
-                    let lic_path = paths.family_dir(&fam.slug).join(lic_name);
-                    if let Ok(txt) = fs::read_to_string(lic_path) {
-                        license_texts.insert(fam.slug.clone(), txt);
-                    }
-                }
-            }
-            local_families = families;
-        }
-
-        if let Ok(merged) = load_merged_catalog(&db, &state) {
-            online_families = merged;
-        }
-    }
-
-    let system_fonts = PlatformFontManager::new()
-        .and_then(|m| m.discover_system_fonts())
-        .unwrap_or_default();
-
-    LibrarySnapshot {
-        paths,
-        state,
-        local_families,
-        local_preview_files,
-        local_files_by_family,
-        license_texts,
-        online_families,
-        system_fonts,
-        notice,
-    }
+    })
 }
 
 fn open_in_file_manager(path: &PathBuf) -> std::io::Result<()> {
@@ -1087,26 +1081,6 @@ fn open_in_file_manager(path: &PathBuf) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = path;
-        Ok(())
-    }
-}
-
-fn open_url(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/c", "start", "", url])
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open").arg(url).spawn()?;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        let _ = url;
         Ok(())
     }
 }
