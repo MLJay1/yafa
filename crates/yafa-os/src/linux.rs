@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use directories::BaseDirs;
 use walkdir::WalkDir;
-use yafa_core::{FontFormat, parse_font_file};
+use yafa_core::FontFormat;
 
 use crate::error::{OsError, Result};
 use crate::sync::remove_dir_if_empty;
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, SystemFontEntry, SystemFontOrigin,
+    OsFontManager, SystemFontOrigin,
 };
 
 /// Linux font activation manager using symlinks under `~/.local/share/fonts/yafa/`
@@ -166,7 +166,7 @@ impl OsFontManager for LinuxFontManager {
         fs::read_link(&active.active_path).is_ok_and(|to| to == target.source_path)
     }
 
-    fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>> {
+    fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {
         let excluded = &self.yafa_fonts_dir;
         let mut paths = Vec::new();
         let mut seen = HashSet::new();
@@ -222,30 +222,13 @@ impl OsFontManager for LinuxFontManager {
             }
         }
 
-        let mut results = Vec::new();
-        for path in paths {
-            let Ok(faces) = parse_font_file(&path) else {
-                continue;
-            };
-            let origin = classify_linux_font_origin(&path);
-            for face in faces {
-                results.push(SystemFontEntry {
-                    family_name: face.family_name,
-                    subfamily_name: face.subfamily_name,
-                    designer: face.designer,
-                    foundry: face.manufacturer,
-                    path: path.clone(),
-                    format: face.format,
-                    is_variable: face.is_variable,
-                    axes: face.axes,
-                    weight: face.weight,
-                    style: face.style,
-                    origin,
-                });
-            }
-        }
-
-        Ok(results)
+        Ok(paths
+            .into_iter()
+            .map(|path| {
+                let origin = classify_linux_font_origin(&path);
+                (path, origin)
+            })
+            .collect())
     }
 
     fn flush_os_cache(&self) -> Result<()> {

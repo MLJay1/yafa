@@ -564,7 +564,7 @@ fn activate_on_install_setting_and_race_free_install_flow() {
         } if slug == "clash-display"
     )));
 
-    // InstallFinished must NOT emit a racing SaveAndSyncActive alongside ReloadLibrary.
+    // The install itself saves, activates and delivers the library; nothing is left to do.
     let fin = apply_message(
         &mut state,
         Message::InstallFinished {
@@ -577,9 +577,11 @@ fn activate_on_install_setting_and_race_free_install_flow() {
             }),
         },
     );
-    assert!(fin.contains(&AppEffect::ReloadLibrary));
-    assert!(!fin.contains(&AppEffect::SaveAndSyncActive));
-    assert!(state.yafa_state.active.contains_key("clash-display"));
+    assert!(fin.is_empty(), "{fin:?}");
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("Installed and activated Clash Display (2 files).")
+    );
 
     // Toggling setting off persists preference and skips auto-activation on next install.
     let tog = apply_message(&mut state, Message::ToggleActivateOnInstall);
@@ -606,8 +608,6 @@ fn activate_on_install_setting_and_race_free_install_flow() {
             }),
         },
     );
-    assert!(!state.yafa_state.active.contains_key("bona-nova"));
-
     // Format preference toggle persists cleanly.
     let pref_eff = apply_message(
         &mut state,
@@ -745,6 +745,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
     // Refresh reloads both local library/system fonts and online catalogs.
     let refresh_eff = apply_message(&mut state, Message::RefreshCatalogPressed);
     assert!(refresh_eff.contains(&AppEffect::ReloadLibrary));
+    assert!(refresh_eff.contains(&AppEffect::ScanSystemFonts));
     assert!(refresh_eff.contains(&AppEffect::SyncCatalog(SyncScope::All)));
 }
 
@@ -1040,4 +1041,33 @@ fn styles_of_a_mixed_family_are_told_apart_by_their_full_name() {
         .map(|s| s.label.as_str())
         .collect();
     assert_eq!(labels, ["Inter Regular", "Inter Display Regular"]);
+}
+
+#[test]
+fn search_and_tags_narrow_down_the_same_cards_as_a_full_rebuild() {
+    let mut state = browse_online();
+    let slugs = |state: &AppState| -> Vec<String> {
+        state
+            .filtered_cards()
+            .iter()
+            .map(|c| c.slug.clone())
+            .collect()
+    };
+    let all = slugs(&state);
+    for message in [
+        Message::SearchChanged("nova".into()),
+        Message::ToggleTag("serif".into()),
+        Message::ToggleSearchExact,
+        Message::SetSortOrder(SortOrder::Alphabetical),
+        Message::ToggleTag("serif".into()),
+        Message::ClearSearch,
+    ] {
+        apply_message(&mut state, message.clone());
+        let mut rebuilt = state.clone();
+        rebuilt.rebuild_filtered_cards();
+        assert_eq!(slugs(&state), slugs(&rebuilt), "{message:?}");
+        assert_eq!(state.available_tags, rebuilt.available_tags, "{message:?}");
+        assert!(!state.filtered_cards().is_empty(), "{message:?}");
+    }
+    assert_eq!(slugs(&state).len(), all.len());
 }

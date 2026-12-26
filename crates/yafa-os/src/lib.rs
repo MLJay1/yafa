@@ -3,6 +3,7 @@
 pub mod error;
 pub mod open;
 pub mod sync;
+pub mod system_fonts;
 pub mod types;
 
 #[cfg(target_os = "windows")]
@@ -14,6 +15,7 @@ pub mod linux;
 pub use error::{OsError, Result};
 pub use open::{open_web_url, parse_web_url};
 pub use sync::{process_pending_cleanup, sync_active_fonts};
+pub use system_fonts::scan_system_fonts;
 pub use types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
     OsFontManager, SyncReport, SystemFontEntry, SystemFontOrigin,

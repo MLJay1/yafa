@@ -12,9 +12,9 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Id, image};
-use iced::{Color, Font, Pixels, Size};
-use iced_runtime::core::mouse;
+use iced::{Color, Event, Font, Pixels, Point, Size};
 use iced_runtime::core::renderer::{self, Headless};
+use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
     AxisInfo, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LibraryIssue, LibraryProblem,
@@ -23,7 +23,7 @@ use yafa_core::{
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
 use yafa_gui::{
-    AppState, InstallEnd, Message, NavView, PreviewFont, ProviderFailure, apply_message,
+    AppState, InstallEnd, LoadStatus, Message, NavView, PreviewFont, ProviderFailure, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest};
@@ -125,6 +125,26 @@ fn capture_state_png(
     width: u32,
     height: u32,
 ) {
+    capture_scrolled_png(
+        renderer,
+        font_renderer,
+        state,
+        out_path,
+        (width, height),
+        None,
+    );
+}
+
+/// With `scrolled`, the mouse wheel is turned by so many pixels at the given position first.
+/// The image is then rendered at 125 %, where thin lines are most likely to go wrong.
+fn capture_scrolled_png(
+    renderer: &mut iced::Renderer,
+    font_renderer: &FontRenderer,
+    state: &AppState,
+    out_path: &Path,
+    (width, height): (u32, u32),
+    scrolled: Option<(Point, f32)>,
+) {
     let (card_handles, drawer_handle, glyph_handle) =
         render_handles_for_state(state, font_renderer);
     let search_id = Id::unique();
@@ -145,16 +165,36 @@ fn capture_state_png(
     );
 
     let mut ui = UserInterface::build(element, bounds, user_interface::Cache::new(), renderer);
+    let mut cursor = mouse::Cursor::Unavailable;
+    if let Some((position, pixels)) = scrolled {
+        cursor = mouse::Cursor::Available(position);
+        let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -pixels },
+        });
+        let moved = Event::Mouse(mouse::Event::CursorMoved { position });
+        let _ = ui.update(
+            &[moved, wheel],
+            cursor,
+            renderer,
+            &mut clipboard::Null,
+            &mut Vec::new(),
+        );
+    }
     ui.draw(
         renderer,
         &theme,
         &renderer::Style {
             text_color: Color::WHITE,
         },
-        mouse::Cursor::Unavailable,
+        cursor,
     );
 
-    let rgba = renderer.screenshot(Size::new(width, height), 1.0, BG_BASE);
+    let scale = if scrolled.is_some() { 1.25 } else { 1.0 };
+    let (width, height) = (
+        (width as f32 * scale) as u32,
+        (height as f32 * scale) as u32,
+    );
+    let rgba = renderer.screenshot(Size::new(width, height), scale, BG_BASE);
     assert_eq!(rgba.len(), (width * height * 4) as usize);
     save_png(out_path, width, height, &rgba);
 }
@@ -378,6 +418,16 @@ async fn render_headless_ui_snapshots() {
         860,
     );
 
+    // 16. The same, scrolled down
+    capture_scrolled_png(
+        &mut renderer,
+        &font_renderer,
+        &state,
+        &out_dir.join("16_overview_scrolled.png"),
+        (1320, 860),
+        Some((Point::new(660.0, 700.0), 420.0)),
+    );
+
     // 5. Settings modal
     apply_message(&mut state, Message::CloseDrawer);
     apply_message(&mut state, Message::ToggleSettings);
@@ -474,6 +524,14 @@ async fn render_headless_ui_snapshots() {
     state.provider_failures[0].provider_id = "google_fonts".into();
     apply_message(&mut state, Message::ToggleSettings);
     capture(&state, "15_settings_sources.png");
+
+    // 17. The library is on display while online and system fonts are being loaded
+    let mut state = build_demo_state();
+    state.system_fonts.clear();
+    state.catalog_status = LoadStatus::Loading;
+    state.system_fonts_status = LoadStatus::Loading;
+    apply_message(&mut state, Message::SelectView(NavView::System));
+    capture(&state, "17_loading.png");
 }
 
 fn online_family(

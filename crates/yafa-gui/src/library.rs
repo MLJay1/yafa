@@ -12,8 +12,8 @@ use yafa_core::{
     reconcile_library, record_state_backup, replace_library_state,
 };
 use yafa_os::{OsFontManager, sync_active_fonts};
-use yafa_sources::load_merged_catalog;
 
+use crate::edits::StateEdit;
 use crate::state::LibrarySnapshot;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -24,12 +24,61 @@ pub struct LoadOptions {
     pub allow_empty_library: bool,
 }
 
+impl LoadOptions {
+    /// For a library that is already open.
+    pub fn again() -> Self {
+        Self {
+            previously_used: true,
+            allow_empty_library: false,
+        }
+    }
+}
+
 /// What the user chose when the library could not be opened normally.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recovery {
     RestoreBackup,
     StartFresh,
     AcceptEmptyLibrary,
+}
+
+/// Reads the library as it was indexed last time, without checking the folder for changes.
+/// Returns `None` if there is nothing to show yet or something is wrong.
+pub fn read_library(paths: YafaPaths) -> Option<LibrarySnapshot> {
+    let mut snap = LibrarySnapshot::empty(paths);
+    snap.state = open_library_state(&snap.paths, true).ok()?;
+    let db = CacheDb::open(&snap.paths.cache_db).ok()?;
+    read_index(&mut snap, &db);
+    (!snap.local_families.is_empty()).then_some(snap)
+}
+
+/// Repeats `edits` on the current `yafa.toml` and saves it. Returns the new state.
+/// Edits up to `saved_revision` are in the file already.
+pub fn save_edits(
+    paths: &YafaPaths,
+    edits: &[StateEdit],
+    saved_revision: u64,
+) -> Result<YafaState, String> {
+    let unsaved = edits.iter().filter(|edit| edit.revision > saved_revision);
+    let mut state = match (open_library_state(paths, true), edits.last()) {
+        (Ok(state), _) => state,
+        // Someone removed the file while yafa was running. The app still knows all of it.
+        (Err(LibraryProblem::StateMissing { .. }), Some(edit)) => YafaState::clone(&edit.after),
+        (Err(problem), _) => {
+            return Err(format!("Not saved: {}.", describe_problem(&problem).0));
+        }
+    };
+    let mut has_changes = false;
+    for edit in unsaved {
+        state.apply_edit(&edit.before, &edit.after);
+        has_changes = true;
+    }
+    if has_changes {
+        state
+            .save(&paths.state_file)
+            .map_err(|err| format!("Your changes could not be saved: {err}"))?;
+    }
+    Ok(state)
 }
 
 /// Reconciles and loads the library.
@@ -79,10 +128,6 @@ pub fn load_library(
             "yafa.toml",
             format!("No backup could be stored: {err}"),
         ));
-    }
-
-    if let Some(os) = os {
-        snap.system_fonts = os.discover_system_fonts().unwrap_or_default();
     }
     snap
 }
@@ -159,13 +204,20 @@ fn reconcile_and_sync(
 
     if let Some(os) = os {
         match sync_active_fonts(os, &snap.paths, db, &snap.state) {
-            Ok(sync) => snap.issues.extend(sync.failures.into_iter().map(|f| {
-                LibraryIssue::warning(f.filename, format!("Could not be activated: {}", f.reason))
-            })),
-            Err(err) => snap.issues.push(LibraryIssue::warning(
-                "Active fonts",
-                format!("Could not be updated: {err}"),
-            )),
+            Ok(sync) => {
+                snap.activation_problem = sync.failure_summary();
+                snap.issues.extend(sync.failures.into_iter().map(|f| {
+                    let detail = format!("Could not be activated: {}", f.reason);
+                    LibraryIssue::warning(f.filename, detail)
+                }));
+            }
+            Err(err) => {
+                snap.activation_problem = Some(err.to_string());
+                snap.issues.push(LibraryIssue::warning(
+                    "Active fonts",
+                    format!("Could not be updated: {err}"),
+                ));
+            }
         }
     }
 }
@@ -175,7 +227,7 @@ fn reconcile_notice(report: &ReconcileReport) -> Option<String> {
     (added + removed > 0).then(|| format!("Library updated: {added} added, {removed} removed."))
 }
 
-/// Fills the snapshot from the local index and the cached online catalog.
+/// Fills the snapshot from the local index.
 fn read_index(snap: &mut LibrarySnapshot, db: &CacheDb) {
     let families = db.list_all_families().unwrap_or_default();
     let mut previews = HashMap::new();
@@ -194,7 +246,6 @@ fn read_index(snap: &mut LibrarySnapshot, db: &CacheDb) {
     }
     snap.local_preview_files = previews;
     snap.local_families = families;
-    snap.online_families = load_merged_catalog(db, &snap.state).unwrap_or_default();
 }
 
 /// Picks the file that represents a family best: variable upright, then regular, then any.
@@ -234,13 +285,14 @@ impl LibrarySnapshot {
             local_preview_files: HashMap::<String, PathBuf>::new(),
             local_files_by_family: HashMap::new(),
             license_texts: HashMap::new(),
-            online_families: Vec::new(),
-            system_fonts: Vec::new(),
             notice: None,
             problem: None,
             backup_age: None,
             issues: Vec::new(),
             missing_active: Vec::new(),
+            activation_problem: None,
+            saved_revision: 0,
+            sequence: 0,
         }
     }
 }

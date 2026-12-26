@@ -58,10 +58,11 @@ impl RenderRequest {
     }
 
     pub fn cache_key(&self) -> SpecimenCacheKey {
-        let mut sorted_vars: Vec<(String, i32)> = self
+        // Exact values: some axes only go from 0 to 1.
+        let mut sorted_vars: Vec<(String, u32)> = self
             .variations
             .iter()
-            .map(|(tag, val)| (tag.clone(), (*val * 10.0).round() as i32))
+            .map(|(tag, val)| (tag.clone(), val.to_bits()))
             .collect();
         sorted_vars.sort();
 
@@ -73,7 +74,7 @@ impl RenderRequest {
             face_index: self.face_index,
             text: self.text.clone(),
             font_size_tenths: (self.font_size_px * 10.0).round() as i32,
-            variations_tenths: sorted_vars,
+            variation_bits: sorted_vars,
             features: sorted_feats,
             foreground: self.foreground,
             background: self.background,
@@ -90,7 +91,7 @@ pub struct SpecimenCacheKey {
     pub face_index: u32,
     pub text: String,
     pub font_size_tenths: i32,
-    pub variations_tenths: Vec<(String, i32)>,
+    pub variation_bits: Vec<(String, u32)>,
     pub features: Vec<(String, bool)>,
     pub foreground: [u8; 4],
     pub background: [u8; 4],

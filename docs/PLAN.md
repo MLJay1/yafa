@@ -26,7 +26,7 @@
 | **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete (in working tree)** |
 | **Phase 4 (Watcher, QA & Packaging)** | `notify` live file watcher, collision resolution UI, reconciliation toast, cross-platform Windows/Linux QA pass, portable `.zip` / installer / AppImage / Flatpak packaging. | **Not Started** |
 
-**Automated Test Coverage (Current):** `104` workspace tests (`yafa-core`: 41, `yafa-sources`: 22 + 3 ignored live tests, `yafa-render`: 7 + 1 ignored contact-sheet test, `yafa-gui`: 23 + 1 ignored snapshot run, `yafa-os`: 11), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `121` workspace tests (`yafa-core`: 46, `yafa-sources`: 22 + 3 ignored live tests, `yafa-render`: 8 + 1 ignored contact-sheet test, `yafa-gui`: 33 + 1 ignored snapshot run, `yafa-os`: 12), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -78,9 +78,11 @@ YafaFonts/
 
 > **Library on hold:** If `yafa.toml` is unreadable, or a previously used library is missing or empty, `yafa` saves nothing and leaves OS fonts untouched until the user picks "Check again", "Restore backup" or "Start fresh". `yafa.toml` is always written atomically.
 
+> **Edits are differences:** The app never writes its whole in-memory state. Each edit is recorded as before/after (`edits.rs`) and repeated on top of the current file (`YafaState::apply_edit`), so edits survive reloads and installs, and external changes to `yafa.toml` survive edits. One task at a time works with the library (`LibraryAccess`).
+
 ### Disposable Cache (OS Cache Directory)
 Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be deleted without losing library data (only the `yafa.toml` backups are not rebuilt):
-- **`cache.db` (SQLite WAL + FTS5):** Fast local file index (`path`, `size`, `mtime`, `sha256`, parsed OpenType metadata), cached online provider catalogs, unified tag index, sync state (`ETag`/`Last-Modified`), and `pending_cleanup` queue. Schema version 4; updating from 2 or 3 clears only the online catalog.
+- **`cache.db` (SQLite WAL + FTS5):** Fast local file index (`path`, `size`, `mtime`, `sha256`, parsed OpenType metadata), cached online provider catalogs, unified tag index, sync state (`ETag`/`Last-Modified`), and `pending_cleanup` queue. Also remembers size and time of each `family.toml` and system font file, so unchanged ones are not read again. Schema version 5; updating from 2 or 3 clears only the online catalog, updating from 4 clears nothing.
 - **`preview-cache/`:** Bounded LRU disk cache (default 200 MB, cache keys versioned `v3:{url}`) storing full Latin `.ttf`/`.otf` preview binaries fetched lazily as cards scroll into view. Validates desktop font magic bytes before writing, writes atomically via temp file + rename, and self-heals by evicting any corrupted entry if parsing fails.
 - **`state-backups/`:** The last 20 distinct versions of `yafa.toml` per library folder.
 
@@ -88,7 +90,7 @@ Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be de
 
 ## 5. Smart Reconciliation & Format Rules
 
-Runs automatically on startup (fast `(path, size, mtime)` diff against SQLite) and will run continuously via a debounced `notify` file watcher in Phase 4:
+Runs automatically on startup (fast `(path, size, mtime)` diff of fonts and `family.toml` against SQLite, written in one transaction) and will run continuously via a debounced `notify` file watcher in Phase 4:
 
 - **Auto-Ingest (`inbox/` & loose files in `library/`):**
   - Unpacks `.zip` archives with Zip-Slip path checking and 64 MiB per-entry cap, discards OS junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`), preserves `LICENSE*` / `OFL*` / `COPYING*` / `FFL` / `EULA` files.
@@ -104,7 +106,7 @@ Runs automatically on startup (fast `(path, size, mtime)` diff against SQLite) a
 
 ## 6. OS Font Activation & System Fonts
 
-Fonts have two local states (**In Library** vs. **Active**). **System fonts** are scanned read-only and never modified.
+Fonts have two local states (**In Library** vs. **Active**). **System fonts** are scanned read-only and never modified; only new or changed files are parsed (`scan_system_fonts`).
 
 | Platform | Activation (`Active`) | Deactivation (`In Library`) | System Fonts (Read-Only) |
 | :--- | :--- | :--- | :--- |
@@ -143,6 +145,9 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
   - **Top Controls (2 rows):**
     - Row 1: Instant search (`Fuzzy` / `Exact` fixed-width toggle, supports `"quoted exact phrases"` and multi-token name+foundry+tag queries like `nova serif`), `Commercial-safe` toggle, and Specimen Size slider (`14px`–`140px`).
     - Row 2: Global `Your Text` live preview input, `Names` / `Headline` / `Pangram` presets, `1 col` / `2 col` / `3 col` grid switcher, Dark/Light canvas toggle, and `Reset All`.
+  - **Staged Start:** The indexed library is shown first (read-only until the folder has been checked); catalog and system fonts load in the background with "Loading…" labels.
+  - **Search:** `cards.rs` builds the cards of a view once with prepared search terms; typing, tags and sorting only refilter them.
+  - **Modals & Scrollbars:** Build modals with `modal_panel` (keeps content inside the outline) and scrolling areas with `slim_scrollable`.
   - **Meta Bar:** Result count, horizontal data-driven tag chips with counts, Sort modes (`Popular`, `New`, `Old`, `A–Z`, `Styles`, `Random ↻`), and scroll-to-top `↑`.
   - **Virtualized Grid Cards:** Card height adapts smoothly to specimen font size (`14px` packs tightly; `140px` gives generous showcase space). Stale-while-revalidate caching prevents flashing on resize/typing.
     - **Click specimen body → Inline Card Live Preview:** Highlighted cream hairline border, style cycle button, variable `Weight` slider, live per-card text input, `Apply to All`, `Reset`, `View Family`, and `✕`.
@@ -159,7 +164,7 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 
 - **Preview Concurrency & Cancellation:** Bounded to `12` concurrent background preview fetch/render tasks (`tokio::sync::Semaphore`); queued tasks check an `AtomicU64` render epoch and abort immediately if superseded by scroll/resize/typing.
 - **Memory & GPU Texture Bounds:** `AppState.specimens` and `YafaApp.card_handles` are LRU-capped at `256` entries; `FontRenderer` uses bounded LRU caches for both RGBA bitmaps (64 MB default) and raw font bytes (96 faces) with poison-safe mutex recovery.
-- **Zero-Allocation Hot Search Path:** `CompiledQuery` tokenizes once per keystroke and uses a stack-allocated 3-row rolling Damerau-Levenshtein buffer for terms under 64 chars.
+- **Zero-Allocation Hot Search Path:** `CompiledQuery` tokenizes once per keystroke, matches prepared `SearchTerms`, and uses a stack-allocated 3-row rolling Damerau-Levenshtein buffer for terms under 32 chars.
 - **Network & DB Safety:** `ReqwestHttpClient` enforces `10s` connect / `30s` idle timeouts, 64 MB for lists and previews and 1 GB for downloads; at most 3 installs run at once; `CacheDb` runs in `WAL` mode with `busy_timeout = 5000`; catalog sync runs HTTP fetches in parallel and commits SQLite inside a single `spawn_blocking` session.
 
 ---

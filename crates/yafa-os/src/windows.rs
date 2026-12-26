@@ -26,13 +26,13 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_FONTCHANGE,
 };
-use yafa_core::{FontFormat, parse_font_file};
+use yafa_core::FontFormat;
 
 use crate::error::{OsError, Result};
 use crate::sync::{files_match, remove_dir_if_empty};
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, SystemFontEntry, SystemFontOrigin,
+    OsFontManager, SystemFontOrigin,
 };
 
 pub const DEFAULT_FONTS_REG_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
@@ -319,7 +319,7 @@ impl OsFontManager for WindowsFontManager {
         Ok(entries)
     }
 
-    fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>> {
+    fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {
         let excluded_prefix = normalize_win_path(&self.yafa_fonts_dir);
         let excluded_prefix_sep = format!("{excluded_prefix}\\");
         let windows_fonts_dir = windows_system_fonts_dir();
@@ -393,30 +393,13 @@ impl OsFontManager for WindowsFontManager {
             }
         }
 
-        let mut results = Vec::new();
-        for path in candidate_paths {
-            let Ok(faces) = parse_font_file(&path) else {
-                continue;
-            };
-            let origin = classify_windows_font_origin(&path, &windows_fonts_sep);
-            for face in faces {
-                results.push(SystemFontEntry {
-                    family_name: face.family_name,
-                    subfamily_name: face.subfamily_name,
-                    designer: face.designer,
-                    foundry: face.manufacturer,
-                    path: path.clone(),
-                    format: face.format,
-                    is_variable: face.is_variable,
-                    axes: face.axes,
-                    weight: face.weight,
-                    style: face.style,
-                    origin,
-                });
-            }
-        }
-
-        Ok(results)
+        Ok(candidate_paths
+            .into_iter()
+            .map(|path| {
+                let origin = classify_windows_font_origin(&path, &windows_fonts_sep);
+                (path, origin)
+            })
+            .collect())
     }
 
     fn flush_os_cache(&self) -> Result<()> {

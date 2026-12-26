@@ -4,6 +4,7 @@ use yafa_core::{AxisInfo, FontFormat, FontStyle};
 
 use crate::error::Result;
 use crate::sync::files_match;
+use crate::system_fonts::scan_system_fonts;
 
 /// A single local library font file requested to be activated in the OS.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,8 +127,13 @@ pub trait OsFontManager: Send + Sync {
         files_match(&target.source_path, &active.active_path).unwrap_or(true)
     }
 
-    /// Discovers read-only system fonts excluding `yafa`'s managed activation folder.
-    fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>>;
+    /// Lists the font files of the system, without `yafa`'s managed activation folder.
+    fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>>;
+
+    /// Reads all system fonts. [`scan_system_fonts`] can do this faster with a cache.
+    fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>> {
+        scan_system_fonts(self, None)
+    }
 
     /// Notifies the OS font subsystem of changes (`WM_FONTCHANGE` on Windows, `fc-cache` on Linux).
     fn flush_os_cache(&self) -> Result<()>;

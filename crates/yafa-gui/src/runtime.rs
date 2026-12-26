@@ -11,9 +11,11 @@ use iced::{Element, Subscription, Task, Theme};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
     AppConfig, CacheDb, CollisionPolicy, FormatPreference, InstallFamily, NerdFontVariant,
-    YafaPaths, default_config_file, default_library_root, open_library_state, reconcile_startup,
+    YafaPaths, YafaState, default_config_file, default_library_root, open_library_state,
 };
-use yafa_os::{OsFontManager, PlatformFontManager, open_web_url, sync_active_fonts};
+use yafa_os::{
+    OsFontManager, PlatformFontManager, open_web_url, scan_system_fonts, sync_active_fonts,
+};
 use yafa_render::{FontRenderer, RenderRequest};
 use yafa_sources::{
     DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle, FontProvider, FontSourceOffer,
@@ -23,8 +25,11 @@ use yafa_sources::{
     ingest_downloaded_bundle, load_merged_catalog,
 };
 
+use crate::edits::StateEdit;
 use crate::installs::{InstallEnd, InstallOutcome};
-use crate::library::{LoadOptions, describe_problem, load_library, recover_library};
+use crate::library::{
+    LoadOptions, describe_problem, load_library, read_library, recover_library, save_edits,
+};
 use crate::state::{
     AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, PreviewFont, ProviderFailure,
     Screen, SpecimenBitmap, SyncScope, apply_message,
@@ -49,9 +54,10 @@ pub struct YafaApp {
     install_semaphore: Arc<Semaphore>,
     /// Cancels the download of a running install, keyed by slug.
     install_cancels: HashMap<String, Arc<Notify>>,
-    /// Serializes `yafa.toml` writes, `cache.db` reconciliation, and OS font activation
-    /// so rapid toggles and installs never race or overwrite newer state.
-    state_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    library: Arc<LibraryAccess>,
+    card_preview_slot: RenderSlot,
+    drawer_slot: RenderSlot,
+    glyph_slot: RenderSlot,
     latest_render_epoch: Arc<AtomicU64>,
     search_input_id: Id,
     card_preview_input_id: Id,
@@ -69,7 +75,6 @@ impl YafaApp {
         let renderer = Arc::new(FontRenderer::default());
         let http = Arc::new(ReqwestHttpClient::new().expect("create HTTP client"));
         let preview_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_PREVIEWS));
-        let state_sync_lock = Arc::new(tokio::sync::Mutex::new(()));
         let search_input_id = Id::unique();
         let card_preview_input_id = Id::unique();
         let scrollable_id = Id::unique();
@@ -116,7 +121,10 @@ impl YafaApp {
             preview_semaphore,
             install_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_INSTALLS)),
             install_cancels: HashMap::new(),
-            state_sync_lock,
+            library: Arc::default(),
+            card_preview_slot: RenderSlot::default(),
+            drawer_slot: RenderSlot::default(),
+            glyph_slot: RenderSlot::default(),
             latest_render_epoch,
             search_input_id,
             card_preview_input_id,
@@ -316,63 +324,53 @@ impl YafaApp {
                 Message::FolderPicked,
             ),
             AppEffect::BootstrapLibrary(root) => {
-                let lock = Arc::clone(&self.state_sync_lock);
-                Task::perform(
-                    async move {
-                        let _guard = lock.lock().await;
-                        tokio::task::spawn_blocking(move || open_library(root))
-                            .await
-                            .expect("bootstrap task panicked")
-                    },
-                    |snap| Message::LibraryReloaded(Box::new(snap)),
-                )
+                let library = Arc::clone(&self.library);
+                streaming_task(move |messages| async move {
+                    let progress = messages.clone();
+                    let opened = library
+                        .run(move |access| {
+                            let index_read = |snap| {
+                                let _ = progress.send(Message::LibraryIndexRead(Box::new(snap)));
+                            };
+                            access.number(open_library(root, index_read))
+                        })
+                        .await;
+                    let _ = messages.send(library_message(opened));
+                })
             }
             AppEffect::ReloadLibrary => {
-                let Some(paths) = self.state.paths.clone() else {
-                    return Task::none();
-                };
-                let lock = Arc::clone(&self.state_sync_lock);
-                Task::perform(
-                    async move {
-                        let _guard = lock.lock().await;
-                        tokio::task::spawn_blocking(move || {
-                            let manager = PlatformFontManager::new().ok();
-                            load_library(
-                                paths,
-                                manager.as_ref().map(|m| m as &dyn OsFontManager),
-                                LoadOptions {
-                                    previously_used: true,
-                                    allow_empty_library: false,
-                                },
-                            )
-                        })
-                        .await
-                        .expect("reload task panicked")
-                    },
-                    |snap| Message::LibraryReloaded(Box::new(snap)),
-                )
+                self.library_task(|paths, os| load_library(paths, os, LoadOptions::again()))
             }
             AppEffect::RecoverLibrary(recovery) => {
+                self.library_task(move |paths, os| recover_library(paths, os, recovery))
+            }
+            AppEffect::LoadCatalog => {
                 let Some(paths) = self.state.paths.clone() else {
                     return Task::none();
                 };
-                let lock = Arc::clone(&self.state_sync_lock);
-                Task::perform(
-                    async move {
-                        let _guard = lock.lock().await;
-                        tokio::task::spawn_blocking(move || {
-                            let manager = PlatformFontManager::new().ok();
-                            recover_library(
-                                paths,
-                                manager.as_ref().map(|m| m as &dyn OsFontManager),
-                                recovery,
-                            )
-                        })
-                        .await
-                        .expect("recovery task panicked")
-                    },
-                    |snap| Message::LibraryReloaded(Box::new(snap)),
-                )
+                let load = move || {
+                    let db = CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
+                    // What is installed is filled in when the catalog is shown.
+                    load_merged_catalog(&db, &YafaState::default()).map_err(|e| e.to_string())
+                };
+                Task::future(async move {
+                    let loaded = tokio::task::spawn_blocking(load).await;
+                    Message::CatalogLoaded(loaded.unwrap_or_else(|e| Err(e.to_string())))
+                })
+            }
+            AppEffect::ScanSystemFonts => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let scan = move || {
+                    let manager = PlatformFontManager::new().ok()?;
+                    let mut cache = CacheDb::open(&paths.cache_db).ok();
+                    scan_system_fonts(&manager, cache.as_mut()).ok()
+                };
+                Task::future(async move {
+                    let fonts = tokio::task::spawn_blocking(scan).await.ok().flatten();
+                    Message::SystemFontsScanned(fonts.unwrap_or_default())
+                })
             }
             AppEffect::SyncCatalog(scope) => {
                 let Some(paths) = self.state.paths.clone() else {
@@ -421,16 +419,11 @@ impl YafaApp {
                     paths,
                     http: Arc::clone(&self.http),
                     turn: Arc::clone(&self.install_semaphore),
-                    state_sync_lock: Arc::clone(&self.state_sync_lock),
+                    library: Arc::clone(&self.library),
+                    touch_os_fonts: true,
                     cancel,
                 };
-                let (messages, mut inbox) = mpsc::unbounded_channel();
-                Task::batch([
-                    Task::future(job.run(messages)),
-                    Task::stream(iced::futures::stream::poll_fn(move |cx| {
-                        inbox.poll_recv(cx)
-                    })),
-                ])
+                streaming_task(|messages| job.run(messages))
             }
             AppEffect::CancelInstall(slug) => {
                 if let Some(cancel) = self.install_cancels.get(&slug) {
@@ -439,62 +432,8 @@ impl YafaApp {
                 }
                 Task::none()
             }
-            AppEffect::SaveAndSyncActive => {
-                let Some(paths) = self.state.paths.clone() else {
-                    return Task::none();
-                };
-                let yafa_state = self.state.yafa_state.clone();
-                let lock = Arc::clone(&self.state_sync_lock);
-                Task::perform(
-                    async move {
-                        let _guard = lock.lock().await;
-                        tokio::task::spawn_blocking(move || {
-                            yafa_state
-                                .save(&paths.state_file)
-                                .map_err(|e| format!("Failed to save state: {e}"))?;
-                            let db = CacheDb::open(&paths.cache_db)
-                                .map_err(|e| format!("Failed to open cache DB: {e}"))?;
-                            let manager = PlatformFontManager::new()
-                                .map_err(|e| format!("OS font manager error: {e}"))?;
-                            let report = sync_active_fonts(&manager, &paths, &db, &yafa_state)
-                                .map_err(|e| format!("OS font sync failed: {e}"))?;
-                            match report.failure_summary() {
-                                Some(problem) => Err(format!("Activation failed for {problem}")),
-                                None => Ok(()),
-                            }
-                        })
-                        .await
-                        .map_err(|e| format!("Sync task failed: {e}"))?
-                    },
-                    |res| match res {
-                        Ok(()) => Message::Noop,
-                        Err(err) => Message::SyncFailed(err),
-                    },
-                )
-            }
-            AppEffect::SaveStateOnly => {
-                let Some(paths) = self.state.paths.clone() else {
-                    return Task::none();
-                };
-                let yafa_state = self.state.yafa_state.clone();
-                let lock = Arc::clone(&self.state_sync_lock);
-                Task::perform(
-                    async move {
-                        let _guard = lock.lock().await;
-                        tokio::task::spawn_blocking(move || {
-                            yafa_state
-                                .save(&paths.state_file)
-                                .map_err(|e| format!("Failed to save settings: {e}"))
-                        })
-                        .await
-                        .map_err(|e| format!("Save task failed: {e}"))?
-                    },
-                    |res| match res {
-                        Ok(()) => Message::Noop,
-                        Err(err) => Message::SyncFailed(err),
-                    },
-                )
-            }
+            AppEffect::SaveAndSyncActive => self.save_task(true),
+            AppEffect::SaveStateOnly => self.save_task(false),
             AppEffect::RenderCardSpecimen {
                 card_id,
                 epoch,
@@ -553,6 +492,7 @@ impl YafaApp {
                 foreground,
                 background,
             } => self.render_task(
+                &self.card_preview_slot,
                 font,
                 move |path| {
                     render_request(path, text, font_size_px)
@@ -577,6 +517,7 @@ impl YafaApp {
                 foreground,
                 background,
             } => self.render_task(
+                &self.drawer_slot,
                 font,
                 move |path| {
                     render_request(path, text, font_size_px)
@@ -598,6 +539,7 @@ impl YafaApp {
                 foreground,
                 background,
             } => self.render_task(
+                &self.glyph_slot,
                 font,
                 move |path| {
                     render_request(path, text, font_size_px)
@@ -651,18 +593,57 @@ impl YafaApp {
 }
 
 impl YafaApp {
-    /// Renders `font` in the background. A failure is reported once for the font itself, so
-    /// every place that shows it can say so.
+    /// Opens the library again in the background and shows the result.
+    fn library_task(
+        &self,
+        load: impl FnOnce(YafaPaths, Option<&dyn OsFontManager>) -> LibrarySnapshot + Send + 'static,
+    ) -> Task<Message> {
+        let Some(paths) = self.state.paths.clone() else {
+            return Task::none();
+        };
+        let library = Arc::clone(&self.library);
+        Task::future(async move {
+            let loaded = library.run(move |access| {
+                let manager = PlatformFontManager::new().ok();
+                let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                access.number(load(paths, os))
+            });
+            library_message(loaded.await)
+        })
+    }
+
+    fn save_task(&self, sync_fonts: bool) -> Task<Message> {
+        let Some(paths) = self.state.paths.clone() else {
+            return Task::none();
+        };
+        let edits = self.state.edits.unsaved().to_vec();
+        let sync_number = sync_fonts.then(|| self.library.next_sync());
+        let library = Arc::clone(&self.library);
+        Task::future(async move {
+            library
+                .run(move |access| access.save(&paths, &edits, sync_number))
+                .await
+                .unwrap_or_else(Message::SyncFailed)
+        })
+    }
+
+    /// Renders `font` in the background, for the place that `slot` belongs to. A failure is
+    /// reported once for the font itself, so every place that shows it can say so.
     fn render_task(
         &self,
+        slot: &RenderSlot,
         font: PreviewFont,
         request: impl FnOnce(&Path) -> RenderRequest + Send + 'static,
         rendered: impl FnOnce(PreviewFont, SpecimenBitmap) -> Message + Send + 'static,
     ) -> Task<Message> {
         let loader = self.preview_loader();
+        let ticket = slot.next();
         Task::future(async move {
             let Some(path) = loader.font_path(&font).await else {
                 return Message::PreviewFailed(font);
+            };
+            let Some(_turn) = ticket.wait().await else {
+                return Message::Noop;
             };
             let request = request(&path);
             match loader.render(&font, path, request).await {
@@ -670,6 +651,126 @@ impl YafaApp {
                 None => Message::PreviewFailed(font),
             }
         })
+    }
+}
+
+/// Runs `work` in the background. Messages arrive in the order it sends them.
+fn streaming_task<F>(work: impl FnOnce(mpsc::UnboundedSender<Message>) -> F) -> Task<Message>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let (messages, mut inbox) = mpsc::unbounded_channel();
+    Task::batch([
+        Task::future(work(messages)).discard(),
+        Task::stream(iced::futures::stream::poll_fn(move |cx| {
+            inbox.poll_recv(cx)
+        })),
+    ])
+}
+
+fn library_message(loaded: Result<LibrarySnapshot, String>) -> Message {
+    match loaded {
+        Ok(snapshot) => Message::LibraryReloaded(Box::new(snapshot)),
+        Err(problem) => Message::SyncFailed(problem),
+    }
+}
+
+/// Lets one task at a time work with `yafa.toml`, the library folder and the active OS fonts,
+/// in the order they were started.
+#[derive(Default)]
+struct LibraryAccess {
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// Newest edit that is in `yafa.toml`.
+    saved_revision: AtomicU64,
+    snapshots: AtomicU64,
+    syncs: AtomicU64,
+}
+
+impl LibraryAccess {
+    async fn run<T: Send + 'static>(
+        self: Arc<Self>,
+        work: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let turn = Arc::clone(&self.turn).lock_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            work(&self)
+        })
+        .await
+        .map_err(|_| "yafa ran into an internal error. Restart it to be safe.".to_string())
+    }
+
+    /// Marks what `snapshot` contains, so the app can tell what is newer.
+    fn number(&self, mut snapshot: LibrarySnapshot) -> LibrarySnapshot {
+        snapshot.saved_revision = self.saved_revision.load(Ordering::Relaxed);
+        snapshot.sequence = self.snapshots.fetch_add(1, Ordering::Relaxed) + 1;
+        snapshot
+    }
+
+    fn next_sync(&self) -> u64 {
+        self.syncs.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Saves `edits`, then updates the OS fonts unless a newer request is going to do that.
+    fn save(&self, paths: &YafaPaths, edits: &[StateEdit], sync_number: Option<u64>) -> Message {
+        let mut revision = self.saved_revision.load(Ordering::Relaxed);
+        let state = match save_edits(paths, edits, revision) {
+            Ok(state) => state,
+            Err(problem) => return Message::SyncFailed(problem),
+        };
+        if let Some(newest) = edits.last() {
+            revision = revision.max(newest.revision);
+            self.saved_revision.store(revision, Ordering::Relaxed);
+        }
+        let is_newest = |number| number == self.syncs.load(Ordering::Relaxed);
+        let problem = sync_number
+            .filter(|number| is_newest(*number))
+            .and_then(|_| update_os_fonts(paths, &state).err());
+        Message::StateSaved { revision, problem }
+    }
+}
+
+fn update_os_fonts(paths: &YafaPaths, state: &YafaState) -> Result<(), String> {
+    let db = CacheDb::open(&paths.cache_db).map_err(|e| format!("Failed to open cache DB: {e}"))?;
+    let manager = PlatformFontManager::new().map_err(|e| format!("OS font manager error: {e}"))?;
+    let report = sync_active_fonts(&manager, paths, &db, state)
+        .map_err(|e| format!("OS font sync failed: {e}"))?;
+    match report.failure_summary() {
+        Some(problem) => Err(format!("Activation failed for {problem}")),
+        None => Ok(()),
+    }
+}
+
+/// A place that shows one rendered text at a time, such as the overview. While a slider moves,
+/// requests come faster than they can be rendered: only the newest one waiting is rendered,
+/// and an older image never replaces a newer one.
+#[derive(Default)]
+struct RenderSlot {
+    newest: Arc<AtomicU64>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+struct RenderTicket {
+    number: u64,
+    newest: Arc<AtomicU64>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl RenderSlot {
+    fn next(&self) -> RenderTicket {
+        RenderTicket {
+            number: self.newest.fetch_add(1, Ordering::Relaxed) + 1,
+            newest: Arc::clone(&self.newest),
+            turn: Arc::clone(&self.turn),
+        }
+    }
+}
+
+impl RenderTicket {
+    /// Waits until the slot is free. Returns `None` if there is a newer request by then.
+    async fn wait(self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let turn = self.turn.lock_owned().await;
+        (self.number == self.newest.load(Ordering::Relaxed)).then_some(turn)
     }
 }
 
@@ -745,7 +846,7 @@ async fn sync_catalog(
     providers: Vec<Arc<dyn FontProvider>>,
     only_outdated: bool,
     paths: YafaPaths,
-    yafa_state: yafa_core::YafaState,
+    yafa_state: YafaState,
     http: Arc<ReqwestHttpClient>,
 ) -> Result<CatalogSyncResult, String> {
     // The database is not kept open while waiting for the network.
@@ -829,7 +930,9 @@ struct InstallTask {
     http: Arc<ReqwestHttpClient>,
     /// Limits how many downloads run at once.
     turn: Arc<Semaphore>,
-    state_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    library: Arc<LibraryAccess>,
+    /// Off in tests, which must not change the fonts of the machine they run on.
+    touch_os_fonts: bool,
     cancel: Arc<Notify>,
 }
 
@@ -846,7 +949,7 @@ impl InstallTask {
         }
     }
 
-    async fn run(self, messages: mpsc::UnboundedSender<Message>) -> Message {
+    async fn run(self, messages: mpsc::UnboundedSender<Message>) {
         let slug = self.slug.clone();
         // Only the download can be cancelled. Dropping it removes its temporary files.
         let downloaded = tokio::select! {
@@ -859,13 +962,21 @@ impl InstallTask {
             Some(Err(reason)) => InstallEnd::Failed(reason),
             Some(Ok(bundle)) => {
                 let _ = messages.send(Message::InstallSaving(slug.clone()));
-                match self.save(bundle).await {
-                    Ok(outcome) => InstallEnd::Done(outcome),
+                let library = Arc::clone(&self.library);
+                let saved = library.run(move |access| {
+                    let (outcome, snapshot) = self.save(&bundle)?;
+                    Ok((outcome, access.number(snapshot)))
+                });
+                match saved.await.and_then(|result| result) {
+                    Ok((outcome, snapshot)) => {
+                        let _ = messages.send(Message::LibraryReloaded(Box::new(snapshot)));
+                        InstallEnd::Done(outcome)
+                    }
                     Err(reason) => InstallEnd::Failed(reason),
                 }
             }
         };
-        Message::InstallFinished { slug, end }
+        let _ = messages.send(Message::InstallFinished { slug, end });
     }
 
     async fn download(
@@ -897,29 +1008,18 @@ impl InstallTask {
         }
     }
 
-    async fn save(self, bundle: DownloadedBundle) -> Result<InstallOutcome, String> {
-        let guard = Arc::clone(&self.state_sync_lock).lock_owned().await;
-        tokio::task::spawn_blocking(move || {
-            let _guard = guard;
-            self.save_blocking(&bundle)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-    }
-
-    fn save_blocking(&self, bundle: &DownloadedBundle) -> Result<InstallOutcome, String> {
+    /// Adds the files to the library, activates them if wanted and reads the library again.
+    fn save(&self, bundle: &DownloadedBundle) -> Result<(InstallOutcome, LibrarySnapshot), String> {
         let paths = &self.paths;
-        let policy = CollisionPolicy::Prompt;
         // Never install on top of a state that can't be read and saved.
         let mut state =
             open_library_state(paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
-        let mut db = CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
-        let report = ingest_downloaded_bundle(bundle, &self.request(), paths, &db, policy)
-            .map_err(|e| e.to_string())?;
-
-        // Index the new files before activating them.
-        let reconciled =
-            reconcile_startup(paths, &mut db, &mut state, policy).map_err(|e| e.to_string())?;
+        let report = {
+            let db = CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
+            let policy = CollisionPolicy::Prompt;
+            ingest_downloaded_bundle(bundle, &self.request(), paths, &db, policy)
+                .map_err(|e| e.to_string())?
+        };
 
         let mut outcome = InstallOutcome {
             installed_files: report.installed_files.len(),
@@ -931,36 +1031,42 @@ impl InstallTask {
         } else {
             report.touched_families
         };
-        outcome.families.retain(|slug| {
-            db.get_family_detail(slug)
-                .is_ok_and(|family| family.is_some())
-        });
+        outcome
+            .families
+            .retain(|slug| paths.family_dir(slug).is_dir());
 
-        let activate = self.activate && !outcome.families.is_empty();
-        if activate {
+        if self.activate && !outcome.families.is_empty() {
             for slug in &outcome.families {
                 // Keep a choice of single files if nothing new was added.
                 if outcome.installed_files > 0 || !state.active.contains_key(slug) {
                     state.set_family_active(slug, true);
                 }
             }
+            match state.save(&paths.state_file) {
+                Ok(()) => outcome.activated = true,
+                Err(err) => outcome.activation_problem = Some(err.to_string()),
+            }
         }
-        if activate || reconciled.state_modified {
-            state.save(&paths.state_file).map_err(|e| e.to_string())?;
+
+        let manager = self
+            .touch_os_fonts
+            .then(|| PlatformFontManager::new().ok())
+            .flatten();
+        let snapshot = load_library(
+            paths.clone(),
+            manager.as_ref().map(|m| m as &dyn OsFontManager),
+            LoadOptions::again(),
+        );
+        if outcome.activated {
+            outcome.activation_problem = snapshot.activation_problem.clone();
         }
-        if activate {
-            let manager = PlatformFontManager::new().map_err(|e| e.to_string())?;
-            let synced =
-                sync_active_fonts(&manager, paths, &db, &state).map_err(|e| e.to_string())?;
-            outcome.activation_problem = synced.failure_summary();
-            outcome.activated = true;
-        }
-        Ok(outcome)
+        Ok((outcome, snapshot))
     }
 }
 
-/// Opens the library at `root` with the real OS layer.
-fn open_library(root: PathBuf) -> LibrarySnapshot {
+/// Opens the library at `root` with the real OS layer. `index_read` receives what is known
+/// from last time, before the folder is checked for changes.
+fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> LibrarySnapshot {
     let cfg = AppConfig { library_path: root };
     let cfg_path = default_config_file().ok();
     let previously_used = cfg_path
@@ -968,9 +1074,14 @@ fn open_library(root: PathBuf) -> LibrarySnapshot {
         .and_then(|p| AppConfig::load(p).ok())
         .is_some_and(|known| known == cfg);
 
+    let paths = resolve_paths(&cfg);
+    if previously_used && let Some(snapshot) = read_library(paths.clone()) {
+        index_read(snapshot);
+    }
+
     let manager = PlatformFontManager::new().ok();
     let snapshot = load_library(
-        resolve_paths(&cfg),
+        paths,
         manager.as_ref().map(|m| m as &dyn OsFontManager),
         LoadOptions {
             previously_used,
@@ -1081,7 +1192,8 @@ mod tests {
             paths,
             http: Arc::new(ReqwestHttpClient::new().unwrap()),
             turn: Arc::new(Semaphore::new(1)),
-            state_sync_lock: Arc::default(),
+            library: Arc::default(),
+            touch_os_fonts: false,
             cancel: Arc::new(Notify::new()),
         }
     }
@@ -1090,30 +1202,89 @@ mod tests {
     async fn install_reports_progress_and_adds_the_font() {
         let root = tempfile::tempdir().unwrap();
         let (messages, mut inbox) = mpsc::unbounded_channel();
-        let end = task(root.path(), serve_font(false)).run(messages).await;
+        task(root.path(), serve_font(false)).run(messages).await;
 
-        let Message::InstallFinished {
-            end: InstallEnd::Done(outcome),
-            ..
-        } = end
+        let mut received = Vec::new();
+        let mut rest = Vec::new();
+        while let Some(message) = inbox.recv().await {
+            match message {
+                Message::InstallProgress { progress, .. } => {
+                    assert!(progress.total.is_some() && rest.is_empty());
+                    received.push(progress.received);
+                }
+                other => rest.push(other),
+            }
+        }
+        assert!(received.len() >= 2 && received.is_sorted(), "{received:?}");
+
+        // The library is on display before the install is reported as finished.
+        let [
+            Message::InstallSaving(_),
+            Message::LibraryReloaded(snapshot),
+            Message::InstallFinished {
+                end: InstallEnd::Done(outcome),
+                ..
+            },
+        ] = &rest[..]
         else {
-            panic!("{end:?}");
+            panic!("{rest:?}");
         };
+        assert_eq!(snapshot.local_families[0].slug, "test-font");
+        assert_eq!((snapshot.sequence, snapshot.saved_revision), (1, 0));
         assert_eq!(outcome.installed_files, 1);
         assert_eq!(outcome.families, BTreeSet::from(["test-font".to_string()]));
         assert!(!outcome.activated);
+    }
 
-        let mut received = Vec::new();
-        let mut last = None;
+    #[tokio::test]
+    async fn edits_made_during_an_install_survive_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut task = task(root.path(), serve_font(false));
+        task.activate = true;
+        let paths = task.paths.clone();
+        YafaState::default().save(&paths.state_file).unwrap();
+        let library = Arc::clone(&task.library);
+        let mut app = AppState::workspace(paths.clone());
+
+        // Clicked while the download runs, saved only after the install.
+        apply_message(&mut app, Message::ToggleFavorite("inter".into()));
+        let edits = app.edits.unsaved().to_vec();
+        let (messages, mut inbox) = mpsc::unbounded_channel();
+        task.run(messages).await;
         while let Some(message) = inbox.recv().await {
-            if let Message::InstallProgress { progress, .. } = &message {
-                assert!(progress.total.is_some());
-                received.push(progress.received);
-            }
-            last = Some(message);
+            apply_message(&mut app, message);
         }
-        assert!(received.len() >= 2 && received.is_sorted(), "{received:?}");
-        assert!(matches!(last, Some(Message::InstallSaving(_))));
+        assert!(app.yafa_state.favorites.contains("inter"));
+        assert!(app.yafa_state.active.contains_key("test-font"));
+
+        let save_to = paths.clone();
+        let saved = library
+            .run(move |access| access.save(&save_to, &edits, None))
+            .await
+            .unwrap();
+        assert!(matches!(
+            saved,
+            Message::StateSaved {
+                revision: 1,
+                problem: None
+            }
+        ));
+        apply_message(&mut app, saved);
+        assert!(app.edits.unsaved().is_empty());
+        assert_eq!(YafaState::load(&paths.state_file).unwrap(), app.yafa_state);
+    }
+
+    #[tokio::test]
+    async fn only_the_newest_waiting_render_gets_its_turn() {
+        let slot = RenderSlot::default();
+        let running = slot.next().wait().await.unwrap();
+        let waiting: Vec<_> = (0..3).map(|_| tokio::spawn(slot.next().wait())).collect();
+        drop(running);
+        let mut rendered = Vec::new();
+        for ticket in waiting {
+            rendered.push(ticket.await.unwrap().is_some());
+        }
+        assert_eq!(rendered, [false, false, true]);
     }
 
     #[tokio::test]
@@ -1131,16 +1302,20 @@ mod tests {
             Some(Message::InstallProgress { .. })
         ));
         cancel.notify_one();
-        let end = tokio::time::timeout(Duration::from_secs(5), running)
+        tokio::time::timeout(Duration::from_secs(5), running)
             .await
             .expect("cancelling takes effect at once")
             .unwrap();
+        let mut last = None;
+        while let Some(message) = inbox.recv().await {
+            last = Some(message);
+        }
         assert!(matches!(
-            end,
-            Message::InstallFinished {
+            last,
+            Some(Message::InstallFinished {
                 end: InstallEnd::Cancelled,
                 ..
-            }
+            })
         ));
         assert_eq!(turn.available_permits(), 1, "the next install can start");
         assert_eq!(std::fs::read_dir(library).unwrap().count(), 0);

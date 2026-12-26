@@ -2,18 +2,18 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tempfile::TempDir;
 use yafa_core::{LibraryProblem, LicenseKind, YafaPaths, YafaState};
 use yafa_gui::{
-    AppEffect, AppState, LibrarySnapshot, LoadOptions, Message, NavView, Recovery, apply_message,
-    load_library, recover_library,
+    AppEffect, AppState, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView, Recovery,
+    SyncScope, apply_message, load_library, read_library, recover_library, save_edits,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    Result, SystemFontEntry,
+    Result, SystemFontOrigin,
 };
 
 #[derive(Default)]
@@ -60,7 +60,7 @@ impl OsFontManager for FakeOs {
     fn is_up_to_date(&self, _: &ActivationTarget, _: &ManagedActiveFont) -> bool {
         true
     }
-    fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>> {
+    fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {
         Ok(Vec::new())
     }
     fn flush_os_cache(&self) -> Result<()> {
@@ -281,4 +281,168 @@ fn commercial_safe_filter_never_hides_fonts_on_this_machine() {
     }
     apply_message(&mut state, Message::ToggleFavoritesOnly);
     assert_eq!(state.filtered_cards().len(), 1);
+}
+
+#[test]
+fn the_library_is_shown_before_everything_else_has_loaded() {
+    let lab = Lab::used();
+    let mut state = AppState::workspace(lab.paths.clone());
+    state.library_loading = true;
+    assert_eq!(state.loading_label(), Some("Loading your library…"));
+
+    // The index is enough to show the library, but not to change it.
+    let index = read_library(lab.paths.clone()).unwrap();
+    let effects = apply_message(&mut state, Message::LibraryIndexRead(Box::new(index)));
+    assert_eq!(state.filtered_cards().len(), 2);
+    assert_eq!(state.loading_label(), None);
+    assert!(state.save_block_reason().is_some());
+    assert!(effects.contains(&AppEffect::LoadCatalog));
+    assert!(effects.contains(&AppEffect::ScanSystemFonts));
+
+    let effects = apply_message(&mut state, Message::LibraryReloaded(Box::new(lab.load())));
+    assert!(state.save_block_reason().is_none());
+    assert!(!effects.contains(&AppEffect::LoadCatalog), "only once");
+    assert!(!effects.contains(&AppEffect::ScanSystemFonts), "only once");
+    assert!(!saves(&effects));
+
+    // Views that are still loading say so instead of claiming to be empty.
+    for (view, label) in [
+        (NavView::BrowseOnline, "Loading online fonts…"),
+        (NavView::System, "Loading system fonts…"),
+    ] {
+        apply_message(&mut state, Message::SelectView(view));
+        assert_eq!(state.loading_label(), Some(label));
+    }
+    apply_message(&mut state, Message::SystemFontsScanned(Vec::new()));
+    assert_eq!(state.loading_label(), None);
+    let effects = apply_message(&mut state, Message::CatalogLoaded(Ok(Vec::new())));
+    assert_eq!(effects, [AppEffect::SyncCatalog(SyncScope::Outdated)]);
+    assert_eq!(state.catalog_status, LoadStatus::Done);
+}
+
+#[test]
+fn edits_made_while_the_library_reloads_are_kept() {
+    let lab = Lab::used();
+    let mut state = AppState::workspace(lab.paths.clone());
+    apply_message(&mut state, Message::LibraryReloaded(Box::new(lab.load())));
+
+    // The reload has read the file already when the user clicks.
+    let reload = lab.load();
+    apply_message(&mut state, Message::ToggleFavorite("inter".into()));
+    apply_message(&mut state, Message::ToggleFamilyActive("lato".into()));
+    let effects = apply_message(&mut state, Message::LibraryReloaded(Box::new(reload)));
+    let is_as_clicked = |yafa: &YafaState| {
+        yafa.favorites.contains("inter")
+            && yafa.favorites.contains("lato")
+            && !yafa.active.contains_key("lato")
+    };
+    assert!(is_as_clicked(&state.yafa_state));
+    assert!(saves(&effects), "the edits still have to be saved");
+
+    // Meanwhile a sync app changed the file. Both changes end up in it.
+    let mut synced = lab.saved_state();
+    synced.set_favorite("from-elsewhere", true);
+    synced.save(&lab.paths.state_file).unwrap();
+    let edits = state.edits.unsaved().to_vec();
+    save_edits(&lab.paths, &edits, 0).unwrap();
+    let saved = lab.saved_state();
+    assert!(is_as_clicked(&saved) && saved.favorites.contains("from-elsewhere"));
+
+    let revision = edits.last().unwrap().revision;
+    apply_message(
+        &mut state,
+        Message::StateSaved {
+            revision,
+            problem: None,
+        },
+    );
+    let mut snap = lab.load();
+    snap.saved_revision = revision;
+    snap.sequence = 2;
+    let effects = apply_message(&mut state, Message::LibraryReloaded(Box::new(snap)));
+    assert_eq!(state.yafa_state, lab.saved_state());
+    assert!(!saves(&effects));
+
+    // A snapshot that was overtaken by a newer one is ignored.
+    let mut old = lab.load();
+    old.sequence = 1;
+    old.local_families.clear();
+    apply_message(&mut state, Message::LibraryReloaded(Box::new(old)));
+    assert_eq!(state.local_families.len(), 2);
+}
+
+#[test]
+fn saving_never_replaces_a_file_it_cannot_read() {
+    let lab = Lab::used();
+    let mut state = AppState::workspace(lab.paths.clone());
+    apply_message(&mut state, Message::LibraryReloaded(Box::new(lab.load())));
+    apply_message(&mut state, Message::ToggleFavorite("inter".into()));
+    let edits = state.edits.unsaved().to_vec();
+
+    let conflict = b"<<<<<<< HEAD\n";
+    fs::write(&lab.paths.state_file, conflict).unwrap();
+    let problem = save_edits(&lab.paths, &edits, 0).unwrap_err();
+    assert_eq!(problem, "Not saved: yafa.toml can't be read.");
+    assert_eq!(fs::read(&lab.paths.state_file).unwrap(), conflict);
+
+    // A file that is gone is written again completely, not with this one edit only.
+    fs::remove_file(&lab.paths.state_file).unwrap();
+    save_edits(&lab.paths, &edits, 0).unwrap();
+    assert_eq!(lab.saved_state(), state.yafa_state);
+    assert!(state.yafa_state.active.contains_key("lato"));
+}
+
+#[test]
+fn an_empty_library_opens_with_the_online_fonts() {
+    let tmp = TempDir::new().unwrap();
+    let paths = YafaPaths::from_roots(tmp.path().join("YafaFonts"), tmp.path().join("cache"));
+    let snap = || load_library(paths.clone(), None, LoadOptions::default());
+    let start = || {
+        let mut state = AppState::workspace(paths.clone());
+        state.library_loading = true;
+        apply_message(&mut state, Message::LibraryReloaded(Box::new(snap())));
+        state
+    };
+    let catalog = || {
+        let offer = yafa_sources::FontSourceOffer {
+            provider: yafa_sources::ProviderKind::Fontshare,
+            provider_font_id: "x".into(),
+            license: LicenseKind::Ofl,
+            license_url: None,
+            homepage_url: None,
+            is_variable: false,
+            download_url: None,
+            preview_font_url: None,
+            styles: Vec::new(),
+            missing_charsets: Vec::new(),
+        };
+        Message::CatalogLoaded(Ok(vec![yafa_sources::MergedCatalogFamily {
+            id: "x".into(),
+            slug: "x".into(),
+            name: "X".into(),
+            designer: None,
+            foundry: None,
+            license: LicenseKind::Ofl,
+            tags: BTreeSet::new(),
+            tag_weights: Default::default(),
+            is_variable: false,
+            axes: Vec::new(),
+            primary_source: offer,
+            alternative_sources: Vec::new(),
+            local_status: yafa_sources::LocalStatus::NotInstalled,
+            popularity_score: None,
+            date_added: None,
+        }]))
+    };
+
+    let mut state = start();
+    assert_eq!(state.active_view, NavView::MyLibrary);
+    apply_message(&mut state, catalog());
+    assert_eq!(state.active_view, NavView::BrowseOnline);
+
+    // Unless the user went somewhere already.
+    let mut state = start();
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    apply_message(&mut state, catalog());
+    assert_eq!(state.active_view, NavView::MyLibrary);
 }

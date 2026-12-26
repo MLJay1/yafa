@@ -75,12 +75,16 @@ impl CompiledQuery {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.tokens.is_empty()
-    }
-
-    pub fn score_card(&self, card: &FontCardItem) -> Option<u32> {
-        score_card_tokens(card, &self.tokens, self.exact_mode)
+    /// How well a font matches, or `None` if it doesn't. Every token has to match.
+    pub fn score(&self, terms: &SearchTerms) -> Option<u32> {
+        let mut total = 0;
+        for token in &self.tokens {
+            match terms.score(token, self.exact_mode) {
+                0 => return None,
+                score => total += score,
+            }
+        }
+        Some(total)
     }
 }
 
@@ -92,111 +96,100 @@ impl CompiledQuery {
 /// - When `exact_mode` is `false`, unquoted tokens allow Damerau-Levenshtein typo tolerance.
 pub fn score_card(card: &FontCardItem, query: &str, exact_mode: bool) -> Option<u32> {
     let compiled = CompiledQuery::parse(query, exact_mode);
-    compiled.score_card(card)
+    compiled.score(&SearchTerms::of(card))
 }
 
-fn score_card_tokens(card: &FontCardItem, tokens: &[QueryToken], exact_mode: bool) -> Option<u32> {
-    if tokens.is_empty() {
-        return Some(0);
+/// Lowercase texts a font can be found by, prepared once instead of for every keystroke.
+#[derive(Debug, Clone)]
+pub struct SearchTerms {
+    name: String,
+    slug: String,
+    foundry: String,
+    designer: String,
+    /// Name, slug and the single words of all texts above.
+    words: Vec<String>,
+    tags: Vec<String>,
+}
+
+impl SearchTerms {
+    pub fn of(card: &FontCardItem) -> Self {
+        let normalize =
+            |text: &Option<String>| text.as_deref().map(normalize_phrase).unwrap_or_default();
+        let name = normalize_phrase(&card.name);
+        let slug = card.slug.to_ascii_lowercase();
+        let (foundry, designer) = (normalize(&card.foundry), normalize(&card.designer));
+
+        let mut words = vec![name.clone(), slug.clone()];
+        for text in [&name, &slug, &designer, &foundry] {
+            words.extend(
+                text.split(|c: char| !c.is_alphanumeric())
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+        words.sort_unstable();
+        words.dedup();
+
+        Self {
+            name,
+            slug,
+            foundry,
+            designer,
+            words,
+            tags: card.tags.iter().map(|t| t.to_ascii_lowercase()).collect(),
+        }
     }
 
-    let name_lower = normalize_phrase(&card.name);
-    let foundry_lower = card
-        .foundry
-        .as_deref()
-        .map(normalize_phrase)
-        .unwrap_or_default();
-    let designer_lower = card
-        .designer
-        .as_deref()
-        .map(normalize_phrase)
-        .unwrap_or_default();
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 
-    let mut name_terms: Vec<String> = Vec::new();
-    name_terms.push(name_lower.clone());
-    for word in name_lower
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-    {
-        name_terms.push(word.to_string());
+    fn score(&self, token: &QueryToken, exact_mode: bool) -> u32 {
+        match token {
+            QueryToken::Phrase(phrase) => self.score_phrase(phrase),
+            QueryToken::Word(word) => self.score_word(word, exact_mode),
+        }
     }
-    name_terms.push(card.slug.to_ascii_lowercase());
-    for part in card.slug.split('-').filter(|p| !p.is_empty()) {
-        name_terms.push(part.to_string());
+
+    fn score_phrase(&self, phrase: &str) -> u32 {
+        // Tags are compared whole so `"sans-serif"` never falsely matches `"serif"`.
+        let has_tag = |tag: &str| self.tags.iter().any(|t| t == tag);
+        if self.name == phrase {
+            120
+        } else if self.name.contains(phrase) {
+            100
+        } else if self.foundry.contains(phrase) || self.designer.contains(phrase) {
+            85
+        } else if has_tag(phrase) || tag_alias(phrase).is_some_and(has_tag) {
+            90
+        } else {
+            0
+        }
     }
-    for source in [&designer_lower, &foundry_lower] {
-        for w in source
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
+
+    fn score_word(&self, word: &str, exact_mode: bool) -> u32 {
+        let fuzzy = !exact_mode;
+        let by_word = self
+            .words
+            .iter()
+            .map(|term| score_token_against_term(word, term, true, fuzzy));
+        let by_tag = std::iter::once(word)
+            .chain(tag_alias(word))
+            .flat_map(|wanted| {
+                self.tags
+                    .iter()
+                    .map(move |tag| score_token_against_term(wanted, tag, false, fuzzy))
+            });
+        let best = by_word.chain(by_tag).max().unwrap_or(0);
+        if best == 0
+            && fuzzy
+            && word.len() >= 3
+            && (is_subsequence(word, &self.name) || is_subsequence(word, &self.slug))
         {
-            name_terms.push(w.to_string());
+            return 20;
         }
+        best
     }
-
-    // Keep tags whole so `"sans-serif"` never falsely matches `"serif"`.
-    let tag_terms: Vec<String> = card.tags.iter().map(|t| t.to_ascii_lowercase()).collect();
-
-    let mut total_score = 0u32;
-    for token in tokens {
-        let best = match token {
-            QueryToken::Phrase(phrase) => {
-                if name_lower == *phrase {
-                    120
-                } else if name_lower.contains(phrase) {
-                    100
-                } else if foundry_lower.contains(phrase) || designer_lower.contains(phrase) {
-                    85
-                } else if tag_terms.iter().any(|t| t == phrase)
-                    || tag_alias(phrase).is_some_and(|a| tag_terms.iter().any(|t| t == a))
-                {
-                    90
-                } else {
-                    0
-                }
-            }
-            QueryToken::Word(word) => {
-                let mut best_word = 0u32;
-                let alias = tag_alias(word);
-
-                for term in &name_terms {
-                    let s = score_token_against_term(word, term, true, !exact_mode);
-                    if s > best_word {
-                        best_word = s;
-                    }
-                }
-
-                for tag in &tag_terms {
-                    let s = score_token_against_term(word, tag, false, !exact_mode);
-                    if s > best_word {
-                        best_word = s;
-                    }
-                    if let Some(a) = alias {
-                        let sa = score_token_against_term(a, tag, false, !exact_mode);
-                        if sa > best_word {
-                            best_word = sa;
-                        }
-                    }
-                }
-
-                if !exact_mode
-                    && best_word == 0
-                    && word.len() >= 3
-                    && (is_subsequence(word, &name_lower) || is_subsequence(word, &card.slug))
-                {
-                    best_word = 20;
-                }
-
-                best_word
-            }
-        };
-
-        if best == 0 {
-            return None;
-        }
-        total_score += best;
-    }
-
-    Some(total_score)
 }
 
 fn tag_alias(token: &str) -> Option<&'static str> {
@@ -237,7 +230,7 @@ fn score_token_against_term(
         0
     };
     if max_dist > 0 && token.len().abs_diff(term.len()) <= max_dist {
-        let dist = damerau_levenshtein(token, term);
+        let dist = typos(token, term);
         if dist <= max_dist {
             return if dist == 1 { 42 } else { 30 };
         }
@@ -259,61 +252,46 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
     false
 }
 
-/// Optimal string alignment (restricted Damerau-Levenshtein) edit distance using
-/// three flat rolling rows (stack-allocated for terms <= 63 chars, zero heap allocs
-/// on the hot search path).
-fn damerau_levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let m = a.len();
-    let n = b.len();
-    if m == 0 {
-        return n;
+/// Number of typos (wrong, missing, extra or swapped characters) between two words.
+fn typos(a: &str, b: &str) -> usize {
+    if a.is_ascii() && b.is_ascii() {
+        return edit_distance(a.as_bytes(), b.as_bytes());
     }
-    if n == 0 {
-        return m;
-    }
+    let chars = |s: &str| s.chars().collect::<Vec<_>>();
+    edit_distance(&chars(a), &chars(b))
+}
 
-    if n < 64 {
-        let mut prev2 = [0usize; 64];
-        let mut prev1 = [0usize; 64];
-        let mut curr = [0usize; 64];
-        for (j, slot) in prev1.iter_mut().enumerate().take(n + 1) {
-            *slot = j;
-        }
-        for i in 1..=m {
-            curr[0] = i;
-            for j in 1..=n {
-                let cost = usize::from(a[i - 1] != b[j - 1]);
-                let mut val = (prev1[j] + 1).min(curr[j - 1] + 1).min(prev1[j - 1] + cost);
-                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                    val = val.min(prev2[j - 2] + 1);
-                }
-                curr[j] = val;
-            }
-            prev2[..=n].copy_from_slice(&prev1[..=n]);
-            prev1[..=n].copy_from_slice(&curr[..=n]);
-        }
-        return prev1[n];
+/// Optimal string alignment (restricted Damerau-Levenshtein) distance with three rolling
+/// rows, which live on the stack for words of usual length.
+fn edit_distance<T: PartialEq>(a: &[T], b: &[T]) -> usize {
+    const ON_STACK: usize = 32;
+    let width = b.len() + 1;
+    let mut stack = [0usize; 3 * ON_STACK];
+    let mut heap;
+    let rows = if width <= ON_STACK {
+        &mut stack[..3 * width]
+    } else {
+        heap = vec![0usize; 3 * width];
+        &mut heap[..]
+    };
+    let (mut before_last, rest) = rows.split_at_mut(width);
+    let (mut last, mut row) = rest.split_at_mut(width);
+    for (j, slot) in last.iter_mut().enumerate() {
+        *slot = j;
     }
-
-    let mut prev2 = vec![0usize; n + 1];
-    let mut prev1: Vec<usize> = (0..=n).collect();
-    let mut curr = vec![0usize; n + 1];
-    for i in 1..=m {
-        curr[0] = i;
-        for j in 1..=n {
+    for i in 1..=a.len() {
+        row[0] = i;
+        for j in 1..width {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut val = (prev1[j] + 1).min(curr[j - 1] + 1).min(prev1[j - 1] + cost);
+            let mut value = (last[j] + 1).min(row[j - 1] + 1).min(last[j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                val = val.min(prev2[j - 2] + 1);
+                value = value.min(before_last[j - 2] + 1);
             }
-            curr[j] = val;
+            row[j] = value;
         }
-        std::mem::swap(&mut prev2, &mut prev1);
-        std::mem::swap(&mut prev1, &mut curr);
+        (before_last, last, row) = (last, row, before_last);
     }
-    prev1[n]
+    last[b.len()]
 }
 
 #[cfg(test)]
@@ -388,5 +366,23 @@ mod tests {
         assert!(score_card(&proxima, "\"Prxima Nova\"", false).is_none());
         assert!(score_card(&nova_serif, "\"nova\" serif", false).is_some());
         assert!(score_card(&nova_sans, "\"nova\" serif", false).is_none());
+    }
+
+    #[test]
+    fn counts_typos() {
+        for (a, b, expected) in [
+            ("", "", 0),
+            ("abc", "", 3),
+            ("", "abc", 3),
+            ("serif", "serif", 0),
+            ("seirf", "serif", 1),
+            ("fntdiner", "fontdiner", 1),
+            ("kitten", "sitting", 3),
+            ("grün", "grun", 1),
+        ] {
+            assert_eq!(typos(a, b), expected, "{a} {b}");
+        }
+        let long = "x".repeat(80);
+        assert_eq!(typos(&long, &format!("{long}y")), 1);
     }
 }

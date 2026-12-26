@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use yafa_core::{
     ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FormatPreference, IndexedFontFile,
@@ -9,13 +10,12 @@ use yafa_core::{
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::FontInspection;
-use yafa_sources::{
-    DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind,
-};
+use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily};
 
+use crate::cards::CardPool;
+use crate::edits::EditLog;
 use crate::installs::{InstallEnd, InstallJob, InstallStatus};
 use crate::library::Recovery;
-use crate::search::CompiledQuery;
 
 pub const DEFAULT_HEADLINE_TEXT: &str = "The Quick Brown Fox";
 pub const DEFAULT_PANGRAM_TEXT: &str = "Sphinx of black quartz, judge my vow";
@@ -25,27 +25,6 @@ pub const DEFAULT_FONT_SIZE_PX: f32 = 52.0;
 
 /// Maximum cached card specimen bitmaps retained in memory before LRU eviction.
 pub const MAX_CACHED_CARD_SPECIMENS: usize = 256;
-
-/// Preferred ordering of high-signal tags shown in the dynamic tag filter bar
-/// (only tags actually populated in the current view are displayed).
-pub const PREFERRED_TAG_ORDER: &[&str] = &[
-    "sans-serif",
-    "serif",
-    "display",
-    "monospace",
-    "handwriting",
-    "variable",
-    "modern",
-    "editorial",
-    "friendly",
-    "vintage",
-    "sci-fi",
-    "coding",
-    "artistic",
-    "geometric",
-    "grotesque",
-    "slab",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -449,7 +428,16 @@ impl DrawerState {
     }
 }
 
-/// Snapshot emitted by background library bootstrap/reload tasks.
+/// Progress of something that is loaded in the background after the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoadStatus {
+    #[default]
+    NotStarted,
+    Loading,
+    Done,
+}
+
+/// The library as read by a background task. Online and system fonts are loaded separately.
 #[derive(Debug, Clone)]
 pub struct LibrarySnapshot {
     pub paths: YafaPaths,
@@ -458,8 +446,6 @@ pub struct LibrarySnapshot {
     pub local_preview_files: HashMap<String, PathBuf>,
     pub local_files_by_family: HashMap<String, Vec<IndexedFontFile>>,
     pub license_texts: HashMap<String, String>,
-    pub online_families: Vec<MergedCatalogFamily>,
-    pub system_fonts: Vec<SystemFontEntry>,
     pub notice: Option<String>,
     /// Set when the library could not be opened normally. Nothing may be saved while it is.
     pub problem: Option<LibraryProblem>,
@@ -468,6 +454,12 @@ pub struct LibrarySnapshot {
     pub issues: Vec<LibraryIssue>,
     /// Active entries whose fonts are not in the library folder right now.
     pub missing_active: Vec<String>,
+    /// Why some fonts could not be activated or deactivated.
+    pub activation_problem: Option<String>,
+    /// The last edit made in the app that `state` contains, see [`EditLog::rebase`].
+    pub saved_revision: u64,
+    /// Snapshots are numbered in the order they were taken.
+    pub sequence: u64,
 }
 
 /// Pure application state decoupled from windowing so state transitions are unit-testable.
@@ -476,9 +468,12 @@ pub struct AppState {
     pub screen: Screen,
     pub paths: Option<YafaPaths>,
     pub yafa_state: YafaState,
+    /// Edits of `yafa_state` on their way to `yafa.toml`.
+    pub edits: EditLog,
     pub active_view: NavView,
     pub system_origin_filter: SystemOriginFilter,
-    pub has_bootstrapped: bool,
+    /// The user has not picked a view yet, so an empty library may give way to online fonts.
+    pub choose_start_view: bool,
     pub favorites_only: bool,
     pub selected_collection: Option<String>,
     pub search_query: String,
@@ -509,6 +504,9 @@ pub struct AppState {
     pub library_issues: Vec<LibraryIssue>,
     pub missing_active: Vec<String>,
     pub show_issue_details: bool,
+    pub library_sequence: u64,
+    pub catalog_status: LoadStatus,
+    pub system_fonts_status: LoadStatus,
     pub is_syncing_catalog: bool,
     pub provider_failures: Vec<ProviderFailure>,
     pub local_families: Vec<FamilySummary>,
@@ -517,7 +515,9 @@ pub struct AppState {
     pub license_texts: HashMap<String, String>,
     pub online_families: Vec<MergedCatalogFamily>,
     pub system_fonts: Vec<SystemFontEntry>,
-    pub cached_cards: Vec<FontCardItem>,
+    pub(crate) card_pool: CardPool,
+    /// The cards on display after search and tags, in order.
+    pub cached_cards: Vec<Arc<FontCardItem>>,
     pub scroll_offset_y: f32,
     pub viewport_height: f32,
     pub overscan_rows: usize,
@@ -539,9 +539,10 @@ impl AppState {
             },
             paths: None,
             yafa_state: YafaState::default(),
+            edits: EditLog::default(),
             active_view: NavView::MyLibrary,
             system_origin_filter: SystemOriginFilter::All,
-            has_bootstrapped: false,
+            choose_start_view: true,
             favorites_only: false,
             selected_collection: None,
             search_query: String::new(),
@@ -570,6 +571,9 @@ impl AppState {
             library_issues: Vec::new(),
             missing_active: Vec::new(),
             show_issue_details: false,
+            library_sequence: 0,
+            catalog_status: LoadStatus::NotStarted,
+            system_fonts_status: LoadStatus::NotStarted,
             is_syncing_catalog: false,
             provider_failures: Vec::new(),
             local_families: Vec::new(),
@@ -578,6 +582,7 @@ impl AppState {
             license_texts: HashMap::new(),
             online_families: Vec::new(),
             system_fonts: Vec::new(),
+            card_pool: CardPool::default(),
             cached_cards: Vec::new(),
             scroll_offset_y: 0.0,
             viewport_height: 760.0,
@@ -698,8 +703,48 @@ impl AppState {
             .filter(|failure| self.is_provider_enabled(&failure.provider_id))
     }
 
+    fn is_pending(&self, status: LoadStatus) -> bool {
+        match status {
+            LoadStatus::NotStarted => self.library_loading,
+            LoadStatus::Loading => true,
+            LoadStatus::Done => false,
+        }
+    }
+
+    /// Whether `view` is missing fonts that are still being loaded.
+    pub fn is_view_loading(&self, view: NavView) -> bool {
+        match view {
+            NavView::MyLibrary | NavView::Active => {
+                self.library_loading && self.local_families.is_empty()
+            }
+            NavView::BrowseOnline => {
+                self.online_families.is_empty()
+                    && (self.is_pending(self.catalog_status) || self.is_syncing_catalog)
+            }
+            NavView::System => {
+                self.system_fonts.is_empty() && self.is_pending(self.system_fonts_status)
+            }
+        }
+    }
+
+    /// What to say instead of "nothing here" while the fonts on display are being loaded.
+    pub fn loading_label(&self) -> Option<&'static str> {
+        if self.favorites_only || self.selected_collection.is_some() {
+            return [NavView::MyLibrary, NavView::BrowseOnline, NavView::System]
+                .into_iter()
+                .any(|view| self.is_view_loading(view))
+                .then_some("Loading your fonts…");
+        }
+        self.is_view_loading(self.active_view)
+            .then_some(match self.active_view {
+                NavView::MyLibrary | NavView::Active => "Loading your library…",
+                NavView::BrowseOnline => "Loading online fonts…",
+                NavView::System => "Loading system fonts…",
+            })
+    }
+
     /// Zero-copy slice of the currently filtered & sorted font cards.
-    pub fn filtered_cards(&self) -> &[FontCardItem] {
+    pub fn filtered_cards(&self) -> &[Arc<FontCardItem>] {
         &self.cached_cards
     }
 
@@ -778,399 +823,6 @@ impl AppState {
                 && !self.favorites_only
                 && self.selected_collection.is_none()
                 && self.system_origin_filter != SystemOriginFilter::All)
-    }
-
-    fn build_online_card(&self, fam: &MergedCatalogFamily) -> Option<FontCardItem> {
-        let disabled = &self.yafa_state.preferences.disabled_providers;
-        let mut all_offers =
-            std::iter::once(&fam.primary_source).chain(fam.alternative_sources.iter());
-        let active_offer = all_offers.find(|offer| !disabled.contains(offer.provider.as_str()))?;
-        let alts: Vec<FontSourceOffer> = std::iter::once(&fam.primary_source)
-            .chain(fam.alternative_sources.iter())
-            .filter(|o| {
-                !disabled.contains(o.provider.as_str()) && o.provider != active_offer.provider
-            })
-            .cloned()
-            .collect();
-
-        let local_preview_path = self.local_preview_files.get(&fam.slug).cloned();
-        Some(FontCardItem {
-            id: format!("online:{}", fam.id),
-            slug: fam.slug.clone(),
-            name: fam.name.clone(),
-            designer: fam.designer.clone(),
-            foundry: fam.foundry.clone().or_else(|| fam.designer.clone()),
-            license: active_offer.license,
-            is_variable: fam.is_variable,
-            axes: fam.axes.clone(),
-            style_count: match active_offer
-                .styles
-                .iter()
-                .filter(|s| !s.is_variable)
-                .count()
-            {
-                0 => active_offer.styles.len(),
-                fixed_styles => fixed_styles,
-            },
-            tags: fam.tags.clone(),
-            local_status: fam.local_status,
-            is_favorite: self.yafa_state.favorites.contains(&fam.slug),
-            local_preview_path,
-            online_preview_url: active_offer.preview_font_url.clone(),
-            source_name: active_offer.provider.display_name().to_string(),
-            source_url: active_offer.homepage_url.clone(),
-            primary_offer: Some(active_offer.clone()),
-            alternative_sources: alts,
-            source_view: NavView::BrowseOnline,
-            system_origin: None,
-            popularity_score: fam.popularity_score,
-            date_added: fam.date_added.clone(),
-            updated_at: 0,
-        })
-    }
-
-    fn build_local_card(&self, fam: &FamilySummary, source_view: NavView) -> FontCardItem {
-        let is_active = self.yafa_state.active.contains_key(&fam.slug);
-        let mut tags = fam.tags.clone();
-        if let Some(custom) = self.yafa_state.custom_tags.get(&fam.slug) {
-            tags.extend(custom.iter().cloned());
-        }
-        let src_name = fam
-            .source
-            .as_deref()
-            .map(|id| ProviderKind::from_id(id).display_name().to_string())
-            .unwrap_or_else(|| "Local Library".to_string());
-        FontCardItem {
-            id: format!("local:{}", fam.slug),
-            slug: fam.slug.clone(),
-            name: fam.name.clone(),
-            designer: fam.designer.clone(),
-            foundry: fam.foundry.clone().or_else(|| fam.designer.clone()),
-            license: fam.license,
-            is_variable: fam.is_variable,
-            axes: fam.axes.clone(),
-            style_count: fam.style_count,
-            tags,
-            local_status: if is_active {
-                LocalStatus::Active
-            } else {
-                LocalStatus::InLibrary
-            },
-            is_favorite: self.yafa_state.favorites.contains(&fam.slug),
-            local_preview_path: self.local_preview_files.get(&fam.slug).cloned(),
-            online_preview_url: None,
-            primary_offer: None,
-            alternative_sources: Vec::new(),
-            source_name: src_name,
-            source_url: fam.source_url.clone(),
-            source_view,
-            system_origin: None,
-            popularity_score: None,
-            date_added: None,
-            updated_at: fam.updated_at,
-        }
-    }
-
-    fn build_system_cards(&self) -> Vec<FontCardItem> {
-        let mut grouped: BTreeMap<String, Vec<&SystemFontEntry>> = BTreeMap::new();
-        for entry in &self.system_fonts {
-            grouped
-                .entry(slugify_family(&entry.family_name))
-                .or_default()
-                .push(entry);
-        }
-        grouped
-            .into_iter()
-            .map(|(slug, mut entries)| {
-                entries.sort_by(|a, b| {
-                    a.weight
-                        .cmp(&b.weight)
-                        .then_with(|| a.style.cmp(&b.style))
-                        .then_with(|| a.subfamily_name.cmp(&b.subfamily_name))
-                });
-                let preview = entries
-                    .iter()
-                    .find(|e| e.is_variable && e.style == yafa_core::FontStyle::Normal)
-                    .or_else(|| {
-                        entries
-                            .iter()
-                            .find(|e| e.weight == 400 && e.style == yafa_core::FontStyle::Normal)
-                    })
-                    .copied()
-                    .unwrap_or(entries[0]);
-                let is_variable = entries.iter().any(|e| e.is_variable);
-                let origin = if entries
-                    .iter()
-                    .any(|e| e.origin == SystemFontOrigin::UserInstalled)
-                {
-                    SystemFontOrigin::UserInstalled
-                } else {
-                    SystemFontOrigin::OsBundled
-                };
-                let designer = entries.iter().find_map(|e| e.designer.clone());
-                let foundry = entries
-                    .iter()
-                    .find_map(|e| e.foundry.clone())
-                    .or_else(|| designer.clone());
-                let axes = entries
-                    .iter()
-                    .find(|e| !e.axes.is_empty())
-                    .map(|e| e.axes.clone())
-                    .unwrap_or_default();
-                let mut tags = BTreeSet::new();
-                if is_variable {
-                    tags.insert("variable".to_string());
-                }
-                if let Some(custom) = self.yafa_state.custom_tags.get(&slug) {
-                    tags.extend(custom.iter().cloned());
-                }
-                FontCardItem {
-                    id: format!("system:{slug}"),
-                    slug: slug.clone(),
-                    name: preview.family_name.clone(),
-                    designer,
-                    foundry,
-                    license: LicenseKind::Unknown,
-                    is_variable,
-                    axes,
-                    style_count: entries.len(),
-                    tags,
-                    local_status: LocalStatus::InLibrary,
-                    is_favorite: self.yafa_state.favorites.contains(&slug),
-                    local_preview_path: Some(preview.path.clone()),
-                    online_preview_url: None,
-                    primary_offer: None,
-                    alternative_sources: Vec::new(),
-                    source_name: origin.label().to_string(),
-                    source_url: None,
-                    source_view: NavView::System,
-                    system_origin: Some(origin),
-                    popularity_score: None,
-                    date_added: None,
-                    updated_at: 0,
-                }
-            })
-            .collect()
-    }
-
-    /// Rebuilds `cached_cards` and data-driven `available_tags` from current pools,
-    /// filters, search, and sort order.
-    pub fn rebuild_filtered_cards(&mut self) {
-        let is_cross_source_view = self.favorites_only || self.selected_collection.is_some();
-
-        let raw: Vec<FontCardItem> = if is_cross_source_view {
-            // Favorites and Collections span Local Library, Online Catalog, and System Fonts
-            // (deduplicated by slug, preferring Local > Online > System) so starred or collected
-            // fonts always show up regardless of which tab the user was previously viewing.
-            let mut seen_slugs: HashSet<String> = HashSet::new();
-            let mut combined = Vec::new();
-            for fam in &self.local_families {
-                if seen_slugs.insert(fam.slug.clone()) {
-                    combined.push(self.build_local_card(fam, NavView::MyLibrary));
-                }
-            }
-            for fam in &self.online_families {
-                if !seen_slugs.contains(&fam.slug)
-                    && let Some(card) = self.build_online_card(fam)
-                {
-                    seen_slugs.insert(card.slug.clone());
-                    combined.push(card);
-                }
-            }
-            for card in self.build_system_cards() {
-                if seen_slugs.insert(card.slug.clone()) {
-                    combined.push(card);
-                }
-            }
-            combined
-        } else {
-            match self.active_view {
-                NavView::BrowseOnline => self
-                    .online_families
-                    .iter()
-                    .filter_map(|fam| self.build_online_card(fam))
-                    .collect(),
-                NavView::MyLibrary | NavView::Active => self
-                    .local_families
-                    .iter()
-                    .map(|fam| self.build_local_card(fam, self.active_view))
-                    .filter(|item| {
-                        self.active_view != NavView::Active
-                            || item.local_status == LocalStatus::Active
-                    })
-                    .collect(),
-                NavView::System => self
-                    .build_system_cards()
-                    .into_iter()
-                    .filter(|card| match self.system_origin_filter {
-                        SystemOriginFilter::All => true,
-                        SystemOriginFilter::UserInstalled => {
-                            card.system_origin == Some(SystemFontOrigin::UserInstalled)
-                        }
-                        SystemOriginFilter::OsBundled => {
-                            card.system_origin == Some(SystemFontOrigin::OsBundled)
-                        }
-                    })
-                    .collect(),
-            }
-        };
-
-        // Pre-filter by view/favorites/collection/commercial-safe so tag counts reflect
-        // what is genuinely populated in the user's current view (no 0-font dead chips!).
-        let base_pool: Vec<FontCardItem> = raw
-            .into_iter()
-            .filter(|card| {
-                if self.favorites_only && !card.is_favorite {
-                    return false;
-                }
-                if let Some(collection) = &self.selected_collection {
-                    let members = self.yafa_state.collections.get(collection);
-                    if !members.is_some_and(|m| m.contains(&card.slug)) {
-                        return false;
-                    }
-                }
-                !(self.commercial_safe_only
-                    && card.source_view == NavView::BrowseOnline
-                    && !card.license.is_commercial_safe())
-            })
-            .collect();
-
-        // Compute dynamic tag frequencies across `base_pool`.
-        let mut tag_counts: HashMap<String, usize> = HashMap::new();
-        for card in &base_pool {
-            for tag in &card.tags {
-                *tag_counts.entry(tag.clone()).or_insert(0) += 1;
-            }
-            if card.is_variable && !card.tags.contains("variable") {
-                *tag_counts.entry("variable".to_string()).or_insert(0) += 1;
-            }
-        }
-
-        // Minimum threshold avoids showing sparse 1-2 font tags on large catalogs while still
-        // surfacing tags in small local libraries.
-        let min_count = if base_pool.len() >= 40 { 5 } else { 1 };
-        let mut dynamic_tags: Vec<(String, usize)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-
-        for &pref in PREFERRED_TAG_ORDER {
-            let cnt = tag_counts.get(pref).copied().unwrap_or(0);
-            if cnt >= min_count || self.selected_tags.contains(pref) {
-                dynamic_tags.push((pref.to_string(), cnt));
-                seen.insert(pref.to_string());
-            }
-        }
-        // Always retain any manually selected tag so the user can toggle it off.
-        for sel in &self.selected_tags {
-            if !seen.contains(sel) {
-                let cnt = tag_counts.get(sel).copied().unwrap_or(0);
-                dynamic_tags.push((sel.clone(), cnt));
-                seen.insert(sel.clone());
-            }
-        }
-        // Fill up to 12 tags with the most populated remaining tags if fewer than 10 preferred matched.
-        if dynamic_tags.len() < 10 {
-            let mut extras: Vec<(String, usize)> = tag_counts
-                .into_iter()
-                .filter(|(t, c)| !seen.contains(t) && *c >= min_count)
-                .collect();
-            extras.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            for pair in extras
-                .into_iter()
-                .take(12usize.saturating_sub(dynamic_tags.len()))
-            {
-                dynamic_tags.push(pair);
-            }
-        }
-        self.available_tags = dynamic_tags;
-
-        let compiled_query = CompiledQuery::parse(&self.search_query, self.search_exact);
-        let has_query = !compiled_query.is_empty();
-        let mut scored: Vec<(u32, FontCardItem)> = base_pool
-            .into_iter()
-            .filter_map(|card| {
-                if !self.selected_tags.is_empty()
-                    && !self.selected_tags.iter().all(|tag| {
-                        if tag == "variable" {
-                            card.is_variable || card.tags.contains("variable")
-                        } else {
-                            card.tags.contains(tag)
-                        }
-                    })
-                {
-                    return None;
-                }
-                let score = compiled_query.score_card(&card)?;
-                Some((score, card))
-            })
-            .collect();
-
-        let sort_order = self.sort_order;
-        let seed = self.random_seed;
-        scored.sort_by(|(sa, a), (sb, b)| {
-            if has_query && sa != sb {
-                return sb.cmp(sa);
-            }
-            match sort_order {
-                SortOrder::Popular => {
-                    let pa = a.popularity_score.unwrap_or(0.0);
-                    let pb = b.popularity_score.unwrap_or(0.0);
-                    pb.total_cmp(&pa).then_with(|| {
-                        a.name
-                            .to_ascii_lowercase()
-                            .cmp(&b.name.to_ascii_lowercase())
-                    })
-                }
-                SortOrder::Recent => b
-                    .date_added
-                    .as_deref()
-                    .unwrap_or("")
-                    .cmp(a.date_added.as_deref().unwrap_or(""))
-                    .then_with(|| b.updated_at.cmp(&a.updated_at))
-                    .then_with(|| {
-                        a.name
-                            .to_ascii_lowercase()
-                            .cmp(&b.name.to_ascii_lowercase())
-                    }),
-                SortOrder::Oldest => {
-                    let da = a.date_added.as_deref().unwrap_or("9999-99-99");
-                    let db = b.date_added.as_deref().unwrap_or("9999-99-99");
-                    da.cmp(db)
-                        .then_with(|| a.updated_at.cmp(&b.updated_at))
-                        .then_with(|| {
-                            a.name
-                                .to_ascii_lowercase()
-                                .cmp(&b.name.to_ascii_lowercase())
-                        })
-                }
-                SortOrder::Alphabetical => a
-                    .name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase()),
-                SortOrder::ReverseAlphabetical => b
-                    .name
-                    .to_ascii_lowercase()
-                    .cmp(&a.name.to_ascii_lowercase()),
-                SortOrder::MostStyles => b.style_count.cmp(&a.style_count).then_with(|| {
-                    a.name
-                        .to_ascii_lowercase()
-                        .cmp(&b.name.to_ascii_lowercase())
-                }),
-                SortOrder::Random => {
-                    let ha = shuffle_hash(&a.id, seed);
-                    let hb = shuffle_hash(&b.id, seed);
-                    ha.cmp(&hb)
-                }
-            }
-        });
-
-        self.cached_cards = scored.into_iter().map(|(_, card)| card).collect();
-
-        // Dismiss inline preview if its card is no longer visible in the filtered list.
-        if let Some(active) = &self.active_preview
-            && !self.cached_cards.iter().any(|c| c.id == active.card_id)
-        {
-            self.active_preview = None;
-        }
     }
 
     /// Computes the virtualized row range `[start_row..end_row)` for the current layout.
@@ -1434,6 +1086,110 @@ impl AppState {
         })
     }
 
+    /// Takes over a newly read library, keeping edits it doesn't contain yet.
+    fn show_library(&mut self, snap: LibrarySnapshot, effects: &mut Vec<AppEffect>) {
+        self.library_problem = snap.problem;
+        self.backup_age = snap.backup_age;
+        self.confirm_start_fresh = false;
+        self.library_issues = snap.issues;
+        self.missing_active = snap.missing_active;
+        self.paths = Some(snap.paths);
+        self.yafa_state = self
+            .edits
+            .rebase(snap.state, snap.saved_revision, &self.yafa_state);
+        self.commercial_safe_only = self.yafa_state.preferences.commercial_safe_only;
+        if let Some(sample) = &self.yafa_state.preferences.sample_text {
+            self.sample_text = sample.clone();
+            self.sample_preset = SamplePreset::Custom;
+        }
+        self.local_families = snap.local_families;
+        self.local_preview_files = snap.local_preview_files;
+        self.local_files_by_family = snap.local_files_by_family;
+        self.license_texts = snap.license_texts;
+        self.refresh_local_statuses();
+        self.refresh_drawer_files(effects);
+        if let Some(notice) = snap.notice {
+            self.status_banner = Some(notice);
+        }
+
+        // With the library on screen, the rest can follow.
+        if self.catalog_status == LoadStatus::NotStarted {
+            self.catalog_status = LoadStatus::Loading;
+            effects.push(AppEffect::LoadCatalog);
+        }
+        if self.system_fonts_status == LoadStatus::NotStarted {
+            self.system_fonts_status = LoadStatus::Loading;
+            effects.push(AppEffect::ScanSystemFonts);
+        }
+        self.pick_start_view();
+        self.rebuild_filtered_cards();
+        self.bump_render_epoch();
+        effects.extend(self.schedule_visible_renders());
+    }
+
+    /// Refreshes the overview of a font whose files were just installed or changed.
+    fn refresh_drawer_files(&mut self, effects: &mut Vec<AppEffect>) {
+        let Some(drawer) = &mut self.drawer else {
+            return;
+        };
+        let Some(files) = self
+            .local_files_by_family
+            .get(&drawer.slug)
+            .filter(|files| !files.is_empty())
+        else {
+            return;
+        };
+        drawer.is_installed = true;
+        drawer.files = files.clone();
+        drawer.license_text = self.license_texts.get(&drawer.slug).cloned();
+        drawer.local_preview_path = self.local_preview_files.get(&drawer.slug).cloned();
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        let previous = drawer.font();
+        drawer.styles = local_style_options(files, paths);
+        drawer.selected_style_idx = drawer
+            .selected_style_idx
+            .min(drawer.styles.len().saturating_sub(1));
+        // The preview now comes from the installed file instead of the online one.
+        if drawer.font() != previous {
+            drawer.selected_style_idx = default_style_index(&drawer.styles);
+            drawer.reset_for_new_font();
+            effects.extend(self.drawer_render_effect());
+            effects.extend(self.drawer_inspect_effect());
+        }
+    }
+
+    /// Someone with an empty library starts with the online fonts, once there are any.
+    fn pick_start_view(&mut self) {
+        if !self.choose_start_view || self.library_loading {
+            return;
+        }
+        if !self.local_families.is_empty() {
+            self.choose_start_view = false;
+        } else if !self.online_families.is_empty() {
+            self.choose_start_view = false;
+            self.active_view = NavView::BrowseOnline;
+        }
+    }
+
+    fn show_catalog(&mut self, families: Vec<MergedCatalogFamily>) {
+        self.catalog_status = LoadStatus::Done;
+        self.online_families = families;
+        self.refresh_local_statuses();
+        self.pick_start_view();
+        self.rebuild_filtered_cards();
+    }
+
+    /// Font lists are renewed once per start if they are missing or older than a week.
+    fn sync_outdated_catalogs(&mut self) -> Option<AppEffect> {
+        if self.is_syncing_catalog {
+            return None;
+        }
+        self.is_syncing_catalog = true;
+        Some(AppEffect::SyncCatalog(SyncScope::Outdated))
+    }
+
     fn refresh_local_statuses(&mut self) {
         let local_slugs: HashSet<&str> = self
             .local_families
@@ -1565,7 +1321,17 @@ pub enum Message {
     CatalogSynced(Result<CatalogSyncResult, String>),
     RetryFailedProviders,
     DismissProviderFailures,
+    /// The library as it was indexed last time, shown while the folder is being checked.
+    LibraryIndexRead(Box<LibrarySnapshot>),
     LibraryReloaded(Box<LibrarySnapshot>),
+    CatalogLoaded(Result<Vec<MergedCatalogFamily>, String>),
+    SystemFontsScanned(Vec<SystemFontEntry>),
+    /// All edits up to `revision` are in `yafa.toml`.
+    StateSaved {
+        revision: u64,
+        /// Why the OS fonts could not be updated, if so.
+        problem: Option<String>,
+    },
     SyncFailed(String),
 
     // Library problems & import notes
@@ -1639,6 +1405,9 @@ pub enum AppEffect {
     BootstrapLibrary(PathBuf),
     ReloadLibrary,
     RecoverLibrary(Recovery),
+    /// Read the online fonts known from last time.
+    LoadCatalog,
+    ScanSystemFonts,
     SyncCatalog(SyncScope),
     InstallOffer {
         slug: String,
@@ -1647,7 +1416,9 @@ pub enum AppEffect {
         activate_on_install: bool,
     },
     CancelInstall(String),
+    /// Save the unsaved [`AppState::edits`] and update the active OS fonts.
     SaveAndSyncActive,
+    /// Save the unsaved [`AppState::edits`].
     SaveStateOnly,
     RenderCardSpecimen {
         card_id: String,
@@ -1723,6 +1494,14 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             )
         });
     }
+    if effects.iter().any(|effect| {
+        matches!(
+            effect,
+            AppEffect::SaveAndSyncActive | AppEffect::SaveStateOnly
+        )
+    }) {
+        state.edits.record(&state.yafa_state);
+    }
     effects
 }
 
@@ -1774,6 +1553,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SelectView(view) => {
             state.active_view = view;
+            state.choose_start_view = false;
             state.failed_previews.clear();
             state.favorites_only = false;
             state.selected_collection = None;
@@ -1845,7 +1625,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::SearchChanged(q) => {
             state.search_query = q;
             state.scroll_offset_y = 0.0;
-            state.rebuild_filtered_cards();
+            state.refilter_cards();
             effects.push(AppEffect::ScrollToTop);
             effects.extend(state.schedule_visible_renders());
         }
@@ -1853,7 +1633,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if !state.search_query.is_empty() {
                 state.search_query.clear();
                 state.scroll_offset_y = 0.0;
-                state.rebuild_filtered_cards();
+                state.refilter_cards();
                 effects.push(AppEffect::ScrollToTop);
                 effects.extend(state.schedule_visible_renders());
             }
@@ -1861,7 +1641,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ToggleSearchExact => {
             state.search_exact = !state.search_exact;
             state.scroll_offset_y = 0.0;
-            state.rebuild_filtered_cards();
+            state.refilter_cards();
             effects.push(AppEffect::ScrollToTop);
             effects.extend(state.schedule_visible_renders());
         }
@@ -1872,7 +1652,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     state.selected_tags.insert(norm);
                 }
                 state.scroll_offset_y = 0.0;
-                state.rebuild_filtered_cards();
+                state.refilter_cards();
                 effects.push(AppEffect::ScrollToTop);
                 effects.extend(state.schedule_visible_renders());
             }
@@ -1961,7 +1741,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
             state.sort_order = effective;
             state.scroll_offset_y = 0.0;
-            state.rebuild_filtered_cards();
+            state.refilter_cards();
             effects.push(AppEffect::ScrollToTop);
             effects.extend(state.schedule_visible_renders());
         }
@@ -2053,6 +1833,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             // If the user just enabled a provider with zero cached entries, trigger a sync so
             // its catalog populates automatically without needing a manual Refresh click.
             if was_disabled
+                && state.catalog_status != LoadStatus::Loading
                 && state.cached_count_for_provider(&provider_id) == 0
                 && !state.is_syncing_catalog
             {
@@ -2090,7 +1871,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 effects.push(AppEffect::FocusCardPreviewInput);
                 return effects;
             }
-            if let Some(card) = state.cached_cards.iter().find(|c| c.id == card_id).cloned() {
+            if let Some(card) = state.cached_cards.iter().find(|c| c.id == card_id) {
+                let card = FontCardItem::clone(card);
                 let styles = state.build_style_options(&card);
                 let default_idx = default_style_index(&styles);
                 let wght_axis = card.axes.iter().find(|a| a.tag == "wght");
@@ -2367,6 +2149,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 .retain(|job| job.slug != slug || job.is_running());
         }
         Message::InstallFinished { slug, end } => match end {
+            // The library with the new font arrived just before this message.
             InstallEnd::Done(outcome) => {
                 let name = state
                     .install_job(&slug)
@@ -2379,21 +2162,6 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                         .find(|f| f.slug == family)
                         .map_or_else(|| family.to_string(), |f| f.name.clone())
                 }));
-                if outcome.activated {
-                    for family in &outcome.families {
-                        state.yafa_state.set_family_active(family, true);
-                    }
-                }
-                if let Some(drawer) = &mut state.drawer
-                    && outcome.families.contains(&drawer.slug)
-                {
-                    drawer.is_installed = true;
-                }
-                state.refresh_local_statuses();
-                state.rebuild_filtered_cards();
-                // Files, yafa.toml and OS activation are already up to date; only the
-                // displayed library is behind.
-                effects.push(AppEffect::ReloadLibrary);
             }
             InstallEnd::Cancelled => state.installs.retain(|job| job.slug != slug),
             InstallEnd::Failed(reason) => {
@@ -2446,6 +2214,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.failed_previews.clear();
             state.status_banner = Some("Refreshing library, system fonts & catalogs…".to_string());
             effects.push(AppEffect::ReloadLibrary);
+            effects.push(AppEffect::ScanSystemFonts);
             effects.push(AppEffect::SyncCatalog(SyncScope::All));
         }
         Message::CatalogSynced(result) => {
@@ -2460,10 +2229,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                         return effects;
                     }
                     let count = outcome.families.len();
-                    state.online_families = outcome.families;
                     state.failed_previews.clear();
-                    state.refresh_local_statuses();
-                    state.rebuild_filtered_cards();
+                    state.show_catalog(outcome.families);
                     let failed = state.visible_provider_failures().count();
                     state.status_banner = Some(match failed {
                         0 => format!("{count} online font families available."),
@@ -2488,74 +2255,49 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
         }
         Message::DismissProviderFailures => state.provider_failures.clear(),
+        Message::StateSaved { revision, problem } => {
+            state.edits.saved(revision);
+            if problem.is_some() {
+                state.status_banner = problem;
+            }
+        }
         Message::SyncFailed(err) => {
             state.status_banner = Some(err);
         }
-        Message::LibraryReloaded(snapshot) => {
-            let snap = *snapshot;
-            let first_bootstrap = !state.has_bootstrapped;
-            state.has_bootstrapped = true;
-            state.library_loading = false;
-            state.library_problem = snap.problem;
-            state.backup_age = snap.backup_age;
-            state.confirm_start_fresh = false;
-            state.library_issues = snap.issues;
-            state.missing_active = snap.missing_active;
-            state.paths = Some(snap.paths);
-            state.yafa_state = snap.state;
-            state.commercial_safe_only = state.yafa_state.preferences.commercial_safe_only;
-            if let Some(sample) = &state.yafa_state.preferences.sample_text {
-                state.sample_text = sample.clone();
-                state.sample_preset = SamplePreset::Custom;
+        Message::CatalogLoaded(result) => {
+            // A refresh may have been faster.
+            if state.catalog_status == LoadStatus::Loading {
+                // If this fails, the refresh below fails as well and says why.
+                state.show_catalog(result.unwrap_or_default());
+                effects.extend(state.schedule_visible_renders());
+                effects.extend(state.sync_outdated_catalogs());
             }
-            state.local_families = snap.local_families;
-            state.local_preview_files = snap.local_preview_files;
-            state.local_files_by_family = snap.local_files_by_family;
-            state.license_texts = snap.license_texts;
-            state.online_families = snap.online_families;
-            state.system_fonts = snap.system_fonts;
-            state.refresh_local_statuses();
-            // Refresh open modal's installed state, local files, and style selector if it was just installed.
-            if let Some(drawer) = &mut state.drawer
-                && let Some(files) = state.local_files_by_family.get(&drawer.slug)
-                && !files.is_empty()
-            {
-                drawer.is_installed = true;
-                drawer.files = files.clone();
-                drawer.license_text = state.license_texts.get(&drawer.slug).cloned();
-                drawer.local_preview_path = state.local_preview_files.get(&drawer.slug).cloned();
-                if let Some(paths) = &state.paths {
-                    let previous = drawer.font();
-                    drawer.styles = local_style_options(files, paths);
-                    drawer.selected_style_idx = drawer
-                        .selected_style_idx
-                        .min(drawer.styles.len().saturating_sub(1));
-                    // The preview now comes from the installed file instead of the online one.
-                    if drawer.font() != previous {
-                        drawer.selected_style_idx = default_style_index(&drawer.styles);
-                        drawer.reset_for_new_font();
-                        effects.extend(state.drawer_render_effect());
-                        effects.extend(state.drawer_inspect_effect());
-                    }
-                }
-            }
-            if let Some(notice) = snap.notice {
-                state.status_banner = Some(notice);
-            }
-            if first_bootstrap
-                && state.active_view == NavView::MyLibrary
-                && state.local_families.is_empty()
-                && !state.online_families.is_empty()
-            {
-                state.active_view = NavView::BrowseOnline;
-            }
+        }
+        Message::SystemFontsScanned(fonts) => {
+            state.system_fonts_status = LoadStatus::Done;
+            state.system_fonts = fonts;
             state.rebuild_filtered_cards();
-            state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
-            // Font lists are renewed once per start if they are missing or older than a week.
-            if (first_bootstrap || state.online_families.is_empty()) && !state.is_syncing_catalog {
-                state.is_syncing_catalog = true;
-                effects.push(AppEffect::SyncCatalog(SyncScope::Outdated));
+        }
+        Message::LibraryIndexRead(snapshot) => {
+            // Nothing can be saved before the library has been checked as well.
+            if state.library_loading {
+                state.show_library(*snapshot, &mut effects);
+            }
+        }
+        Message::LibraryReloaded(snapshot) => {
+            // Tasks deliver their snapshots separately, so an old one can arrive last.
+            if snapshot.sequence < state.library_sequence {
+                return effects;
+            }
+            state.library_sequence = snapshot.sequence;
+            state.library_loading = false;
+            state.show_library(*snapshot, &mut effects);
+            if state.catalog_status == LoadStatus::Done && state.online_families.is_empty() {
+                effects.extend(state.sync_outdated_catalogs());
+            }
+            if state.edits.has_unsaved(&state.yafa_state) {
+                effects.push(AppEffect::SaveAndSyncActive);
             }
         }
 
@@ -2565,10 +2307,12 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             effects.push(AppEffect::ReloadLibrary);
         }
         Message::RestoreStateBackup => {
+            state.edits.discard(&state.yafa_state);
             effects.push(AppEffect::RecoverLibrary(Recovery::RestoreBackup));
         }
         Message::AskStartFresh(ask) => state.confirm_start_fresh = ask,
         Message::StartFresh => {
+            state.edits.discard(&state.yafa_state);
             effects.push(AppEffect::RecoverLibrary(Recovery::StartFresh));
         }
         Message::AcceptEmptyLibrary => {
@@ -2594,7 +2338,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 .iter()
                 .find(|c| c.id == id_or_slug)
                 .or_else(|| state.cached_cards.iter().find(|c| c.slug == id_or_slug))
-                .cloned();
+                .map(|card| FontCardItem::clone(card));
             if let Some(card) = found {
                 state.show_settings = false;
                 let mut axis_values = BTreeMap::new();
@@ -2846,13 +2590,4 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
     }
 
     effects
-}
-
-fn shuffle_hash(id: &str, seed: u64) -> u64 {
-    let mut h = seed ^ 0xcbf2_9ce4_8422_2325;
-    for b in id.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h ^ (h >> 30)
 }

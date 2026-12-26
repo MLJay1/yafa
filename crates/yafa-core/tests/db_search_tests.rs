@@ -199,12 +199,89 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
     }
     Connection::open(&path)
         .unwrap()
+        .execute_batch(OLDER_THAN_5)
+        .unwrap();
+    Connection::open(&path)
+        .unwrap()
         .execute_batch("PRAGMA user_version = 2;")
         .unwrap();
 
     let db = CacheDb::open(&path).unwrap();
     assert_eq!(db.list_all_families().unwrap().len(), 1);
     assert!(db.get_provider_sync_state("nerd_fonts").unwrap().is_none());
+}
+
+const OLDER_THAN_5: &str = "DROP TABLE family_manifests; DROP TABLE system_font_files;";
+
+#[test]
+fn upgrade_from_version_4_keeps_the_catalogs() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("cache.db");
+    let state = yafa_core::ProviderSyncState {
+        provider: "fontshare".into(),
+        etag: None,
+        last_modified: None,
+        last_synced_at: 1,
+    };
+    CacheDb::open(&path)
+        .unwrap()
+        .upsert_provider_sync_state(&state)
+        .unwrap();
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(OLDER_THAN_5).unwrap();
+    old.execute_batch("PRAGMA user_version = 4;").unwrap();
+    drop(old);
+
+    // Several tasks open the database at the same time when the app starts.
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| CacheDb::open(&path).unwrap());
+        }
+    });
+    let db = CacheDb::open(&path).unwrap();
+    assert!(db.get_provider_sync_state("fontshare").unwrap().is_some());
+    assert!(db.manifest_stamps().unwrap().is_empty());
+    assert!(db.system_font_files().unwrap().is_empty());
+}
+
+#[test]
+fn a_database_reset_by_an_older_version_can_be_opened() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("cache.db");
+    let file = yafa_core::SystemFontFile {
+        stamp: yafa_core::FileStamp {
+            size: 1,
+            mtime_secs: 2,
+            mtime_nanos: 3,
+        },
+        faces: Vec::new(),
+    };
+    CacheDb::open(&path)
+        .unwrap()
+        .update_system_font_files(&[("a.ttf".into(), file)], &[])
+        .unwrap();
+    // Older versions don't know the newest tables and leave them in place.
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch("PRAGMA user_version = 4;").unwrap();
+    drop(old);
+    let db = CacheDb::open(&path).unwrap();
+    assert!(db.system_font_files().unwrap().is_empty());
+}
+
+#[allow(clippy::result_large_err)]
+#[test]
+fn a_failed_batch_writes_nothing() {
+    let mut db = CacheDb::open_in_memory().unwrap();
+    let failed: yafa_core::Result<()> = db.batch(|db| {
+        db.add_pending_cleanup("a.ttf")?;
+        // Has its own transaction, which must be undone as well.
+        db.delete_files(&["nothing".into()])?;
+        Err(yafa_core::YafaError::invalid_font("stop"))
+    });
+    assert!(failed.is_err());
+    assert!(db.list_pending_cleanup().unwrap().is_empty());
+    db.batch(|db| db.add_pending_cleanup("b.ttf")).unwrap();
+    assert_eq!(db.list_pending_cleanup().unwrap(), ["b.ttf"]);
 }
 
 #[test]

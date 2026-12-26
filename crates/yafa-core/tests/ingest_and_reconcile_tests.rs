@@ -332,3 +332,48 @@ fn fontshare_license_file_is_recognized_and_kept() {
     // Everything in the archive was imported, so nothing is left to set aside.
     assert!(!paths.inbox.join("_skipped").join("clash.zip").exists());
 }
+
+#[test]
+fn edits_to_family_toml_are_picked_up_without_a_font_change() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+    let dir = paths.family_dir("lato");
+    fs::create_dir_all(&dir).unwrap();
+    let font = build_test_font(&TestFontSpec::default().with_family("Lato"));
+    fs::write(dir.join("Lato.ttf"), font).unwrap();
+    let mut scan = |db: &mut CacheDb| {
+        reconcile_startup(&paths, db, &mut state, CollisionPolicy::Prompt).unwrap()
+    };
+    let family = |db: &CacheDb| db.list_all_families().unwrap().remove(0);
+    scan(&mut db);
+    rusqlite::Connection::open(&paths.cache_db)
+        .unwrap()
+        .execute("UPDATE local_families SET updated_at = 5", [])
+        .unwrap();
+
+    let manifest_path = paths.family_manifest("lato");
+    let mut manifest = FamilyManifest::load(&manifest_path).unwrap();
+    manifest.name = "Lato Renamed".into();
+    manifest.license = LicenseKind::Ofl;
+    manifest.save(&manifest_path).unwrap();
+    let report = scan(&mut db);
+    assert_eq!(report.indexed_new_or_updated, 0);
+    let second = family(&db);
+    assert_eq!(
+        (second.name.as_str(), second.license),
+        ("Lato Renamed", LicenseKind::Ofl)
+    );
+    assert_eq!(second.updated_at, 5, "sorted by font date");
+
+    // A file with a mistake is reported every time, and the last good version stays.
+    fs::write(&manifest_path, "name = ").unwrap();
+    for _ in 0..2 {
+        assert_eq!(scan(&mut db).issues.len(), 1);
+        assert_eq!(family(&db).name, "Lato Renamed");
+    }
+    manifest.save(&manifest_path).unwrap();
+    assert!(scan(&mut db).issues.is_empty());
+}

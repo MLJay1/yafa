@@ -18,7 +18,7 @@ pub use config::{
 };
 pub use db::{
     CacheDb, CatalogCacheRow, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint,
-    IndexedFontFile, ProviderSyncState, SearchQuery,
+    FileStamp, IndexedFontFile, ProviderSyncState, SearchQuery, SystemFontFile,
 };
 pub use error::{Result, YafaError};
 pub use ingest::{

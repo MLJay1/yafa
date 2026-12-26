@@ -1,19 +1,18 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use walkdir::WalkDir;
 
 use crate::config::{FamilyManifest, YafaState};
-use crate::db::{CacheDb, FamilyRecord, IndexedFontFile};
+use crate::db::{CacheDb, FamilyRecord, FileStamp, IndexedFontFile};
 use crate::error::{Result, YafaError};
 use crate::ingest::{
     CollisionPolicy, FamilyCollision, IngestNotice, IngestReport, KnownFonts, ingest_path,
     is_junk_path, is_os_junk, sha256_hex,
 };
 use crate::metadata::parse_font_bytes;
-use crate::model::{AxisInfo, FontFormat, LicenseKind};
+use crate::model::{AxisInfo, FontFormat, LicenseKind, ParsedFontMetadata};
 use crate::paths::{YafaPaths, normalize_rel_path};
 use crate::state_guard::LibraryProblem;
 
@@ -100,7 +99,8 @@ pub fn reconcile_startup(
 /// Runs startup reconciliation:
 /// 1. Auto-ingests items in `YafaFonts/inbox/`.
 /// 2. Auto-ingests loose font/archive files sitting directly in `YafaFonts/library/`.
-/// 3. Performs a fast `(path, size, mtime)` diff against SQLite for `library/<family-slug>/`.
+/// 3. Performs a fast `(path, size, mtime)` diff against SQLite for the fonts and the
+///    `family.toml` in `library/<family-slug>/`.
 /// 4. Removes deleted files/families from SQLite.
 ///
 /// A problem with one file or family is reported in `issues` and never stops the rest.
@@ -151,6 +151,9 @@ pub fn reconcile_library(
     let mut seen_rel_paths: HashSet<String> = HashSet::new();
     let mut populated_families: BTreeSet<String> = BTreeSet::new();
     let mut dirty_families: BTreeSet<String> = BTreeSet::new();
+    let manifest_stamps = db.manifest_stamps()?;
+    let mut new_manifest_stamps: BTreeMap<String, FileStamp> = BTreeMap::new();
+    let mut new_files: Vec<(IndexedFontFile, ParsedFontMetadata)> = Vec::new();
 
     for entry in fs::read_dir(&paths.library).map_err(|e| YafaError::io(&paths.library, e))? {
         let entry = entry.map_err(|e| YafaError::io(&paths.library, e))?;
@@ -232,20 +235,16 @@ pub fn reconcile_library(
                 known
             };
 
-            let fs_meta = match fs::metadata(&path) {
-                Ok(meta) => meta,
+            let stamp = match fs::metadata(&path) {
+                Ok(meta) => FileStamp::of(&meta),
                 Err(err) => {
                     family_has_font |= keep_indexed(err);
                     continue;
                 }
             };
-            let size = fs_meta.len();
-            let (mtime_secs, mtime_nanos) = system_time_to_pair(fs_meta.modified().ok());
-
-            if let Some(fp) = existing_fingerprints.get(&rel_path)
-                && fp.size == size
-                && fp.mtime_secs == mtime_secs
-                && fp.mtime_nanos == mtime_nanos
+            if existing_fingerprints
+                .get(&rel_path)
+                .is_some_and(|known| known.stamp == stamp)
             {
                 seen_rel_paths.insert(rel_path);
                 family_has_font = true;
@@ -275,7 +274,9 @@ pub fn reconcile_library(
                 }
             };
 
-            let face = &faces[0];
+            let Some(face) = faces.into_iter().next() else {
+                continue;
+            };
             if family_meta_sample.is_none() {
                 family_meta_sample = Some(face.clone());
             }
@@ -285,9 +286,9 @@ pub fn reconcile_library(
                 rel_path: rel_path.clone(),
                 family_slug: slug.clone(),
                 filename,
-                size,
-                mtime_secs,
-                mtime_nanos,
+                size: stamp.size,
+                mtime_secs: stamp.mtime_secs,
+                mtime_nanos: stamp.mtime_nanos,
                 sha256,
                 format: face.format,
                 subfamily: face.subfamily_name.clone(),
@@ -300,26 +301,7 @@ pub fn reconcile_library(
                 axes: face.axes.clone(),
             };
 
-            // Ensure parent row exists before inserting `local_files` (foreign key constraint).
-            if db.get_family_detail(&slug)?.is_none() {
-                let placeholder = FamilyRecord {
-                    slug: slug.clone(),
-                    name: face.family_name.clone(),
-                    designer: face.designer.clone(),
-                    foundry: face.manufacturer.clone(),
-                    source: None,
-                    source_url: face.license_url.clone(),
-                    license: LicenseKind::Unknown,
-                    license_text_file: None,
-                    is_variable: face.is_variable,
-                    style_count: 1,
-                    tags: BTreeSet::new(),
-                    axes: face.axes.clone(),
-                };
-                db.upsert_family(&placeholder, &face.subfamily_name)?;
-            }
-
-            db.upsert_file(&indexed)?;
+            new_files.push((indexed, face));
             seen_rel_paths.insert(rel_path);
             family_has_font = true;
             dirty_families.insert(slug.clone());
@@ -354,6 +336,13 @@ pub fn reconcile_library(
                             format!("family.toml could not be saved: {err}"),
                         ));
                     }
+                }
+            }
+            // Edits to `family.toml` count as changes too.
+            if let Ok(meta) = fs::metadata(&manifest_path) {
+                let stamp = FileStamp::of(&meta);
+                if manifest_stamps.get(&slug) != Some(&stamp) {
+                    new_manifest_stamps.insert(slug.clone(), stamp);
                     dirty_families.insert(slug);
                 }
             }
@@ -373,18 +362,6 @@ pub fn reconcile_library(
         }
     }
 
-    if !removed_files.is_empty() {
-        db.delete_files(&removed_files)?;
-        report.removed_files = removed_files;
-    }
-
-    // Prune families with zero remaining files.
-    let removed_families = db.prune_empty_families()?;
-    for slug in &removed_families {
-        dirty_families.remove(slug);
-    }
-    report.removed_families = removed_families;
-
     // Ensure dirty families (and any families with custom tags in `yafa.toml`) have synced
     // `local_families` + `families_fts` rows.
     for slug in state.custom_tags.keys() {
@@ -392,11 +369,41 @@ pub fn reconcile_library(
             dirty_families.insert(slug.clone());
         }
     }
-    for slug in dirty_families {
-        if populated_families.contains(&slug) {
-            refresh_family_record(paths, db, state, &slug, &mut report.issues)?;
+
+    // Everything is written at once, which is much faster than one write per font.
+    let issues = &mut report.issues;
+    let removed_families = db.batch(|db| {
+        let mut updated_families = BTreeSet::new();
+        for (file, face) in &new_files {
+            // The family row must exist first (foreign key constraint).
+            if updated_families.insert(&file.family_slug)
+                && db.get_family_detail(&file.family_slug)?.is_none()
+            {
+                db.upsert_family(&placeholder_record(file, face), &file.subfamily)?;
+            }
+            db.upsert_file(file)?;
         }
-    }
+        for slug in updated_families {
+            db.mark_family_updated(slug)?;
+        }
+
+        db.delete_files(&removed_files)?;
+        let removed_families = db.prune_empty_families()?;
+
+        for slug in dirty_families
+            .iter()
+            .filter(|slug| populated_families.contains(*slug))
+        {
+            let manifest_is_readable = refresh_family_record(paths, db, state, slug, issues)?;
+            // An unreadable file is checked and reported again next time.
+            if manifest_is_readable && let Some(stamp) = new_manifest_stamps.get(slug) {
+                db.set_manifest_stamp(slug, *stamp)?;
+            }
+        }
+        Ok(removed_families)
+    })?;
+    report.removed_files = removed_files;
+    report.removed_families = removed_families;
 
     // 5. Auto-activate newly ingested families when enabled in preferences.
     if state.preferences.activate_on_install && !report.ingested_families.is_empty() {
@@ -745,22 +752,44 @@ fn recently_modified(path: &Path) -> bool {
         .any(|modified| modified.elapsed().is_ok_and(|age| age < SETTLE_TIME))
 }
 
+/// Stands in until [`refresh_family_record`] has read the whole family.
+fn placeholder_record(file: &IndexedFontFile, face: &ParsedFontMetadata) -> FamilyRecord {
+    FamilyRecord {
+        slug: file.family_slug.clone(),
+        name: face.family_name.clone(),
+        designer: face.designer.clone(),
+        foundry: face.manufacturer.clone(),
+        source: None,
+        source_url: face.license_url.clone(),
+        license: LicenseKind::Unknown,
+        license_text_file: None,
+        is_variable: face.is_variable,
+        style_count: 1,
+        tags: BTreeSet::new(),
+        axes: face.axes.clone(),
+    }
+}
+
+/// Rebuilds the index entry of a family from its files and `family.toml`.
+/// Returns `false` if `family.toml` exists but can't be read.
 fn refresh_family_record(
     paths: &YafaPaths,
     db: &mut CacheDb,
     state: &YafaState,
     slug: &str,
     issues: &mut Vec<LibraryIssue>,
-) -> Result<()> {
+) -> Result<bool> {
     let files = db.list_family_files(slug)?;
     if files.is_empty() {
-        return Ok(());
+        return Ok(true);
     }
 
+    let mut manifest_is_readable = true;
     let manifest_path = paths.family_manifest(slug);
     let manifest = match FamilyManifest::load_optional(&manifest_path) {
         Ok(manifest) => manifest,
         Err(err) => {
+            manifest_is_readable = false;
             issues.push(LibraryIssue::warning(
                 slug,
                 format!("family.toml can't be read, so its details are not updated: {err}"),
@@ -826,18 +855,5 @@ fn refresh_family_record(
     };
 
     db.upsert_family(&record, &subfamilies_text)?;
-    Ok(())
-}
-
-fn system_time_to_pair(time: Option<std::time::SystemTime>) -> (i64, u32) {
-    let Some(t) = time else {
-        return (0, 0);
-    };
-    match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
-        Err(e) => {
-            let d = e.duration();
-            (-(d.as_secs() as i64), d.subsec_nanos())
-        }
-    }
+    Ok(manifest_is_readable)
 }

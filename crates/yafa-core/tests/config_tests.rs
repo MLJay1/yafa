@@ -156,3 +156,66 @@ fn activate_on_install_defaults_true_and_round_trips_and_custom_tag_removal() {
     let loaded = YafaState::load(&state_path).unwrap();
     assert!(!loaded.preferences.activate_on_install);
 }
+
+#[test]
+fn an_edit_only_changes_what_the_user_changed() {
+    let mut before = YafaState::default();
+    before.favorites.insert("old".into());
+    before.set_family_active("lato", true);
+    before
+        .collections
+        .insert("Web".into(), ["lato".into()].into());
+    before
+        .custom_tags
+        .insert("lato".into(), ["a".into()].into());
+
+    // Made in the app …
+    let mut after = before.clone();
+    after.favorites.remove("old");
+    after.favorites.insert("mine".into());
+    after.set_family_active("lato", false);
+    after
+        .collections
+        .get_mut("Web")
+        .unwrap()
+        .insert("mono".into());
+    after.custom_tags.remove("lato");
+    after.preferences.sample_text = Some("Mine".into());
+
+    // … while this happened in the file.
+    let mut disk = before.clone();
+    disk.set_family_active("installed", true);
+    disk.favorites.insert("synced".into());
+    disk.collections
+        .get_mut("Web")
+        .unwrap()
+        .insert("inter".into());
+    disk.collections.insert("Print".into(), BTreeSet::new());
+    disk.custom_tags.get_mut("lato").unwrap().insert("b".into());
+    disk.preferences.commercial_safe_only = !before.preferences.commercial_safe_only;
+
+    let mut merged = disk.clone();
+    merged.apply_edit(&before, &after);
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(merged.favorites, set(&["mine", "synced"]));
+    assert!(!merged.active.contains_key("lato"));
+    assert!(merged.active.contains_key("installed"));
+    assert_eq!(merged.collections["Web"], set(&["inter", "lato", "mono"]));
+    assert!(merged.collections.contains_key("Print"));
+    assert_eq!(merged.custom_tags["lato"], set(&["b"]));
+    assert_eq!(merged.preferences.sample_text.as_deref(), Some("Mine"));
+    assert_eq!(
+        merged.preferences.commercial_safe_only,
+        disk.preferences.commercial_safe_only
+    );
+
+    // Applying the same edit again changes nothing, and no edit means no change.
+    let again = merged.clone();
+    merged.apply_edit(&before, &after);
+    assert_eq!(merged, again);
+    disk.apply_edit(&after, &after);
+    assert_ne!(disk, merged);
+    let mut same = before.clone();
+    same.apply_edit(&before, &after);
+    assert_eq!(same, after);
+}

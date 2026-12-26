@@ -3,22 +3,90 @@ use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, YafaError};
 use crate::ingest::KnownFonts;
-use crate::model::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag};
+use crate::model::{
+    AxisInfo, FontFormat, FontStyle, LicenseKind, ParsedFontMetadata, normalize_tag,
+};
 
-/// 3: license classification changed; cached catalogs must be fetched and classified again.
-const SCHEMA_VERSION: i32 = 4;
+/// Up to 3, cached catalogs were classified differently and must be fetched again.
+/// 5 added [`CHANGE_TRACKING_TABLES`].
+const SCHEMA_VERSION: i32 = 5;
+
+/// Remember which files were read last, so unchanged ones are not read again.
+/// An older yafa version leaves these tables behind when it resets a newer database.
+const CHANGE_TRACKING_TABLES: &str = "
+    DROP TABLE IF EXISTS family_manifests;
+    DROP TABLE IF EXISTS system_font_files;
+
+    CREATE TABLE family_manifests (
+        slug TEXT PRIMARY KEY REFERENCES local_families(slug) ON DELETE CASCADE,
+        size INTEGER NOT NULL,
+        mtime_secs INTEGER NOT NULL,
+        mtime_nanos INTEGER NOT NULL
+    );
+
+    CREATE TABLE system_font_files (
+        path TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mtime_secs INTEGER NOT NULL,
+        mtime_nanos INTEGER NOT NULL,
+        faces_json TEXT NOT NULL
+    );
+";
+
+/// Size and modification time of a file. Equal stamps mean the file has not changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+}
+
+impl FileStamp {
+    pub fn of(meta: &fs::Metadata) -> Self {
+        let (mtime_secs, mtime_nanos) = match meta.modified() {
+            Ok(time) => match time.duration_since(UNIX_EPOCH) {
+                Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+                Err(e) => {
+                    let d = e.duration();
+                    (-(d.as_secs() as i64), d.subsec_nanos())
+                }
+            },
+            Err(_) => (0, 0),
+        };
+        Self {
+            size: meta.len(),
+            mtime_secs,
+            mtime_nanos,
+        }
+    }
+
+    /// Reads the columns `size, mtime_secs, mtime_nanos` starting at `first`.
+    fn from_row(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            size: row.get::<_, i64>(first)? as u64,
+            mtime_secs: row.get(first + 1)?,
+            mtime_nanos: row.get::<_, i64>(first + 2)? as u32,
+        })
+    }
+}
+
+/// A font file of the operating system with the faces found in it. No faces means the file
+/// could not be read as a font.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemFontFile {
+    pub stamp: FileStamp,
+    pub faces: Vec<ParsedFontMetadata>,
+}
 
 /// Fast change-detection fingerprint stored in `local_files`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileFingerprint {
-    pub size: u64,
-    pub mtime_secs: i64,
-    pub mtime_nanos: u32,
+    pub stamp: FileStamp,
     pub sha256: String,
 }
 
@@ -131,8 +199,11 @@ impl CacheDb {
             fs::create_dir_all(parent).map_err(|e| YafaError::io(parent, e))?;
         }
         let conn = Connection::open(path)?;
+        // NORMAL never corrupts a WAL database; at worst the last writes are lost in a power
+        // failure, and everything in here can be rebuilt.
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;",
+            "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+             PRAGMA foreign_keys = ON;",
         )?;
         let mut db = Self { conn };
         db.ensure_schema()?;
@@ -149,26 +220,36 @@ impl CacheDb {
     }
 
     fn ensure_schema(&mut self) -> Result<()> {
-        let version: i32 = self
-            .conn
-            .query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+        let version_of = |conn: &Connection| -> rusqlite::Result<i32> {
+            conn.query_row("PRAGMA user_version;", [], |row| row.get(0))
+        };
+        if version_of(&self.conn)? == SCHEMA_VERSION {
+            return Ok(());
+        }
 
+        // Several tasks open the database at startup, but only one may upgrade it.
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version = version_of(&tx)?;
         if version == SCHEMA_VERSION {
             return Ok(());
         }
 
-        if matches!(version, 2 | 3) {
+        if matches!(version, 2..=4) {
             // Keep the local index: it is how a missing library folder is recognized.
-            let tx = self.conn.transaction()?;
-            tx.execute_batch("DELETE FROM catalog_entries; DELETE FROM provider_sync_state;")?;
+            if version < 4 {
+                tx.execute_batch("DELETE FROM catalog_entries; DELETE FROM provider_sync_state;")?;
+            }
+            tx.execute_batch(CHANGE_TRACKING_TABLES)?;
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
             return Ok(());
         }
 
-        let tx = self.conn.transaction()?;
         tx.execute_batch(
             "
+            DROP TABLE IF EXISTS family_manifests;
             DROP TABLE IF EXISTS families_fts;
             DROP TABLE IF EXISTS local_files;
             DROP TABLE IF EXISTS local_families;
@@ -249,10 +330,108 @@ impl CacheDb {
             );
             ",
         )?;
+        tx.execute_batch(CHANGE_TRACKING_TABLES)?;
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
 
         Ok(())
+    }
+
+    /// Runs `work` in one transaction: much faster for many writes, and all or nothing.
+    pub fn batch<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = work(self);
+        let finished = match result {
+            Ok(value) => self
+                .conn
+                .execute_batch("COMMIT")
+                .map(|()| value)
+                .map_err(Into::into),
+            Err(err) => Err(err),
+        };
+        if finished.is_err() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        finished
+    }
+
+    /// Stamps of the `family.toml` files the index was built from, by family.
+    pub fn manifest_stamps(&self) -> Result<HashMap<String, FileStamp>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT slug, size, mtime_secs, mtime_nanos FROM family_manifests")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, FileStamp::from_row(row, 1)?)))?;
+        rows.map(|row| row.map_err(Into::into)).collect()
+    }
+
+    pub fn set_manifest_stamp(&mut self, slug: &str, stamp: FileStamp) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO family_manifests (slug, size, mtime_secs, mtime_nanos)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                slug,
+                stamp.size as i64,
+                stamp.mtime_secs,
+                i64::from(stamp.mtime_nanos)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Everything known about the font files of the operating system, by path.
+    pub fn system_font_files(&self) -> Result<HashMap<String, SystemFontFile>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, size, mtime_secs, mtime_nanos, faces_json FROM system_font_files",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                FileStamp::from_row(row, 1)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut files = HashMap::new();
+        for row in rows {
+            let (path, stamp, faces_json) = row?;
+            // An entry that can't be read is simply scanned again.
+            if let Ok(faces) = serde_json::from_str(&faces_json) {
+                files.insert(path, SystemFontFile { stamp, faces });
+            }
+        }
+        Ok(files)
+    }
+
+    pub fn update_system_font_files(
+        &mut self,
+        changed: &[(String, SystemFontFile)],
+        removed: &[String],
+    ) -> Result<()> {
+        if changed.is_empty() && removed.is_empty() {
+            return Ok(());
+        }
+        self.batch(|db| {
+            let mut insert = db.conn.prepare(
+                "INSERT OR REPLACE INTO system_font_files
+                    (path, size, mtime_secs, mtime_nanos, faces_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (path, file) in changed {
+                insert.execute(params![
+                    path,
+                    file.stamp.size as i64,
+                    file.stamp.mtime_secs,
+                    i64::from(file.stamp.mtime_nanos),
+                    serde_json::to_string(&file.faces)?,
+                ])?;
+            }
+            let mut delete = db
+                .conn
+                .prepare("DELETE FROM system_font_files WHERE path = ?1")?;
+            for path in removed {
+                delete.execute([path])?;
+            }
+            Ok(())
+        })
     }
 
     /// Loads `(size, mtime_secs, mtime_nanos, sha256)` for all indexed local files.
@@ -264,9 +443,7 @@ impl CacheDb {
             Ok((
                 row.get::<_, String>(0)?,
                 FileFingerprint {
-                    size: row.get::<_, i64>(1)? as u64,
-                    mtime_secs: row.get(2)?,
-                    mtime_nanos: row.get::<_, i64>(3)? as u32,
+                    stamp: FileStamp::from_row(row, 1)?,
                     sha256: row.get(4)?,
                 },
             ))
@@ -314,13 +491,14 @@ impl CacheDb {
     }
 
     /// Inserts or updates a family record and refreshes its FTS5 index row.
+    /// `updated_at` stays as it is; see [`Self::mark_family_updated`].
     pub fn upsert_family(&mut self, family: &FamilyRecord, subfamilies_text: &str) -> Result<()> {
         let tags_json = serde_json::to_string(&family.tags)?;
         let axes_json = serde_json::to_string(&family.axes)?;
         let tags_text = family.tags.iter().cloned().collect::<Vec<_>>().join(" ");
         let now = unix_now_secs();
 
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "INSERT INTO local_families (
                 slug, name, designer, foundry, source, source_url, license, license_text_file,
@@ -337,8 +515,7 @@ impl CacheDb {
                 is_variable = excluded.is_variable,
                 style_count = excluded.style_count,
                 tags_json = excluded.tags_json,
-                axes_json = excluded.axes_json,
-                updated_at = excluded.updated_at",
+                axes_json = excluded.axes_json",
             params![
                 family.slug,
                 family.name,
@@ -369,6 +546,15 @@ impl CacheDb {
             ],
         )?;
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Notes that fonts of this family were added or replaced, for sorting by date.
+    pub fn mark_family_updated(&mut self, slug: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE local_families SET updated_at = ?2 WHERE slug = ?1",
+            params![slug, unix_now_secs()],
+        )?;
         Ok(())
     }
 
@@ -424,7 +610,7 @@ impl CacheDb {
         if rel_paths.is_empty() {
             return Ok(0);
         }
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         let mut deleted = 0;
         {
             let mut stmt = tx.prepare("DELETE FROM local_files WHERE rel_path = ?1")?;
@@ -457,7 +643,7 @@ impl CacheDb {
             return Ok(Vec::new());
         }
 
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         for slug in &empty_slugs {
             tx.execute("DELETE FROM local_families WHERE slug = ?1", [slug])?;
             tx.execute("DELETE FROM families_fts WHERE slug = ?1", [slug])?;

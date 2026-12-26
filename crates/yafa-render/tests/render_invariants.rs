@@ -373,3 +373,14 @@ fn inspect_font_extracts_axes_features_and_charset_and_feature_toggle_changes_sh
         .expect("inspect OpenSans-VF");
     assert!(vf_insp.axes.iter().any(|a| a.tag == "wght"));
 }
+
+#[test]
+fn small_axis_steps_are_different_images() {
+    let key = |value: f32| {
+        RenderRequest::new("casual", "Abc", 36.0)
+            .with_variations(vec![("CASL".into(), value)])
+            .cache_key()
+    };
+    assert_ne!(key(0.51), key(0.52));
+    assert_eq!(key(0.51), key(0.51));
+}

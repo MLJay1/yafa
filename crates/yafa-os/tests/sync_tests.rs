@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use yafa_core::{CacheDb, CollisionPolicy, YafaPaths, YafaState, reconcile_startup};
 use yafa_os::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, Result, SystemFontEntry, sync_active_fonts,
+    OsFontManager, Result, SystemFontOrigin, scan_system_fonts, sync_active_fonts,
 };
 
 type Key = (String, String);
@@ -82,8 +82,14 @@ impl OsFontManager for FakeOs {
             .collect())
     }
 
-    fn discover_system_fonts(&self) -> Result<Vec<SystemFontEntry>> {
-        Ok(Vec::new())
+    /// Every file in the folder next to the active copies.
+    fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {
+        let entries = fs::read_dir(self.dir.with_file_name("system"));
+        Ok(entries
+            .into_iter()
+            .flatten()
+            .map(|entry| (entry.unwrap().path(), SystemFontOrigin::UserInstalled))
+            .collect())
     }
 
     fn flush_os_cache(&self) -> Result<()> {
@@ -202,4 +208,38 @@ fn an_unavailable_library_never_deactivates_fonts() {
 
     assert!(sync_active_fonts(&lab.os, &lab.paths, &lab.db, &lab.state).is_err());
     assert!(lab.os.copy_of("Lato-Regular.ttf").is_some());
+}
+
+#[test]
+fn unchanged_system_fonts_are_not_read_again() {
+    let mut lab = lab();
+    let dir = lab.os.dir.with_file_name("system");
+    fs::create_dir_all(&dir).unwrap();
+    let (lato, broken) = (dir.join("a.ttf"), dir.join("b.ttf"));
+    fs::write(&lato, fixture("Lato-Regular.ttf")).unwrap();
+    fs::write(&broken, b"not a font").unwrap();
+
+    let families = |lab: &mut Lab| -> Vec<String> {
+        let fonts = scan_system_fonts(&lab.os, Some(&mut lab.db)).unwrap();
+        fonts.into_iter().map(|font| font.family_name).collect()
+    };
+    assert_eq!(families(&mut lab), ["Lato"]);
+    let known = lab.db.system_font_files().unwrap();
+    assert_eq!(known.len(), 2);
+    assert!(known[broken.to_str().unwrap()].faces.is_empty());
+
+    // What the cache says is used as long as size and time are the same.
+    let key = lato.to_str().unwrap().to_owned();
+    let mut remembered = known[&key].clone();
+    remembered.faces[0].family_name = "From the cache".into();
+    lab.db
+        .update_system_font_files(&[(key, remembered)], &[])
+        .unwrap();
+    assert_eq!(families(&mut lab), ["From the cache"]);
+
+    fs::write(&lato, fixture("JetBrainsMono-Regular.ttf")).unwrap();
+    fs::remove_file(&broken).unwrap();
+    assert_eq!(families(&mut lab), ["JetBrains Mono"]);
+    assert_eq!(lab.db.system_font_files().unwrap().len(), 1);
+    assert_eq!(lab.os.discover_system_fonts().unwrap().len(), 1);
 }

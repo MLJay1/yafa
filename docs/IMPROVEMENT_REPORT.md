@@ -2,7 +2,7 @@
 
 Date: 2026-12-26. Base: commit `a79aa79` plus the uncommitted compact-list and snapshot work. No source code was changed for this report.
 
-**Status: phases 1 and 2 are implemented (2026-12-26), see [section 10](#10-phase-1-what-changed) and [section 11](#11-phase-2-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
+**Status: phases 1 to 3 are implemented (2026-12-26), see sections [10](#10-phase-1-what-changed), [11](#11-phase-2-what-changed) and [12](#12-phase-3-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
 
 ## Summary
 
@@ -199,7 +199,7 @@ Most are already on the roadmap in `PLAN.md`. Suggested order by everyday value:
 |---|---|---|
 | **1. Safety** (done) | 1.1–1.6, 2.9–2.12 | Every reproduced case is a passing regression test |
 | **2. Online sources** (done) | 2.1–2.8, preview failures, provider errors in the UI | All 6 providers load live; a 134 MB install works with progress |
-| **3. Speed and correctness** | Staged startup, search, render order, 2.14, 2.15 | Library visible before the system scan ends; search update under 8 ms |
+| **3. Speed and correctness** (done) | Staged startup, search, render order, 2.14, 2.15 | Library visible before the system scan ends; search update under 8 ms |
 | **4. Everyday workflow** | Uninstall, 2.13, drag and drop, inbox watcher, collection activation, section 5 | Each works end to end, with snapshots reviewed |
 | **5. Extras** | Rest of section 6, CI, packaging | Per feature |
 
@@ -260,3 +260,35 @@ All four recommendations were accepted on 2026-12-26.
 **After updating:** the online catalog is downloaded again once, because its stored format changed. The library is not affected.
 
 **Not covered:** the app was not started against the real library; the interface was checked with 15 off-screen screenshots, and installing with a local test server and live downloads into temporary folders.
+
+## 12. Phase 3: what changed
+
+Measured with a release build, 2,937 online families and 591 system font faces. Old and new ran directly after each other on the same computer.
+
+| | Before | Now |
+|---|---|---|
+| Search, typical per keystroke | 12–21 ms | 0.3–2.5 ms |
+| Search, slowest keystroke | 39 ms | 4 ms |
+| Changing the sort order | 10 ms | 0.3 ms |
+| System font scan, from the second start on | 210–260 ms | 25 ms |
+| Library visible after the start (300 families) | about 300 ms, after everything had loaded | 6 ms |
+| First import of 300 families | 6.0 s | 4.4 s |
+
+| # | Now |
+|---|---|
+| Start | The library appears first, as it was indexed last time. Checking the folder, online fonts and system fonts follow in the background. Views that are still loading say so instead of claiming to be empty. |
+| Search | Cards are built once per view. A keystroke only filters and sorts them. |
+| Installs | An install reads the library once and no longer reloads online and system fonts. |
+| 2.14 | Edits to `family.toml` are picked up at the next check. The sort order by date is not affected. |
+| 2.15 | Edits are saved as differences and repeated on top of the current `yafa.toml`. Clicks during a reload or install are kept, and so are changes a sync app made to the file. |
+| Previews | While a slider moves, only the newest waiting image is rendered, so an old one never replaces a newer one. Small slider steps are no longer rounded away. |
+| Overview and Settings | The outline is no longer covered by the content. All scrollbars are slim and match the design. |
+
+**Found on the way:**
+
+- Saving replaced a `yafa.toml` that could not be read, for example during a sync conflict. It is now left alone and yafa says that nothing was saved.
+- Installing a font again could replace a choice of single active files with the whole family on screen.
+
+**After updating:** the local index gets two new tables; nothing has to be downloaded again. An older yafa version resets the index when it opens it. It is then rebuilt, the library itself is not affected.
+
+**Not covered:** the new version was not started against the real library. The interface was checked with 17 off-screen screenshots. Most of the remaining time of a first import is spent writing each `family.toml` safely to disk.

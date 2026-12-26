@@ -23,7 +23,8 @@ use crate::state::{
 };
 use crate::theme::{
     ACTIVE_GREEN, BG_BASE, BG_ELEVATED, BG_SURFACE, CREAM, HAIRLINE, HAIRLINE_HOVER, INK_DARK,
-    PAPER_LIGHT, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, hairline_border, subtle_border,
+    PAPER_LIGHT, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, hairline_border, slim_scrollbar_style,
+    subtle_border,
 };
 
 /// Top-level `iced` view builder.
@@ -319,7 +320,7 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
                 .width(Length::Fill),
             );
         }
-        content = content.push(container(scrollable(list)).max_height(200));
+        content = content.push(container(slim_scrollable(list)).max_height(200));
     }
     Some(notice_panel(content, accent))
 }
@@ -404,7 +405,7 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
         HAIRLINE
     };
     Some(notice_panel(
-        container(scrollable(list)).max_height(124),
+        container(slim_scrollable(list)).max_height(124),
         accent,
     ))
 }
@@ -513,6 +514,11 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     let (system_count, _, _) = state.system_family_counts();
 
     let nav_item = |label: &'static str, count: usize, target: NavView| {
+        let count = if state.is_view_loading(target) {
+            "…".to_string()
+        } else {
+            count.to_string()
+        };
         let active = state.active_view == target
             && !state.favorites_only
             && state.selected_collection.is_none();
@@ -522,10 +528,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             row![
                 text(label).size(13).color(fg).wrapping(Wrapping::None),
                 space::horizontal(),
-                text(format!("{count}"))
-                    .size(11)
-                    .color(muted)
-                    .wrapping(Wrapping::None),
+                text(count).size(11).color(muted).wrapping(Wrapping::None),
             ]
             .align_y(Alignment::Center)
             .width(Length::Fill),
@@ -699,7 +702,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         nav_item("System", system_count, NavView::System),
         fav_btn,
         space::vertical().height(14),
-        scrollable(collections_col).height(Length::Fill),
+        slim_scrollable(collections_col).height(Length::Fill),
         create_col,
         space::vertical().height(10),
         container(text(status_text).size(11).color(status_color)).height(Length::Fixed(34.0)),
@@ -1072,10 +1075,18 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
 }
 
 fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
-    let count = state.filtered_cards().len();
+    let is_loading = state.loading_label().is_some();
+    let or_dots = |count: usize| {
+        if is_loading && count == 0 {
+            "…".to_string()
+        } else {
+            count.to_string()
+        }
+    };
+    let count = or_dots(state.filtered_cards().len());
 
     let mut chips = row![
-        text(format!("{count}"))
+        text(count)
             .size(16)
             .color(TEXT_PRIMARY)
             .wrapping(Wrapping::None)
@@ -1092,14 +1103,17 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     {
         let (total_sys, user_sys, os_sys) = state.system_family_counts();
         for (filter, label) in [
-            (SystemOriginFilter::All, format!("All · {total_sys}")),
+            (
+                SystemOriginFilter::All,
+                format!("All · {}", or_dots(total_sys)),
+            ),
             (
                 SystemOriginFilter::UserInstalled,
-                format!("User Installed · {user_sys}"),
+                format!("User Installed · {}", or_dots(user_sys)),
             ),
             (
                 SystemOriginFilter::OsBundled,
-                format!("OS System · {os_sys}"),
+                format!("OS System · {}", or_dots(os_sys)),
             ),
         ] {
             let active = state.system_origin_filter == filter;
@@ -1251,6 +1265,13 @@ fn view_grid<'a>(
     card_preview_handle: Option<&'a image::Handle>,
 ) -> Element<'a, Message> {
     let cards = state.filtered_cards();
+    if cards.is_empty()
+        && let Some(label) = state.loading_label()
+    {
+        return container(text(label).size(18).color(TEXT_MUTED))
+            .center(Length::Fill)
+            .into();
+    }
     if cards.is_empty() {
         let (title, subtitle, cta_label, cta_msg) = if state.has_active_filters() {
             (
@@ -1383,7 +1404,7 @@ fn view_grid<'a>(
 
     list_col = list_col.push(space::vertical().height(bottom_pad));
 
-    scrollable(list_col)
+    slim_scrollable(list_col)
         .id(scrollable_id.clone())
         .height(Length::Fill)
         .width(Length::Fill)
@@ -2087,6 +2108,31 @@ fn view_active_preview_card<'a>(
         ..Default::default()
     })
     .into()
+}
+
+/// Scrolls vertically with a thin bar that only stands out while it is used.
+fn slim_scrollable<'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> scrollable::Scrollable<'a, Message> {
+    scrollable(content)
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::new()
+                .width(5)
+                .scroller_width(5)
+                .margin(3),
+        ))
+        .style(slim_scrollbar_style)
+}
+
+/// Outlined box for modals. Its content scrolls inside the outline and never covers it.
+fn modal_panel<'a>(content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(slim_scrollable(content))
+        .padding(2)
+        .style(|_| container::Style {
+            background: Some(Background::Color(BG_SURFACE)),
+            border: hairline_border(HAIRLINE_HOVER),
+            ..Default::default()
+        })
 }
 
 /// Centered floating Font Overview modal (breathable, scrollable, generous whitespace)
@@ -2911,14 +2957,9 @@ fn view_overview_modal<'a>(
 
     let modal_card = opaque(
         mouse_area(
-            container(scrollable(container(body).padding(32)))
+            modal_panel(container(body).padding(32))
                 .width(Length::Fixed(860.0))
-                .max_height(740.0)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(BG_SURFACE)),
-                    border: hairline_border(HAIRLINE_HOVER),
-                    ..Default::default()
-                }),
+                .max_height(740.0),
         )
         .on_press(Message::Noop),
     );
@@ -3249,7 +3290,7 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
 
     let modal_card = opaque(
         mouse_area(
-            container(scrollable(
+            modal_panel(
                 container(
                     column![
                         header,
@@ -3273,14 +3314,9 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                     .spacing(18),
                 )
                 .padding(26),
-            ))
+            )
             .width(Length::Fixed(620.0))
-            .max_height(680.0)
-            .style(|_| container::Style {
-                background: Some(Background::Color(BG_SURFACE)),
-                border: hairline_border(HAIRLINE_HOVER),
-                ..Default::default()
-            }),
+            .max_height(680.0),
         )
         .on_press(Message::Noop),
     );

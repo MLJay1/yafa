@@ -1,3 +1,4 @@
+use iced::widget::scrollable;
 use iced::{Border, Color, Theme, color};
 
 // Fontshare-inspired matte obsidian editorial palette.
@@ -34,5 +35,31 @@ pub fn subtle_border(color: Color) -> Border {
         color,
         width: 1.0,
         radius: 4.0.into(),
+    }
+}
+
+/// A rounded thumb without a track. It gets brighter when pointed at or dragged.
+pub fn slim_scrollbar_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let opacity = match status {
+        scrollable::Status::Dragged { .. } => 0.55,
+        scrollable::Status::Hovered {
+            is_horizontal_scrollbar_hovered,
+            is_vertical_scrollbar_hovered,
+            ..
+        } if is_horizontal_scrollbar_hovered || is_vertical_scrollbar_hovered => 0.4,
+        _ => 0.2,
+    };
+    let rail = scrollable::Rail {
+        background: None,
+        border: Border::default(),
+        scroller: scrollable::Scroller {
+            background: CREAM.scale_alpha(opacity).into(),
+            border: iced::border::rounded(3),
+        },
+    };
+    scrollable::Style {
+        vertical_rail: rail,
+        horizontal_rail: rail,
+        ..scrollable::default(theme, status)
     }
 }

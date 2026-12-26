@@ -183,6 +183,85 @@ impl YafaState {
         write_toml_atomic(path, self)
     }
 
+    /// Repeats the edit that turned `before` into `after`, leaving everything else as it is.
+    ///
+    /// Other changes to `yafa.toml`, such as an install or a sync from another computer,
+    /// therefore survive an edit that was made without knowing about them.
+    pub fn apply_edit(&mut self, before: &Self, after: &Self) {
+        // Listing every field makes the compiler point here when one is added.
+        let Self {
+            schema_version: _,
+            preferences,
+            favorites,
+            active,
+            collections,
+            custom_tags,
+        } = after;
+        merge_set(&mut self.favorites, &before.favorites, favorites);
+        merge_map(&mut self.active, &before.active, active, |to, _, new| {
+            *to = new.clone();
+        });
+        let none = BTreeSet::new();
+        merge_map(
+            &mut self.collections,
+            &before.collections,
+            collections,
+            |to, old, new| merge_set(to, old.unwrap_or(&none), new),
+        );
+        // A font without tags has no entry, so a missing entry means "no tags".
+        for slug in before.custom_tags.keys().chain(custom_tags.keys()) {
+            let old = before.custom_tags.get(slug).unwrap_or(&none);
+            let new = custom_tags.get(slug).unwrap_or(&none);
+            let tags = self.custom_tags.entry(slug.clone()).or_default();
+            merge_set(tags, old, new);
+            if tags.is_empty() {
+                self.custom_tags.remove(slug);
+            }
+        }
+
+        let UserPreferences {
+            format_preference,
+            commercial_safe_only,
+            activate_on_install,
+            preview_cache_max_mb,
+            sample_text,
+            disabled_providers,
+            nerd_font_extras,
+        } = preferences;
+        let (to, from) = (&mut self.preferences, &before.preferences);
+        merge_value(
+            &mut to.format_preference,
+            &from.format_preference,
+            format_preference,
+        );
+        merge_value(
+            &mut to.commercial_safe_only,
+            &from.commercial_safe_only,
+            commercial_safe_only,
+        );
+        merge_value(
+            &mut to.activate_on_install,
+            &from.activate_on_install,
+            activate_on_install,
+        );
+        merge_value(
+            &mut to.preview_cache_max_mb,
+            &from.preview_cache_max_mb,
+            preview_cache_max_mb,
+        );
+        merge_value(&mut to.sample_text, &from.sample_text, sample_text);
+        merge_set(
+            &mut to.disabled_providers,
+            &from.disabled_providers,
+            disabled_providers,
+        );
+        merge_set(
+            &mut to.nerd_font_extras,
+            &from.nerd_font_extras,
+            nerd_font_extras,
+        );
+    }
+
     pub fn set_favorite(&mut self, slug: &str, is_favorite: bool) {
         if is_favorite {
             self.favorites.insert(slug.to_string());
@@ -280,6 +359,43 @@ impl YafaState {
             match entry.split_once('/') {
                 Some((slug, filename)) => self.set_file_active(slug, filename, false),
                 None => self.set_family_active(entry, false),
+            }
+        }
+    }
+}
+
+fn merge_value<T: PartialEq + Clone>(target: &mut T, before: &T, after: &T) {
+    if before != after {
+        *target = after.clone();
+    }
+}
+
+fn merge_set<T: Ord + Clone>(target: &mut BTreeSet<T>, before: &BTreeSet<T>, after: &BTreeSet<T>) {
+    for removed in before.difference(after) {
+        target.remove(removed);
+    }
+    target.extend(after.difference(before).cloned());
+}
+
+/// `merge` combines an entry that already exists in `target` with its old and new version.
+fn merge_map<V: PartialEq + Clone>(
+    target: &mut BTreeMap<String, V>,
+    before: &BTreeMap<String, V>,
+    after: &BTreeMap<String, V>,
+    merge: impl Fn(&mut V, Option<&V>, &V),
+) {
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        target.remove(key);
+    }
+    for (key, new) in after {
+        let old = before.get(key);
+        if old == Some(new) {
+            continue;
+        }
+        match target.get_mut(key) {
+            Some(existing) => merge(existing, old, new),
+            None => {
+                target.insert(key.clone(), new.clone());
             }
         }
     }
