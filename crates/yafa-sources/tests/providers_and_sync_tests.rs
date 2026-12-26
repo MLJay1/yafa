@@ -1,13 +1,16 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex};
 
-use yafa_core::{CacheDb, CollisionPolicy, LicenseKind, YafaPaths, YafaState};
+use yafa_core::{
+    CacheDb, CollisionPolicy, FontStyle, FormatPreference, InstallFamily, LicenseKind,
+    NerdFontVariant, YafaPaths, YafaState,
+};
 use yafa_sources::{
     BoxFuture, FontProvider, FontSourceOffer, FontSquirrelProvider, FontshareProvider,
     GoogleFontsProvider, HttpClient, HttpRequestHeaders, HttpResponse, IndieFoundriesProvider,
-    ProviderKind, ProviderSyncStatus, Result, SyncOptions, install_offer, load_merged_catalog,
-    sync_all_providers, sync_provider,
+    InstallRequest, ProviderKind, ProviderSyncStatus, Result, SyncOptions, install_offer,
+    load_merged_catalog, sync_all_providers, sync_provider,
 };
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -54,6 +57,58 @@ impl HttpClient for MockHttp {
             Ok(resp)
         })
     }
+}
+
+fn ok(body: impl Into<Vec<u8>>) -> HttpResponse {
+    HttpResponse {
+        status: 200,
+        etag: None,
+        last_modified: None,
+        body: body.into(),
+    }
+}
+
+fn offer(provider: ProviderKind, url: &str) -> FontSourceOffer {
+    FontSourceOffer {
+        provider,
+        provider_font_id: "test".to_string(),
+        license: LicenseKind::Ofl,
+        license_url: None,
+        homepage_url: None,
+        is_variable: false,
+        download_url: Some(url.to_string()),
+        preview_font_url: None,
+        styles: Vec::new(),
+        missing_charsets: Vec::new(),
+    }
+}
+
+static NO_EXTRAS: BTreeSet<NerdFontVariant> = BTreeSet::new();
+
+fn request<'a>(offer: &'a FontSourceOffer, slug: &'a str, name: &'a str) -> InstallRequest<'a> {
+    InstallRequest {
+        offer,
+        family: InstallFamily { slug, name },
+        format_preference: FormatPreference::VariablePreferred,
+        nerd_font_extras: &NO_EXTRAS,
+    }
+}
+
+fn test_library() -> (tempfile::TempDir, YafaPaths, CacheDb) {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let paths = YafaPaths::from_roots(tmp.path().join("YafaFonts"), tmp.path().join("cache"));
+    paths.ensure_dirs().unwrap();
+    let db = CacheDb::open(&paths.cache_db).unwrap();
+    (tmp, paths, db)
+}
+
+fn library_files(paths: &YafaPaths, slug: &str) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(paths.family_dir(slug))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 fn minimal_ttf(family: &str, subfamily: &str) -> Vec<u8> {
@@ -333,11 +388,18 @@ async fn install_offer_downloads_zip_and_ingests_into_library() {
         download_url: Some(url.to_string()),
         preview_font_url: None,
         styles: Vec::new(),
+        missing_charsets: Vec::new(),
     };
 
-    let report = install_offer(&offer, &http, &paths, &db, CollisionPolicy::Prompt)
-        .await
-        .expect("install offer");
+    let report = install_offer(
+        &request(&offer, "mock-sans", "Mock Sans"),
+        &http,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+    )
+    .await
+    .expect("install offer");
     assert_eq!(report.installed_files.len(), 1);
     assert!(
         paths
@@ -350,7 +412,7 @@ async fn install_offer_downloads_zip_and_ingests_into_library() {
 
 #[tokio::test]
 async fn installs_google_fonts_download_list_manifest_and_rejects_html() {
-    use yafa_core::{FamilyManifest, FormatPreference};
+    use yafa_core::FamilyManifest;
     use yafa_sources::{download_offer_bundle, ingest_downloaded_bundle};
 
     let tmp = tempfile::TempDir::new().unwrap();
@@ -406,13 +468,24 @@ async fn installs_google_fonts_download_list_manifest_and_rejects_html() {
         download_url: Some(list_url.to_string()),
         preview_font_url: None,
         styles: Vec::new(),
+        missing_charsets: Vec::new(),
     };
 
-    let bundle = download_offer_bundle(&offer, &http, FormatPreference::VariablePreferred)
-        .await
-        .expect("download gf manifest bundle");
-    let report = ingest_downloaded_bundle(&bundle, &offer, &paths, &db, CollisionPolicy::Prompt)
-        .expect("ingest gf bundle");
+    let bundle = download_offer_bundle(
+        &request(&offer, "fontdiner-swanky", "Fontdiner Swanky"),
+        &http,
+        &|_| {},
+    )
+    .await
+    .expect("download gf manifest bundle");
+    let report = ingest_downloaded_bundle(
+        &bundle,
+        &request(&offer, "fontdiner-swanky", "Fontdiner Swanky"),
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+    )
+    .expect("ingest gf bundle");
     assert_eq!(report.installed_files.len(), 1);
     assert!(
         paths
@@ -447,7 +520,7 @@ async fn installs_google_fonts_download_list_manifest_and_rejects_html() {
         download_url: Some(html_url.to_string()),
         ..offer
     };
-    let err = download_offer_bundle(&html_offer, &http, FormatPreference::VariablePreferred)
+    let err = download_offer_bundle(&request(&html_offer, "x", "X"), &http, &|_| {})
         .await
         .expect_err("HTML payload must fail");
     assert!(err.to_string().contains("HTML"));
@@ -680,9 +753,392 @@ async fn fontsource_and_nerd_fonts_providers_parse_and_preview_cache_rejects_htm
             body: b"<!DOCTYPE html><html>404</html>".to_vec(),
         },
     );
-    let err = cache
-        .get_or_fetch_preview("v2:bad", bad_url, None, &http)
-        .await;
+    let err = cache.get_or_fetch_preview(bad_url, &http).await;
     assert!(err.is_err());
-    assert!(cache.get("v2:bad").is_none());
+    assert_eq!(cache.total_bytes(), 0);
+}
+
+#[test]
+fn fontshare_reads_the_current_axis_names_and_licenses_and_skips_odd_entries() {
+    use yafa_sources::providers::fontshare::parse_fontshare_json;
+
+    let entries = parse_fontshare_json(
+        r#"{"has_more": false, "fonts": [
+          {"slug": "technor", "name": "Technor", "category": "Sans", "publisher": null,
+           "designers": [{"name": "Someone"}], "license_type": "itf_ffl",
+           "axes": [{"name": "wght", "property": "wght", "range_default": 340.0,
+                     "range_left": 200.0, "range_right": 900.0}],
+           "styles": [{"file": "//cdn.fontshare.com/wf/A/B/C", "default": true, "is_italic": false,
+                       "is_variable": true,
+                       "weight": {"label": "Variable", "number": 1, "weight": 0}}]},
+          {"slug": "open", "name": "Open", "license_type": "sil_ofl"},
+          {"slug": "new", "name": "New", "license_type": "something_else"},
+          {"slug": "odd", "name": 7}
+        ]}"#,
+    )
+    .unwrap();
+
+    assert_eq!(entries.len(), 3);
+    let technor = &entries[0];
+    assert_eq!(technor.axes[0].tag, "wght");
+    assert_eq!(technor.axes[0].min_value, 200.0);
+    assert_eq!(technor.axes[0].default_value, 340.0);
+    assert_eq!(technor.axes[0].max_value, 900.0);
+    assert_eq!(technor.styles[0].weight, 400);
+    let licenses: Vec<_> = entries.iter().map(|e| e.license).collect();
+    assert_eq!(
+        licenses,
+        [LicenseKind::ItfFree, LicenseKind::Ofl, LicenseKind::Unknown]
+    );
+}
+
+#[tokio::test]
+async fn unusable_lists_are_errors_and_keep_the_last_good_catalog() {
+    let http = MockHttp::default();
+    let url = "https://mock/squirrel";
+    let provider = FontSquirrelProvider::with_url(url);
+    let mut db = CacheDb::open_in_memory().unwrap();
+    let force = SyncOptions {
+        force_refresh: true,
+        ..Default::default()
+    };
+
+    http.insert(
+        url,
+        ok(r#"[{"family_name": "Good", "family_urlname": "good"}]"#),
+    );
+    sync_provider(&provider, &http, &mut db, force)
+        .await
+        .unwrap();
+
+    for (body, expected) in [
+        ("[]", "empty"),
+        (
+            r#"[{"renamed": "a"}, {"renamed": "b"}]"#,
+            "2 of 2 fonts are unreadable",
+        ),
+        ("<html>", "unexpected data format"),
+    ] {
+        http.insert(url, ok(body));
+        let err = sync_provider(&provider, &http, &mut db, force)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(expected), "{err}");
+    }
+    http.insert(
+        url,
+        HttpResponse {
+            status: 503,
+            ..ok("")
+        },
+    );
+    let err = sync_provider(&provider, &http, &mut db, force)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "mock answered with error 503");
+    assert_eq!(db.list_catalog_entries().unwrap().len(), 1);
+}
+
+#[test]
+fn google_previews_work_without_a_regular_weight_and_offer_the_variable_font() {
+    use yafa_sources::providers::google_fonts::parse_metadata_json;
+
+    let entries = parse_metadata_json(
+        r#"{"familyMetadataList": [
+          {"family": "Buda", "fonts": {"300": {}}},
+          {"family": "Molle", "fonts": {"400i": {}}},
+          {"family": "Dosis", "fonts": {"200": {}, "400": {}},
+           "axes": [{"tag": "wght", "min": 200, "max": 800, "defaultValue": 400}]}
+        ]}"#,
+    )
+    .unwrap();
+    let preview = |i: usize| entries[i].preview_font_url.as_deref().unwrap();
+    assert!(preview(0).ends_with("family=Buda:wght@300"));
+    assert!(preview(1).ends_with("family=Molle:ital,wght@1,400"));
+    assert!(preview(2).ends_with("family=Dosis:wght@400"));
+
+    let variable: Vec<_> = entries[2].styles.iter().filter(|s| s.is_variable).collect();
+    assert_eq!(variable.len(), 1);
+    assert_eq!(variable[0].style, FontStyle::Normal);
+    assert_eq!(
+        variable[0].download_url.as_deref(),
+        Some("https://fonts.google.com/download/list?family=Dosis#variable")
+    );
+}
+
+/// A Google Fonts family with a variable build, two fixed weights and an inline license.
+fn mock_google_family(http: &MockHttp) -> FontSourceOffer {
+    let list_url = "https://fonts.google.com/download/list?family=Dosis";
+    let file = |name: &str| {
+        let url = format!("https://fonts.gstatic.com/{name}");
+        http.insert(&url, ok(minimal_ttf("Dosis", name)));
+        format!(r#"{{"filename": "{name}", "url": "{url}"}}"#)
+    };
+    let refs = [
+        file("Dosis-VariableFont_wght.ttf"),
+        file("static/Dosis-Bold.ttf"),
+        file("static/Dosis-Light.ttf"),
+    ]
+    .join(",");
+    http.insert(
+        list_url,
+        ok(format!(
+            ")]}}'\n{{\"manifest\": {{\"files\": [{{\"filename\": \"OFL.txt\", \"contents\": \"SIL Open Font License\"}}], \"fileRefs\": [{refs}]}}}}"
+        )),
+    );
+    offer(ProviderKind::GoogleFonts, list_url)
+}
+
+#[tokio::test]
+async fn google_install_follows_the_format_preference() {
+    let http = MockHttp::default();
+    let offer = mock_google_family(&http);
+
+    for (preference, expected) in [
+        (
+            FormatPreference::VariablePreferred,
+            vec!["Dosis-VariableFont_wght.ttf"],
+        ),
+        (
+            FormatPreference::StaticPreferred,
+            vec!["Dosis-Bold.ttf", "Dosis-Light.ttf"],
+        ),
+    ] {
+        let (_tmp, paths, db) = test_library();
+        let request = InstallRequest {
+            format_preference: preference,
+            ..request(&offer, "dosis", "Dosis")
+        };
+        install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+            .await
+            .unwrap();
+        let fonts: Vec<String> = library_files(&paths, "dosis")
+            .into_iter()
+            .filter(|name| name.ends_with(".ttf"))
+            .collect();
+        assert_eq!(fonts, expected);
+    }
+}
+
+#[tokio::test]
+async fn previews_of_the_variable_style_come_from_the_download_list() {
+    let http = MockHttp::default();
+    mock_google_family(&http);
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cache = yafa_sources::PreviewCache::from_mb(tmp.path().to_path_buf(), 10);
+
+    let list = "https://fonts.google.com/download/list?family=Dosis";
+    let path = cache
+        .get_or_fetch_preview(&format!("{list}#variable"), &http)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        minimal_ttf("Dosis", "Dosis-VariableFont_wght.ttf")
+    );
+    // There is no italic, and the upright one must not be shown in its place.
+    let err = cache
+        .get_or_fetch_preview(&format!("{list}#variable-italic"), &http)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "no variable font available");
+}
+
+fn build_tar_xz(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let encoder =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1)).unwrap();
+    let mut tar = tar::Builder::new(encoder);
+    for (name, bytes) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name, bytes.as_slice())
+            .unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+#[tokio::test]
+async fn nerd_fonts_install_as_one_family_without_the_extra_builds() {
+    let font = |family: &str| minimal_ttf(family, "Regular");
+    let http = MockHttp::default();
+    let url = "https://mock/JetBrainsMono.tar.xz";
+    http.insert(
+        url,
+        ok(build_tar_xz(&[
+            (
+                "JetBrainsMonoNerdFont-Regular.ttf",
+                font("JetBrainsMono Nerd Font"),
+            ),
+            (
+                "JetBrainsMonoNLNerdFont-Regular.ttf",
+                font("JetBrainsMonoNL Nerd Font"),
+            ),
+            (
+                "JetBrainsMonoNerdFontMono-Regular.ttf",
+                font("JetBrainsMono Nerd Font Mono"),
+            ),
+            (
+                "JetBrainsMonoNerdFontPropo-Regular.ttf",
+                font("JetBrainsMono Nerd Font Propo"),
+            ),
+            ("OFL.txt", b"SIL Open Font License, Version 1.1".to_vec()),
+        ])),
+    );
+    let offer = offer(ProviderKind::NerdFonts, url);
+
+    let slug = "jetbrainsmono-nerd-font";
+    let (_tmp, paths, db) = test_library();
+    let report = install_offer(
+        &request(&offer, slug, "JetBrainsMono Nerd Font"),
+        &http,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.touched_families, BTreeSet::from([slug.to_string()]));
+    let files = library_files(&paths, slug);
+    assert!(files.contains(&"JetBrainsMonoNerdFont-Regular.ttf".to_string()));
+    assert!(files.contains(&"JetBrainsMonoNLNerdFont-Regular.ttf".to_string()));
+    assert!(files.contains(&"OFL.txt".to_string()));
+    assert!(
+        !files
+            .iter()
+            .any(|f| f.contains("FontMono") || f.contains("FontPropo"))
+    );
+
+    let (_tmp, paths, db) = test_library();
+    let extras = BTreeSet::from([NerdFontVariant::Mono]);
+    let request = InstallRequest {
+        nerd_font_extras: &extras,
+        ..request(&offer, slug, "JetBrainsMono Nerd Font")
+    };
+    install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap();
+    let files = library_files(&paths, slug);
+    assert!(files.contains(&"JetBrainsMonoNerdFontMono-Regular.ttf".to_string()));
+    assert!(!files.iter().any(|f| f.contains("FontPropo")));
+}
+
+#[tokio::test]
+async fn an_incomplete_fontsource_download_fails_instead_of_installing_half() {
+    let http = MockHttp::default();
+    let url = "https://api.fontsource.org/v1/fonts/half";
+    http.insert(
+        url,
+        ok(r#"{"id": "half", "defSubset": "latin", "variants": {
+            "400": {"normal": {"latin": {"url": {"ttf": "https://mock/400.ttf"}}}},
+            "700": {"normal": {"latin": {"url": {"ttf": "https://mock/700.ttf"}}}}
+        }}"#),
+    );
+    http.insert("https://mock/400.ttf", ok(minimal_ttf("Half", "Regular")));
+
+    let offer = offer(ProviderKind::Fontsource, url);
+    let (_tmp, paths, db) = test_library();
+    let request = request(&offer, "half", "Half");
+    let err = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "mock answered with error 404");
+    assert!(!paths.family_dir("half").exists());
+
+    http.insert("https://mock/700.ttf", ok(minimal_ttf("Half", "Bold")));
+    install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap();
+    assert!(library_files(&paths, "half").contains(&"half-700-normal.ttf".to_string()));
+}
+
+#[tokio::test]
+async fn installing_a_font_that_is_already_there_names_the_family_holding_it() {
+    let http = MockHttp::default();
+    let url = "https://mock/font.ttf";
+    http.insert(url, ok(minimal_ttf("Same Font", "Regular")));
+    let offer = offer(ProviderKind::FontSquirrel, url);
+    let (_tmp, paths, mut db) = test_library();
+
+    let first = request(&offer, "same-font", "Same Font");
+    install_offer(&first, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap();
+    let mut state = YafaState::default();
+    yafa_core::reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+
+    let second = request(&offer, "other-name", "Other Name");
+    let report = install_offer(&second, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap();
+    assert!(report.installed_files.is_empty());
+    assert_eq!(
+        report.duplicate_families,
+        BTreeSet::from(["same-font".to_string()])
+    );
+    assert!(!paths.family_dir("other-name").exists());
+}
+
+#[tokio::test]
+async fn fontsource_fonts_without_a_file_list_are_found_by_address() {
+    let http = MockHttp::default();
+    let url = "https://api.fontsource.org/v1/fonts/listless";
+    http.insert(
+        url,
+        ok(r#"{"id": "listless", "defSubset": "latin", "variants": {},
+               "weights": [400, 700], "styles": ["normal", "italic"]}"#),
+    );
+    let file =
+        |name: &str| format!("https://cdn.jsdelivr.net/fontsource/fonts/listless@latest/{name}");
+    http.insert(
+        &file("latin-400-normal.ttf"),
+        ok(minimal_ttf("Listless", "Regular")),
+    );
+    http.insert(
+        &file("latin-700-normal.ttf"),
+        ok(minimal_ttf("Listless", "Bold")),
+    );
+
+    // The italics don't exist, neither as TTF nor as WOFF2.
+    let offer = offer(ProviderKind::Fontsource, url);
+    let (_tmp, paths, db) = test_library();
+    let request = request(&offer, "listless", "Listless");
+    let report = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap();
+    assert_eq!(report.installed_files.len(), 2);
+    let tried: Vec<String> = http.calls().into_iter().map(|(url, _)| url).collect();
+    assert!(tried.contains(&file("latin-400-italic.woff2")));
+
+    // A file that is there but unusable is an error, not a missing style.
+    http.insert(&file("latin-400-italic.woff2"), ok(b"wOF2 broken".to_vec()));
+    let (_tmp, paths, db) = test_library();
+    let err = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "the web font is damaged");
+}
+
+#[tokio::test]
+async fn copies_meant_for_websites_are_left_out() {
+    let http = MockHttp::default();
+    let url = "https://mock/sporting.zip";
+    let desktop = minimal_ttf("Sporting", "Bold");
+    let web = minimal_ttf("Sporting Web", "Bold");
+    http.insert(
+        url,
+        ok(build_zip(&[
+            ("Sporting-main/fonts/Sporting-Bold.ttf", &desktop),
+            ("Sporting-main/webfonts/Bold/Sporting-Bold_web.ttf", &web),
+        ])),
+    );
+    let offer = offer(ProviderKind::IndieFoundries, url);
+    let (_tmp, paths, db) = test_library();
+    let request = request(&offer, "sporting", "Sporting");
+    let report = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+        .await
+        .unwrap();
+    assert_eq!(report.installed_files.len(), 1);
+    assert!(library_files(&paths, "sporting").contains(&"Sporting-Bold.ttf".to_string()));
 }

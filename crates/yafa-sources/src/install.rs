@@ -1,0 +1,511 @@
+//! Downloads a font offer to a temporary folder and files it in the library.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use futures_util::stream::{self, StreamExt, TryStreamExt};
+use serde::Deserialize;
+use tempfile::TempDir;
+use yafa_core::{
+    CacheDb, CollisionPolicy, FontFormat, FormatPreference, IngestOptions, IngestReport,
+    InstallFamily, NerdFontVariant, YafaPaths, ingest_with_options,
+};
+
+use crate::archive::{XZ_MAGIC, unpack_nerd_fonts};
+use crate::error::{Result, SourceError};
+use crate::http::{HttpClient, HttpRequestHeaders};
+use crate::model::FontSourceOffer;
+
+/// Files fetched at the same time when a font is offered as separate files.
+const PARALLEL_FILES: usize = 6;
+
+/// What to install and how.
+#[derive(Debug, Clone, Copy)]
+pub struct InstallRequest<'a> {
+    pub offer: &'a FontSourceOffer,
+    /// Library folder and name for everything in the download.
+    pub family: InstallFamily<'a>,
+    pub format_preference: FormatPreference,
+    /// Nerd Fonts builds wanted in addition to the standard one.
+    pub nerd_font_extras: &'a BTreeSet<NerdFontVariant>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub received: u64,
+    /// Unknown when the server doesn't say, or while a font arrives as separate files.
+    pub total: Option<u64>,
+    pub files_done: usize,
+    pub files_total: usize,
+}
+
+/// A finished download in a temporary folder, which is removed when this is dropped.
+#[derive(Debug)]
+pub struct DownloadedBundle {
+    dir: TempDir,
+    kind: BundleKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BundleKind {
+    /// Separate files in [`DownloadedBundle::files_dir`].
+    Files,
+    Zip,
+    TarXz,
+}
+
+impl DownloadedBundle {
+    fn new(kind: BundleKind) -> Result<Self> {
+        let dir = TempDir::new().map_err(|e| SourceError::io("temporary folder", e))?;
+        let bundle = Self { dir, kind };
+        let files = bundle.files_dir();
+        fs::create_dir_all(&files).map_err(|e| SourceError::io(&files, e))?;
+        Ok(bundle)
+    }
+
+    fn files_dir(&self) -> PathBuf {
+        self.dir.path().join("files")
+    }
+
+    fn archive_path(&self) -> PathBuf {
+        self.dir.path().join("download.zip")
+    }
+}
+
+/// Downloads everything `request` needs, reporting to `progress` along the way.
+///
+/// Handles Google Fonts download lists, Fontsource font details, archives and single fonts.
+/// Fails if any file is missing, so an install is never silently incomplete.
+pub async fn download_offer_bundle(
+    request: &InstallRequest<'_>,
+    http: &dyn HttpClient,
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> Result<DownloadedBundle> {
+    let url = request
+        .offer
+        .download_url
+        .as_deref()
+        .ok_or_else(|| SourceError::InvalidUrl("this source has no download".into()))?;
+
+    if is_gf_download_list(url) {
+        let list = fetch_gf_download_list(url, http).await?;
+        return download_gf_files(list, request.format_preference, http, progress).await;
+    }
+    if url.contains("api.fontsource.org/v1/fonts/") {
+        return download_fontsource_files(url, http, progress).await;
+    }
+
+    let mut bundle = DownloadedBundle::new(BundleKind::Zip)?;
+    let path = bundle.archive_path();
+    http.download(url, &path, &|received, total| {
+        progress(DownloadProgress {
+            received,
+            total,
+            files_done: 0,
+            files_total: 1,
+        });
+    })
+    .await?;
+
+    let mut head = Vec::new();
+    File::open(&path)
+        .and_then(|file| file.take(512).read_to_end(&mut head))
+        .map_err(|e| SourceError::io(&path, e))?;
+    if head.starts_with(XZ_MAGIC) {
+        bundle.kind = BundleKind::TarXz;
+    } else if let Some(extension) = font_extension(&head) {
+        bundle.kind = BundleKind::Files;
+        let font = bundle.files_dir().join(format!("font.{extension}"));
+        fs::rename(&path, &font).map_err(|e| SourceError::io(&font, e))?;
+    } else if !head.starts_with(b"PK") {
+        return Err(not_a_font(&head));
+    }
+    Ok(bundle)
+}
+
+/// Files a [`DownloadedBundle`] in the library as one family.
+///
+/// Fails if the download holds no usable font, so it can never pass as a successful install.
+pub fn ingest_downloaded_bundle(
+    bundle: &DownloadedBundle,
+    request: &InstallRequest<'_>,
+    paths: &YafaPaths,
+    db: &CacheDb,
+    policy: CollisionPolicy,
+) -> Result<IngestReport> {
+    let offer = request.offer;
+    let source = match bundle.kind {
+        BundleKind::Files => bundle.files_dir(),
+        BundleKind::Zip => bundle.archive_path(),
+        BundleKind::TarXz => {
+            unpack_nerd_fonts(
+                &bundle.archive_path(),
+                &bundle.files_dir(),
+                request.nerd_font_extras,
+            )?;
+            bundle.files_dir()
+        }
+    };
+
+    let known_fonts = db.known_font_paths(&paths.library)?;
+    let report = ingest_with_options(
+        &source,
+        paths,
+        &known_fonts,
+        &IngestOptions {
+            policy,
+            source_label: Some(offer.provider.as_str()),
+            source_url: offer.homepage_url.as_deref(),
+            family: Some(request.family),
+            format_preference: Some(request.format_preference),
+            fallback_license: offer.license,
+        },
+    )?;
+
+    if let Some(reason) = report.write_failure() {
+        return Err(SourceError::Parse(format!(
+            "could not save fonts to the library: {reason}"
+        )));
+    }
+    if report.installed_files.is_empty()
+        && report.duplicates_skipped == 0
+        && report.collisions.is_empty()
+    {
+        return Err(SourceError::Parse(format!(
+            "the download from {} contained no desktop fonts",
+            offer.provider.display_name()
+        )));
+    }
+    Ok(report)
+}
+
+/// Downloads a font offer and files it in the library.
+pub async fn install_offer(
+    request: &InstallRequest<'_>,
+    http: &dyn HttpClient,
+    paths: &YafaPaths,
+    db: &CacheDb,
+    policy: CollisionPolicy,
+) -> Result<IngestReport> {
+    let bundle = download_offer_bundle(request, http, &|_| {}).await?;
+    ingest_downloaded_bundle(&bundle, request, paths, db, policy)
+}
+
+#[derive(Debug, Deserialize)]
+struct GfDownloadListRoot {
+    manifest: GfDownloadList,
+}
+
+/// Files Google Fonts offers for one family.
+#[derive(Debug, Deserialize)]
+pub(crate) struct GfDownloadList {
+    #[serde(default)]
+    files: Vec<GfInlineFile>,
+    #[serde(rename = "fileRefs", default)]
+    file_refs: Vec<GfFileRef>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GfInlineFile {
+    filename: String,
+    contents: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GfFileRef {
+    filename: String,
+    url: String,
+}
+
+impl GfFileRef {
+    /// Families with a variable build keep their fixed weights in a `static` folder.
+    fn is_static_build(&self) -> bool {
+        self.filename.replace('\\', "/").starts_with("static/")
+    }
+
+    fn is_font(&self) -> bool {
+        Path::new(&self.filename)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(FontFormat::is_supported_font_extension)
+    }
+}
+
+impl GfDownloadList {
+    /// Web address of the variable font for one slope.
+    pub(crate) fn variable_font_url(&self, italic: bool) -> Option<&str> {
+        self.file_refs
+            .iter()
+            .filter(|file| file.is_font() && !file.is_static_build())
+            .find(|file| {
+                file.filename.contains("VariableFont") && file.filename.contains("Italic") == italic
+            })
+            .map(|file| file.url.as_str())
+    }
+}
+
+pub(crate) fn is_gf_download_list(url: &str) -> bool {
+    url.contains("fonts.google.com/download/list")
+}
+
+pub(crate) async fn fetch_gf_download_list(
+    url: &str,
+    http: &dyn HttpClient,
+) -> Result<GfDownloadList> {
+    let resp = http
+        .get(url, &HttpRequestHeaders::default())
+        .await?
+        .require_ok(url)?;
+    let raw = String::from_utf8_lossy(&resp.body);
+    let trimmed = raw.trim_start();
+    let json = trimmed.strip_prefix(")]}'").unwrap_or(trimmed);
+    let root: GfDownloadListRoot = serde_json::from_str(json.trim_start())?;
+    Ok(root.manifest)
+}
+
+async fn download_gf_files(
+    list: GfDownloadList,
+    format_preference: FormatPreference,
+    http: &dyn HttpClient,
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> Result<DownloadedBundle> {
+    let (static_builds, main_builds): (Vec<GfFileRef>, Vec<GfFileRef>) = list
+        .file_refs
+        .into_iter()
+        .filter(GfFileRef::is_font)
+        .partition(GfFileRef::is_static_build);
+    let selected = if main_builds.is_empty()
+        || (format_preference == FormatPreference::StaticPreferred && !static_builds.is_empty())
+    {
+        static_builds
+    } else {
+        main_builds
+    };
+    let fonts = selected
+        .into_iter()
+        .map(|file| FontFile {
+            name: safe_leaf_filename(&file.filename),
+            url: file.url,
+            may_be_missing: false,
+        })
+        .collect();
+
+    let bundle = download_files(fonts, http, progress).await?;
+    for inline in list.files {
+        let name = safe_leaf_filename(&inline.filename);
+        if !name.is_empty() {
+            let path = bundle.files_dir().join(name);
+            fs::write(&path, inline.contents).map_err(|e| SourceError::io(&path, e))?;
+        }
+    }
+    Ok(bundle)
+}
+
+#[derive(Debug, Deserialize)]
+struct FontsourceDetail {
+    id: String,
+    #[serde(rename = "defSubset", default)]
+    def_subset: Option<String>,
+    #[serde(default)]
+    weights: Vec<u16>,
+    #[serde(default)]
+    styles: Vec<String>,
+    /// Weight, then style, then character set. Empty for about half of the fonts.
+    #[serde(default)]
+    variants: BTreeMap<String, BTreeMap<String, BTreeMap<String, FontsourceVariant>>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FontsourceVariant {
+    url: FontsourceUrls,
+}
+
+#[derive(Debug, Deserialize)]
+struct FontsourceUrls {
+    #[serde(default)]
+    ttf: Option<String>,
+}
+
+async fn download_fontsource_files(
+    url: &str,
+    http: &dyn HttpClient,
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> Result<DownloadedBundle> {
+    let resp = http
+        .get(url, &HttpRequestHeaders::default())
+        .await?
+        .require_ok(url)?;
+    let detail: FontsourceDetail = serde_json::from_slice(&resp.body)?;
+    let main_subset = detail.def_subset.as_deref().unwrap_or("latin");
+
+    let mut fonts = Vec::new();
+    if detail.variants.is_empty() {
+        for weight in &detail.weights {
+            for style in &detail.styles {
+                fonts.push(FontFile {
+                    name: safe_leaf_filename(&format!("{}-{weight}-{style}.ttf", detail.id)),
+                    url: fontsource_file_url(&detail.id, main_subset, *weight, style),
+                    // Not every weight has to come in every style.
+                    may_be_missing: true,
+                });
+            }
+        }
+    }
+    for (weight, styles) in detail.variants {
+        for (style, subsets) in styles {
+            let ttf = subsets
+                .get(main_subset)
+                .or_else(|| subsets.values().next())
+                .and_then(|variant| variant.url.ttf.clone());
+            if let Some(ttf) = ttf {
+                fonts.push(FontFile {
+                    name: safe_leaf_filename(&format!("{}-{weight}-{style}.ttf", detail.id)),
+                    url: ttf,
+                    may_be_missing: false,
+                });
+            }
+        }
+    }
+    download_files(fonts, http, progress).await
+}
+
+/// Web address of one Fontsource font file.
+pub(crate) fn fontsource_file_url(id: &str, subset: &str, weight: u16, style: &str) -> String {
+    format!("{FONTSOURCE_CDN}{id}@latest/{subset}-{weight}-{style}.ttf")
+}
+
+const FONTSOURCE_CDN: &str = "https://cdn.jsdelivr.net/fontsource/fonts/";
+
+/// Fontsource has some fonts only as WOFF2, which is at the same address but for the ending.
+pub(crate) fn woff2_alternative(url: &str, err: &SourceError) -> Option<String> {
+    let missing = matches!(err, SourceError::Status { status: 404, .. });
+    let stem = url
+        .strip_suffix(".ttf")
+        .filter(|_| missing && url.starts_with(FONTSOURCE_CDN))?;
+    Some(format!("{stem}.woff2"))
+}
+
+struct FontFile {
+    name: String,
+    url: String,
+    /// Skip the file if the server doesn't have it, instead of failing.
+    may_be_missing: bool,
+}
+
+/// Downloads separate font files, several at a time.
+async fn download_files(
+    files: Vec<FontFile>,
+    http: &dyn HttpClient,
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> Result<DownloadedBundle> {
+    if files.is_empty() {
+        return Err(SourceError::Parse(
+            "this source offers no desktop font files".into(),
+        ));
+    }
+    let bundle = DownloadedBundle::new(BundleKind::Files)?;
+    let dir = bundle.files_dir();
+    let files_total = files.len();
+    let received = AtomicU64::new(0);
+    let files_done = AtomicUsize::new(0);
+    let report = |total| {
+        progress(DownloadProgress {
+            received: received.load(Ordering::Relaxed),
+            total,
+            files_done: files_done.load(Ordering::Relaxed),
+            files_total,
+        });
+    };
+    report(None);
+
+    let jobs: Vec<_> = files
+        .into_iter()
+        .map(|file| {
+            let (dir, received, files_done, report) = (&dir, &received, &files_done, &report);
+            async move {
+                let path = dir.join(&file.name);
+                let own = AtomicU64::new(0);
+                let on_bytes = |bytes: u64, total: Option<u64>| {
+                    let before = own.swap(bytes, Ordering::Relaxed);
+                    received.fetch_add(bytes.saturating_sub(before), Ordering::Relaxed);
+                    report(if files_total == 1 { total } else { None });
+                };
+
+                let mut result = http.download(&file.url, &path, &on_bytes).await;
+                if let Err(err) = &result
+                    && let Some(woff2) = woff2_alternative(&file.url, err)
+                {
+                    result = http.download(&woff2, &path, &on_bytes).await;
+                }
+                match result {
+                    Err(SourceError::Status { status: 404, .. }) if file.may_be_missing => {}
+                    Err(err) => return Err(err),
+                    Ok(()) => finish_font_file(&path)?,
+                }
+                files_done.fetch_add(1, Ordering::Relaxed);
+                report(None);
+                Ok(())
+            }
+        })
+        .collect();
+    stream::iter(jobs)
+        .buffer_unordered(PARALLEL_FILES)
+        .try_collect::<Vec<()>>()
+        .await?;
+    Ok(bundle)
+}
+
+/// Checks a downloaded font and gives it the format and file extension desktop apps expect.
+fn finish_font_file(path: &Path) -> Result<()> {
+    let bytes = fs::read(path).map_err(|e| SourceError::io(path, e))?;
+    let font = to_desktop_font(bytes)?;
+    fs::remove_file(path).map_err(|e| SourceError::io(path, e))?;
+    let target = path.with_extension(font_extension(&font).unwrap_or("ttf"));
+    fs::write(&target, font).map_err(|e| SourceError::io(&target, e))
+}
+
+/// Returns TTF, OTF and TTC data as it is and unpacks WOFF2.
+pub(crate) fn to_desktop_font(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let font = if bytes.starts_with(b"wOF2") {
+        wuff::decompress_woff2(&bytes)
+            .map_err(|_| SourceError::Parse("the web font is damaged".into()))?
+    } else {
+        bytes
+    };
+    if font_extension(&font).is_none() {
+        return Err(not_a_font(&font[..font.len().min(512)]));
+    }
+    Ok(font)
+}
+
+fn not_a_font(head: &[u8]) -> SourceError {
+    let text = String::from_utf8_lossy(head).trim_start().to_lowercase();
+    SourceError::Parse(
+        if text.starts_with("<!doctype html") || text.starts_with("<html") {
+            "the download is an HTML page instead of a font".into()
+        } else {
+            "the download is not a font file".into()
+        },
+    )
+}
+
+/// File extension matching the content, or `None` if it isn't a font.
+pub(crate) fn font_extension(head: &[u8]) -> Option<&'static str> {
+    match head.get(..4)? {
+        b"OTTO" => Some("otf"),
+        b"ttcf" => Some("ttc"),
+        [0, 1, 0, 0] | b"true" => Some("ttf"),
+        _ => None,
+    }
+}
+
+fn safe_leaf_filename(raw: &str) -> String {
+    let leaf = raw.rsplit(['/', '\\']).next().unwrap_or_default();
+    if matches!(leaf, "." | "..") {
+        return String::new();
+    }
+    leaf.replace([':', '*', '?', '"', '<', '>', '|'], "_")
+}

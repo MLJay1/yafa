@@ -18,13 +18,18 @@ use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
     AxisInfo, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LibraryIssue, LibraryProblem,
-    LicenseKind, YafaPaths,
+    LicenseKind, NerdFontVariant, YafaPaths,
 };
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
-use yafa_gui::{AppState, Message, NavView, apply_message};
+use yafa_gui::{
+    AppState, InstallEnd, Message, NavView, PreviewFont, ProviderFailure, apply_message,
+};
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest};
+use yafa_sources::{
+    CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind,
+};
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -82,12 +87,12 @@ fn render_handles_for_state(
     }
 
     let drawer_handle = state.drawer.as_ref().and_then(|d| {
-        let path = d.effective_local_path()?;
+        let path = d.local_font_path()?;
         render_handle(font_renderer, &path, &d.modal_text, d.modal_size_px, fg, bg)
     });
 
     let glyph_handle = state.drawer.as_ref().and_then(|d| {
-        let path = d.effective_local_path()?;
+        let path = d.local_font_path()?;
         let grp = d
             .inspection
             .as_ref()?
@@ -353,13 +358,13 @@ async fn render_headless_ui_snapshots() {
 
     // 4. Font Overview modal (with real inspected features + charset)
     apply_message(&mut state, Message::OpenDrawer("system:open-sans".into()));
-    if let Some(path) = state.drawer.as_ref().and_then(|d| d.effective_local_path())
+    if let Some(path) = state.drawer.as_ref().and_then(|d| d.local_font_path())
         && let Ok(insp) = font_renderer.inspect_from_path(&path.to_string_lossy(), &path, 0)
     {
         apply_message(
             &mut state,
             Message::FontInspected {
-                slug: "open-sans".into(),
+                font: PreviewFont::Local(path),
                 inspection: insp,
             },
         );
@@ -432,4 +437,172 @@ async fn render_headless_ui_snapshots() {
     apply_message(&mut state, Message::DismissIssues);
     apply_message(&mut state, Message::SetCompactList(true));
     capture(&state, "10_library_compact_license.png");
+
+    // 11. Browse Online: failed sources, missing previews, running and failed installs
+    let mut state = build_online_state();
+    capture(&state, "11_online_problems.png");
+    apply_message(&mut state, Message::SetCompactList(true));
+    capture(&state, "12_online_compact.png");
+    apply_message(&mut state, Message::DismissProviderFailures);
+    apply_message(&mut state, Message::SetCompactList(false));
+    apply_message(
+        &mut state,
+        Message::ActivateCardPreview("online:clash-display".into()),
+    );
+    // Opening the card tries again; this is the second failure.
+    apply_message(
+        &mut state,
+        Message::PreviewFailed(PreviewFont::Online(
+            "https://example.com/clash-display/Regular.ttf".into(),
+        )),
+    );
+    capture(&state, "13_online_active_preview_failed.png");
+
+    // 14. Overview of an online font while it is being installed
+    apply_message(
+        &mut state,
+        Message::OpenDrawer("online:anomaly-mono".into()),
+    );
+    capture(&state, "14_online_overview.png");
+
+    // 15. Settings: extra Nerd Fonts builds and a source that could not be refreshed
+    let mut state = build_online_state();
+    apply_message(
+        &mut state,
+        Message::ToggleNerdFontExtra(NerdFontVariant::Mono),
+    );
+    state.provider_failures[0].provider_id = "google_fonts".into();
+    apply_message(&mut state, Message::ToggleSettings);
+    capture(&state, "15_settings_sources.png");
+}
+
+fn online_family(
+    name: &str,
+    provider: ProviderKind,
+    license: LicenseKind,
+    styles: &[&str],
+    missing_charsets: &[&str],
+) -> MergedCatalogFamily {
+    let slug = name.to_lowercase().replace(' ', "-");
+    let styles: Vec<_> = styles
+        .iter()
+        .map(|style| CatalogStyle {
+            name: style.to_string(),
+            weight: 400,
+            style: FontStyle::Normal,
+            format: FontFormat::Ttf,
+            is_variable: false,
+            download_url: Some(format!("https://example.com/{slug}/{style}.ttf")),
+        })
+        .collect();
+    MergedCatalogFamily {
+        id: slug.clone(),
+        name: name.into(),
+        designer: None,
+        foundry: Some("Example Foundry".into()),
+        license,
+        is_variable: false,
+        axes: Vec::new(),
+        tags: BTreeSet::from(["sans-serif".into()]),
+        tag_weights: Default::default(),
+        primary_source: FontSourceOffer {
+            provider,
+            provider_font_id: slug.clone(),
+            license,
+            license_url: None,
+            homepage_url: None,
+            is_variable: false,
+            download_url: Some(format!("https://example.com/{slug}.zip")),
+            preview_font_url: styles.first().and_then(|s| s.download_url.clone()),
+            styles,
+            missing_charsets: missing_charsets.iter().map(|s| s.to_string()).collect(),
+        },
+        alternative_sources: Vec::new(),
+        popularity_score: None,
+        date_added: None,
+        local_status: LocalStatus::NotInstalled,
+        slug,
+    }
+}
+
+fn build_online_state() -> AppState {
+    let mut state = build_demo_state();
+    state.online_families = vec![
+        online_family(
+            "Anomaly Mono",
+            ProviderKind::Fontsource,
+            LicenseKind::Ofl,
+            &["Regular", "Bold"],
+            &["Cyrillic", "Greek"],
+        ),
+        online_family(
+            "Clash Display",
+            ProviderKind::Fontshare,
+            LicenseKind::ItfFree,
+            &["Regular", "Medium", "Bold"],
+            &[],
+        ),
+        online_family(
+            "Hack Nerd Font",
+            ProviderKind::NerdFonts,
+            LicenseKind::Ofl,
+            &[],
+            &[],
+        ),
+        online_family(
+            "Uncut Sans",
+            ProviderKind::IndieFoundries,
+            LicenseKind::Ofl,
+            &["Regular"],
+            &[],
+        ),
+    ];
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    apply_message(
+        &mut state,
+        Message::PreviewFailed(PreviewFont::Online(
+            "https://example.com/clash-display/Regular.ttf".into(),
+        )),
+    );
+    for slug in [
+        "anomaly-mono",
+        "clash-display",
+        "hack-nerd-font",
+        "uncut-sans",
+    ] {
+        apply_message(&mut state, Message::InstallOnlineFamily(slug.into()));
+    }
+    apply_message(
+        &mut state,
+        Message::InstallProgress {
+            slug: "anomaly-mono".into(),
+            progress: DownloadProgress {
+                received: 45_600_000,
+                total: Some(134_000_000),
+                files_done: 0,
+                files_total: 1,
+            },
+        },
+    );
+    apply_message(&mut state, Message::InstallSaving("uncut-sans".into()));
+    apply_message(
+        &mut state,
+        Message::InstallFinished {
+            slug: "clash-display".into(),
+            end: InstallEnd::Failed("api.fontshare.com did not respond in time".into()),
+        },
+    );
+    state.provider_failures = [
+        ("nerd_fonts", "could not connect to api.github.com"),
+        (
+            "font_squirrel",
+            "www.fontsquirrel.com answered with error 503",
+        ),
+    ]
+    .map(|(id, reason)| ProviderFailure {
+        provider_id: id.into(),
+        reason: reason.into(),
+    })
+    .to_vec();
+    state
 }

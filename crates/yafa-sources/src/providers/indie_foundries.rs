@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use yafa_core::{LicenseKind, normalize_tag, slugify_family};
 
-use crate::error::{Result, SourceError};
+use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
 use crate::model::{CatalogEntry, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
+use crate::providers::parse_items;
 
 const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
   {
@@ -15,7 +16,7 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "license": "ofl",
     "is_variable": true,
     "homepage_url": "https://www.theleagueofmoveabletype.com/league-spartan",
-    "download_url": "https://github.com/theleagueof/league-spartan/archive/refs/heads/master.zip",
+    "download_url": "https://github.com/theleagueof/league-spartan/releases/download/2.220/LeagueSpartan-2.220.zip",
     "tags": ["sans-serif", "geometric", "display", "variable"],
     "date_added": "2020-01-15"
   },
@@ -23,10 +24,10 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "name": "League Gothic",
     "designer": "The League of Moveable Type",
     "license": "ofl",
-    "is_variable": true,
+    "is_variable": false,
     "homepage_url": "https://www.theleagueofmoveabletype.com/league-gothic",
-    "download_url": "https://github.com/theleagueof/league-gothic/archive/refs/heads/master.zip",
-    "tags": ["sans-serif", "condensed", "display", "variable"],
+    "download_url": "https://github.com/theleagueof/league-gothic/releases/download/1.601/LeagueGothic-1.601.zip",
+    "tags": ["sans-serif", "condensed", "display"],
     "date_added": "2020-01-10"
   },
   {
@@ -45,7 +46,7 @@ const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
     "license": "ofl",
     "is_variable": false,
     "homepage_url": "https://velvetyne.fr/fonts/sporting-grotesque/",
-    "download_url": "https://gitlab.com/velvetyne/sporting-grotesque/-/archive/master/sporting-grotesque-master.zip",
+    "download_url": "https://gitlab.com/velvetyne/Sporting-Grotesque/-/archive/main/Sporting-Grotesque-main.zip",
     "tags": ["sans-serif", "grotesque", "modern"],
     "date_added": "2019-04-01"
   },
@@ -109,12 +110,7 @@ impl FontProvider for IndieFoundriesProvider {
             if resp.status == 304 {
                 return Ok(ProviderFetchResult::NotModified);
             }
-            if resp.status != 200 {
-                return Err(SourceError::Http(format!(
-                    "Indie foundries manifest returned HTTP {}",
-                    resp.status
-                )));
-            }
+            let resp = resp.require_ok(url)?;
 
             let raw = String::from_utf8_lossy(&resp.body);
             let entries = parse_indie_manifest_json(&raw)?;
@@ -150,7 +146,7 @@ struct IndieItem {
 
 /// Parses an indie foundry manifest JSON array.
 pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
-    let items: Vec<IndieItem> = serde_json::from_str(raw)?;
+    let items: Vec<IndieItem> = parse_items(serde_json::from_str(raw)?)?;
     let mut entries = Vec::with_capacity(items.len());
 
     for item in items {
@@ -187,6 +183,7 @@ pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             tags,
             tag_weights: BTreeMap::new(),
             popularity_score: Some(500.0),
+            missing_charsets: Vec::new(),
             date_added: item.date_added,
         });
     }

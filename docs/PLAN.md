@@ -26,7 +26,7 @@
 | **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete (in working tree)** |
 | **Phase 4 (Watcher, QA & Packaging)** | `notify` live file watcher, collision resolution UI, reconciliation toast, cross-platform Windows/Linux QA pass, portable `.zip` / installer / AppImage / Flatpak packaging. | **Not Started** |
 
-**Automated Test Coverage (Current):** `85` workspace tests (`yafa-core`: 41, `yafa-sources`: 11 + 2 ignored live smoke tests, `yafa-render`: 7 + 1 ignored contact-sheet test, `yafa-gui`: 15 + 1 ignored snapshot run, `yafa-os`: 11), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `104` workspace tests (`yafa-core`: 41, `yafa-sources`: 22 + 3 ignored live tests, `yafa-render`: 7 + 1 ignored contact-sheet test, `yafa-gui`: 23 + 1 ignored snapshot run, `yafa-os`: 11), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -51,7 +51,7 @@ flowchart TD
 | :--- | :--- |
 | **`yafa-core`** | Domain models, `yafa.toml` / `family.toml` / `config.toml` persistence, SQLite WAL + FTS5 catalog & local index (`busy_timeout = 5000`), startup reconciliation, zip/archive unpacker with dual-format deduplication & junk stripping. Decoupled from UI so a CLI companion can share it cleanly. |
 | **`yafa-render`** | Framework-agnostic off-thread specimen renderer (`rustybuzz` shaping + `skrifa` outlines/metrics/cmap/GSUB/GPOS/fvar + `zeno` alpha rasterization), variable axis interpolation, OpenType feature overrides (`Feature`), unicase fallback for all-caps fonts, `FontInspection` (glyph count, axes, features, charset groups), bounded in-memory RGBA & font-byte LRU caches. |
-| **`yafa-sources`** | `FontProvider` trait, 6 client-side providers (Google Fonts, Fontshare, Fontsource Open, Nerd Fonts, Font Squirrel, Indie Open Foundries), ETag/TTL sync, cross-source deduplication, canonical tag taxonomy, download manifest handlers (Google Fonts `/download/list`, Fontsource detail JSON, direct `.zip`/`.ttf`/`.otf`), atomic validated LRU disk preview cache (`PreviewCache`), `reqwest` (`native-tls`) client with `10s`/`30s` timeouts & pooling. |
+| **`yafa-sources`** | `FontProvider` trait, 6 client-side providers (Google Fonts, Fontshare, Fontsource Open, Nerd Fonts, Font Squirrel, Indie Open Foundries), ETag/TTL sync, cross-source deduplication, canonical tag taxonomy, streaming installer with progress (Google Fonts `/download/list`, Fontsource detail JSON, `.zip`, `.tar.xz`, single fonts, WOFF2 conversion), atomic validated LRU disk preview cache (`PreviewCache`), `reqwest` (`native-tls`) client with `10s` connect / `30s` idle timeouts, size limits & pooling. |
 | **`yafa-os`** | OS font activation/deactivation & read-only system font discovery for Windows and Linux. |
 | **`yafa-gui`** | Pure-Rust `iced` desktop app: first-run onboarding, 2-pane Fontshare-styled UI, virtualized 1–3 column specimen grid, inline card live preview, floating Font Overview & Settings modals, compiled zero-alloc fuzzy/exact/quoted search, bounded concurrent preview pipeline (`Semaphore` + stale-epoch cancellation + corrupt-cache self-healing). |
 
@@ -80,8 +80,8 @@ YafaFonts/
 
 ### Disposable Cache (OS Cache Directory)
 Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be deleted without losing library data (only the `yafa.toml` backups are not rebuilt):
-- **`cache.db` (SQLite WAL + FTS5):** Fast local file index (`path`, `size`, `mtime`, `sha256`, parsed OpenType metadata), cached online provider catalogs, unified tag index, sync state (`ETag`/`Last-Modified`), and `pending_cleanup` queue.
-- **`preview-cache/`:** Bounded LRU disk cache (default 200 MB, cache keys versioned `v2:{slug}`) storing full Latin `.ttf`/`.otf` preview binaries fetched lazily as cards scroll into view. Validates desktop font magic bytes before writing, writes atomically via temp file + rename, and self-heals by evicting any corrupted entry if parsing fails.
+- **`cache.db` (SQLite WAL + FTS5):** Fast local file index (`path`, `size`, `mtime`, `sha256`, parsed OpenType metadata), cached online provider catalogs, unified tag index, sync state (`ETag`/`Last-Modified`), and `pending_cleanup` queue. Schema version 4; updating from 2 or 3 clears only the online catalog.
+- **`preview-cache/`:** Bounded LRU disk cache (default 200 MB, cache keys versioned `v3:{url}`) storing full Latin `.ttf`/`.otf` preview binaries fetched lazily as cards scroll into view. Validates desktop font magic bytes before writing, writes atomically via temp file + rename, and self-heals by evicting any corrupted entry if parsing fails.
 - **`state-backups/`:** The last 20 distinct versions of `yafa.toml` per library folder.
 
 ---
@@ -95,6 +95,7 @@ Runs automatically on startup (fast `(path, size, mtime)` diff against SQLite) a
   - **Never deletes unimported data:** A source is removed only if everything in it is verifiably in the library; otherwise it moves to `inbox/_skipped/` with a visible reason. Errors are isolated per file.
   - Parses OpenType `name` tables (`skrifa` — preferring Typographic Family ID 16/17 with fallback to ID 1/2) to determine canonical `<family-slug>`.
   - **Smart Dual-Format Deduplication:** Keeps **`.ttf` for variable** and **`.otf` for static** when an archive contains both formats for the same style.
+  - **One Install, One Family:** Everything from one online download is filed under the family that was installed. The format preference applies in both directions, and web builds inside archives are left out.
   - **Webfont Drops (`.woff` / `.woff2`):** Moved to `inbox/_skipped/` with non-blocking notice (auto-decompression reserved for v1.1).
   - **Hash Deduplication & Collisions:** Exact SHA-256 duplicates are skipped silently if the existing copy is still on disk; filename collisions with differing hashes respect `CollisionPolicy` (`Prompt` / `Skip` / `Overwrite`).
 - **Deletions & Moves:** Missing files are pruned from SQLite/FTS5 and dead OS links/registry entries are cleaned up automatically.
@@ -117,18 +118,18 @@ Fonts have two local states (**In Library** vs. **Active**). **System fonts** ar
 ## 7. Online Catalog, Providers & Tagging
 
 ### Client-Side Provider Architecture
-Each source implements an async `FontProvider` trait cached locally in SQLite with a **7-day TTL**, conditional `ETag` / `If-Modified-Since` headers, concurrent `JoinSet` fetching on sync, individual enable/disable toggles in Settings (with explicit tag-support badges), and a manual **Refresh** button.
+Each source implements an async `FontProvider` trait cached locally in SQLite with a **7-day TTL**, conditional `ETag` / `If-Modified-Since` headers, concurrent fetching on sync, automatic refresh of outdated sources at startup, failures kept per provider (shown with reason and **Retry**), individual enable/disable toggles in Settings (with explicit tag-support badges), and a manual **Refresh** button.
 
 **Implemented Providers (6 total):**
-1. **Google Fonts (`google_fonts` — Full tags):** `fonts.google.com/metadata/fonts` + 4-column quoted `tags/all/families.csv` (35k+ weighted expressive/theme tags, filtering out `/Quality/*` rubric rows and weights `< 50`). Uses `/download/list?family=...` JSON manifest for desktop `.ttf`/license installs and full Latin CSS2 `.ttf` endpoints for previews (including per-style URLs).
+1. **Google Fonts (`google_fonts` — Full tags):** `fonts.google.com/metadata/fonts` + 4-column quoted `tags/all/families.csv` (35k+ weighted expressive/theme tags, filtering out `/Quality/*` rubric rows and weights `< 50`). Uses `/download/list?family=...` JSON manifest for desktop `.ttf`/license installs and full Latin CSS2 `.ttf` endpoints for previews (including per-style URLs and a `Variable` style that loads the real variable file).
 2. **Fontshare (`fontshare` — Full tags):** Paginated `api.fontshare.com/v2/fonts?limit=100` (~100 studio-grade commercial-free families with `publisher`, `font_tags`, `views`, `inserted_at`, and direct per-style static & variable `.ttf` preview URLs).
-3. **Fontsource Open (`fontsource` — Curated tags):** `api.fontsource.org/v1/fonts` filtered to `type == "other"` (~386 curated non-Google open-source fonts such as *0xProto, Adwaita Sans/Mono, Geist, Maple Mono, Monaspace, Commit Mono, Mona Sans*) with direct jsDelivr `.ttf` previews and multi-weight desktop `.ttf` installs from `/v1/fonts/{id}`.
-4. **Nerd Fonts (`nerd_fonts` — Curated tags):** `ryanoasis/nerd-fonts` `fonts.json` (72 icon-patched coding/terminal fonts) with direct unpatched `.ttf` previews and official GitHub release `.zip` downloads.
+3. **Fontsource Open (`fontsource` — Curated tags):** `api.fontsource.org/v1/fonts` filtered to `type == "other"` (~840 curated non-Google open-source fonts such as *0xProto, Adwaita Sans/Mono, Geist, Maple Mono, Monaspace, Commit Mono, Mona Sans*) with jsDelivr previews and multi-weight installs from `/v1/fonts/{id}`. Fonts offered only as WOFF2 are converted; scripts missing from the download are listed in the overview.
+4. **Nerd Fonts (`nerd_fonts` — Curated tags):** `ryanoasis/nerd-fonts` `fonts.json` (72 icon-patched coding/terminal fonts) with direct unpatched `.ttf` previews and official GitHub release `.tar.xz` downloads. Installs the standard build; Mono and Propo are optional (Settings).
 5. **Indie Open Foundries (`indie_foundries` — Curated tags):** Embedded/remote manifest for Velvetyne Type Foundry, The League of Moveable Type, and Uncut.wtf.
 6. **Font Squirrel (`font_squirrel` — Category only):** `fontsquirrel.com/api/fontlist/all` (~1,000+ commercial-free fonts; clearly marked as category-only in Settings).
 
 ### Deduplication, Canonical Tags & Licensing
-- **Cross-Source Merging:** Normalizes canonical family slug + verifies designer/foundry similarity (preventing false merges of unrelated fonts). Priority order: `Indie Foundries > Google Fonts (Variable) > Fontshare > Google Fonts (Static) > Fontsource Open > Nerd Fonts > Font Squirrel > Other`. Alternative sources remain selectable in the Font Overview modal.
+- **Cross-Source Merging:** Merges families of the same name across providers into one card. A second font of the same name within one provider gets its own slug (`name-2`). Priority order: `Indie Foundries > Google Fonts (Variable) > Fontshare > Google Fonts (Static) > Fontsource Open > Nerd Fonts > Font Squirrel > Other`. Alternative sources remain selectable in the Font Overview modal.
 - **Data-Driven Tag Bar:** Canonicalizes provider tags into high-signal taxonomy (`sans-serif`, `serif`, `display`, `monospace`, `handwriting`, `variable`, `modern`, `editorial`, `friendly`, `vintage`, `sci-fi`, `coding`, `artistic`, `geometric`, `grotesque`, `slab`) and displays only tags populated in the active view with real match counts (no dead 0-font chips).
 - **Commercial Safety Defaults:** Online browsing defaults to **Commercial-safe** (`OFL`, `Apache`, `MIT`, `ITF Free`, `CC0`, `Open Source`, `Commercial Free`) with a 1-click toolbar toggle to include personal/unknown licenses. Ambiguous licenses always stay `Unknown`. The filter never hides local fonts; those show a license badge instead.
 
@@ -146,7 +147,9 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
   - **Virtualized Grid Cards:** Card height adapts smoothly to specimen font size (`14px` packs tightly; `140px` gives generous showcase space). Stale-while-revalidate caching prevents flashing on resize/typing.
     - **Click specimen body → Inline Card Live Preview:** Highlighted cream hairline border, style cycle button, variable `Weight` slider, live per-card text input, `Apply to All`, `Reset`, `View Family`, and `✕`.
     - **Click font name / top headline bar → Floating Font Overview Modal:** Centered `860px` scrollable modal over an `opaque` dimmed backdrop (blocks all background input). Shows live playground, variable axes, live OpenType feature/alternate glyph toggles, family styles (with per-weight activation for installed fonts), rendered character-set/glyph showcase, source link, collections, custom tags, license viewer, and **conditional `Reveal in Folder`** (only shown when locally installed).
-  - **Floating Settings Modal:** Centered `620px` modal over an `opaque` backdrop with per-provider enable/disable toggles, tag-support badges, cached counts, and library path.
+  - **Floating Settings Modal:** Centered `620px` modal over an `opaque` backdrop with per-provider enable/disable toggles, tag-support badges, cached counts, the last refresh error, extra Nerd Fonts builds, and library path.
+  - **Notices above the grid:** Library problems and notes, sources that could not be refreshed, and running or failed installs (progress, `Cancel`, `Retry`, `Dismiss`).
+  - **Failed previews** show "Preview unavailable" and are retried only on refresh or click.
 - **Keyboard Shortcuts:** `Esc` closes Settings → Font Overview modal → Inline Card Preview; `Ctrl+F` focuses the Search bar.
 - **Layout Stability Guarantee:** All dynamic-label buttons use `Wrapping::None` and fixed dimensions so state transitions never wrap lines or shift adjacent UI elements.
 
@@ -157,7 +160,7 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 - **Preview Concurrency & Cancellation:** Bounded to `12` concurrent background preview fetch/render tasks (`tokio::sync::Semaphore`); queued tasks check an `AtomicU64` render epoch and abort immediately if superseded by scroll/resize/typing.
 - **Memory & GPU Texture Bounds:** `AppState.specimens` and `YafaApp.card_handles` are LRU-capped at `256` entries; `FontRenderer` uses bounded LRU caches for both RGBA bitmaps (64 MB default) and raw font bytes (96 faces) with poison-safe mutex recovery.
 - **Zero-Allocation Hot Search Path:** `CompiledQuery` tokenizes once per keystroke and uses a stack-allocated 3-row rolling Damerau-Levenshtein buffer for terms under 64 chars.
-- **Network & DB Safety:** `ReqwestHttpClient` enforces `10s` connect / `30s` total timeouts; `CacheDb` runs in `WAL` mode with `busy_timeout = 5000`; catalog sync runs HTTP fetches in parallel and commits SQLite inside a single `spawn_blocking` session.
+- **Network & DB Safety:** `ReqwestHttpClient` enforces `10s` connect / `30s` idle timeouts, 64 MB for lists and previews and 1 GB for downloads; at most 3 installs run at once; `CacheDb` runs in `WAL` mode with `busy_timeout = 5000`; catalog sync runs HTTP fetches in parallel and commits SQLite inside a single `spawn_blocking` session.
 
 ---
 
@@ -195,6 +198,6 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
   ```
 - **TLS Backend:** `reqwest` intentionally uses `default-features = false, features = ["native-tls", ...]` so builds never require CMake/NASM (`aws-lc-rs`).
 - **Testing Tiers:**
-  - **Fast offline suite (`cargo test --workspace`):** Covers `yafa-core`, `yafa-sources` (mocked HTTP), `yafa-render` (mathematical invariants: monotonic variable ink, kerning advance, ligature shaping, OpenType feature toggles, unicase fallback, LRU eviction), and `yafa-gui` (pure reducer state transitions).
+  - **Fast offline suite (`cargo test --workspace`):** Covers `yafa-core`, `yafa-sources` (mocked HTTP), `yafa-render` (mathematical invariants: monotonic variable ink, kerning advance, ligature shaping, OpenType feature toggles, unicase fallback, LRU eviction), and `yafa-gui` (pure reducer state transitions, plus installs from a local test server).
   - **Windows HKCU activation tests (`cargo test -p yafa-os`):** Uses throwaway `HKCU\SOFTWARE\yafa-test-*` keys and temp folders, never the real font registry (must run outside restricted sandboxes).
   - **Opt-in live smoke & visual contact-sheet tests (`-- --ignored`):** Live provider/installer smoke checks in `yafa-sources` and composite specimen PNG contact-sheet generator in `yafa-render`.

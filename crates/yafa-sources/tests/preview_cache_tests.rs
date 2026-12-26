@@ -6,6 +6,9 @@ use std::time::Duration;
 use tempfile::TempDir;
 use yafa_sources::{BoxFuture, HttpClient, HttpRequestHeaders, HttpResponse, PreviewCache, Result};
 
+/// Ten bytes that start like a TrueType font.
+const FONT: &[u8] = b"\x00\x01\x00\x00font-a";
+
 struct CountingHttp {
     hits: Arc<AtomicUsize>,
     payload: Vec<u8>,
@@ -39,18 +42,18 @@ async fn preview_cache_hits_avoid_refetch_and_evicts_lru() {
     let hits = Arc::new(AtomicUsize::new(0));
     let http = CountingHttp {
         hits: hits.clone(),
-        payload: vec![1u8; 10],
+        payload: FONT.to_vec(),
     };
 
     let p1 = cache
-        .get_or_fetch("font-a", "https://example.com/a.ttf", &http)
+        .get_or_fetch_preview("https://example.com/a.ttf", &http)
         .await
         .unwrap();
     assert_eq!(hits.load(Ordering::Relaxed), 1);
 
     // Second fetch is a cache hit and does not call HTTP again.
     let p1_again = cache
-        .get_or_fetch("font-a", "https://example.com/a.ttf", &http)
+        .get_or_fetch_preview("https://example.com/a.ttf", &http)
         .await
         .unwrap();
     assert_eq!(p1, p1_again);
@@ -62,7 +65,10 @@ async fn preview_cache_hits_avoid_refetch_and_evicts_lru() {
 
     // Touch font-a so font-b becomes oldest (LRU).
     thread::sleep(Duration::from_millis(25));
-    assert!(cache.get("font-a").is_some());
+    cache
+        .get_or_fetch_preview("https://example.com/a.ttf", &http)
+        .await
+        .unwrap();
 
     // Adding font-c (10 bytes -> total 30 > 25) should evict font-b.
     thread::sleep(Duration::from_millis(25));
@@ -136,11 +142,43 @@ async fn preview_cache_extracts_google_fonts_css2_subset_url() {
     };
 
     let cached_path = cache
-        .get_or_fetch_preview("inter-full", css_url, Some("ab ca"), &http)
+        .get_or_fetch_preview(css_url, &http)
         .await
         .expect("fetch css2 full preview");
 
     assert_eq!(std::fs::read(cached_path).unwrap(), fake_font);
     let calls = seen_urls.lock().unwrap().clone();
     assert_eq!(calls, vec![css_url, binary_url]);
+}
+
+#[tokio::test]
+async fn a_preview_wanted_twice_at_once_is_downloaded_once() {
+    struct SlowHttp(CountingHttp);
+    impl HttpClient for SlowHttp {
+        fn get<'a>(
+            &'a self,
+            url: &'a str,
+            headers: &'a HttpRequestHeaders,
+        ) -> BoxFuture<'a, Result<HttpResponse>> {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                self.0.get(url, headers).await
+            })
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let cache = PreviewCache::new(tmp.path().to_path_buf(), 1024);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let http = SlowHttp(CountingHttp {
+        hits: hits.clone(),
+        payload: FONT.to_vec(),
+    });
+    let url = "https://example.com/twice.ttf";
+    let (first, second) = tokio::join!(
+        cache.get_or_fetch_preview(url, &http),
+        cache.get_or_fetch_preview(url, &http)
+    );
+    assert_eq!(first.unwrap(), second.unwrap());
+    assert_eq!(hits.load(Ordering::Relaxed), 1);
 }

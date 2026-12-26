@@ -1,12 +1,28 @@
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::SystemTime;
 
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{Result, SourceError};
 use crate::http::{HttpClient, HttpRequestHeaders};
+use crate::install::{
+    fetch_gf_download_list, is_gf_download_list, to_desktop_font, woff2_alternative,
+};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Previews being fetched right now, so that one shown in two places is downloaded once.
+static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
+    LazyLock::new(Mutex::default);
+
+/// Ending of a Google Fonts download list address that stands for the variable font.
+pub(crate) const VARIABLE_FRAGMENT: &str = "#variable";
+/// Same for the italic variable font.
+pub(crate) const VARIABLE_ITALIC_FRAGMENT: &str = "#variable-italic";
 
 /// Bounded disk LRU cache for lazily fetched online font preview subsets.
 #[derive(Debug, Clone)]
@@ -69,73 +85,45 @@ impl PreviewCache {
         Ok(path)
     }
 
-    /// Returns a cached preview subset path, or fetches and stores it from `url` on miss.
-    pub async fn get_or_fetch(
-        &self,
-        key: &str,
-        url: &str,
-        http: &dyn HttpClient,
-    ) -> Result<PathBuf> {
-        if let Some(hit) = self.get(key) {
+    /// Returns the cached preview font for `url`, downloading it first if necessary.
+    ///
+    /// `url` may be the font itself, a Google Fonts stylesheet naming it, or a Google Fonts
+    /// download list with a `#variable` or `#variable-italic` ending.
+    pub async fn get_or_fetch_preview(&self, url: &str, http: &dyn HttpClient) -> Result<PathBuf> {
+        let key = Self::key(url);
+        if let Some(hit) = self.get(&key) {
             return Ok(hit);
         }
 
-        let resp = http.get(url, &HttpRequestHeaders::default()).await?;
-        if resp.status != 200 {
-            return Err(SourceError::Http(format!(
-                "preview fetch from '{url}' returned HTTP {}",
-                resp.status
-            )));
+        let lock = self.fetch_lock(&key);
+        let _guard = lock.lock().await;
+        // Another caller may have finished the same download in the meantime.
+        if let Some(hit) = self.get(&key) {
+            return Ok(hit);
         }
-
-        self.put(key, &resp.body)
+        let bytes = fetch_preview_font(url, http).await?;
+        self.put(&key, &bytes)
     }
 
-    /// Fetches a lazy online font preview binary (full Latin TTF for Google Fonts CSS2
-    /// endpoints via `@font-face` `url(...)` extraction, avoiding single-string subsets
-    /// that break when the user changes sample text).
-    pub async fn get_or_fetch_preview(
-        &self,
-        key: &str,
-        url: &str,
-        _sample_text: Option<&str>,
-        http: &dyn HttpClient,
-    ) -> Result<PathBuf> {
-        if let Some(hit) = self.get(key) {
-            return Ok(hit);
-        }
+    /// Forgets the preview font for `url`, e.g. because it turned out to be damaged.
+    pub fn forget_preview(&self, url: &str) {
+        self.remove(&Self::key(url));
+    }
 
-        let resp = http.get(url, &HttpRequestHeaders::default()).await?;
-        if resp.status != 200 {
-            return Err(SourceError::Http(format!(
-                "preview fetch from '{url}' returned HTTP {}",
-                resp.status
-            )));
-        }
+    fn key(url: &str) -> String {
+        format!("v3:{url}")
+    }
 
-        if let Some(font_url) = extract_css_font_url(&resp.body) {
-            let font_resp = http.get(&font_url, &HttpRequestHeaders::default()).await?;
-            if font_resp.status != 200 {
-                return Err(SourceError::Http(format!(
-                    "preview font binary from '{font_url}' returned HTTP {}",
-                    font_resp.status
-                )));
-            }
-            if !looks_like_desktop_font(&font_resp.body) {
-                return Err(SourceError::Parse(format!(
-                    "preview response from '{font_url}' is not a valid TTF/OTF binary"
-                )));
-            }
-            return self.put(key, &font_resp.body);
+    fn fetch_lock(&self, key: &str) -> Arc<AsyncMutex<()>> {
+        let mut locks = IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let path = self.entry_path(key);
+        if let Some(lock) = locks.get(&path).and_then(Weak::upgrade) {
+            return lock;
         }
-
-        if !looks_like_desktop_font(&resp.body) {
-            return Err(SourceError::Parse(format!(
-                "preview response from '{url}' is not a valid TTF/OTF binary"
-            )));
-        }
-
-        self.put(key, &resp.body)
+        let lock = Arc::new(AsyncMutex::new(()));
+        locks.insert(path, Arc::downgrade(&lock));
+        lock
     }
 
     /// Computes total bytes currently stored in the preview cache directory.
@@ -194,12 +182,36 @@ impl PreviewCache {
     }
 }
 
-fn looks_like_desktop_font(bytes: &[u8]) -> bool {
-    bytes.len() >= 12
-        && (bytes.starts_with(&[0x00, 0x01, 0x00, 0x00])
-            || bytes.starts_with(b"OTTO")
-            || bytes.starts_with(b"true")
-            || bytes.starts_with(b"ttcf"))
+async fn fetch_preview_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
+    if is_gf_download_list(url) {
+        let list_url = url.split('#').next().unwrap_or(url);
+        let list = fetch_gf_download_list(list_url, http).await?;
+        let font_url = list
+            .variable_font_url(url.ends_with(VARIABLE_ITALIC_FRAGMENT))
+            .ok_or_else(|| SourceError::Parse("no variable font available".into()))?;
+        return fetch_font(font_url, http).await;
+    }
+
+    let body = match fetch(url, http).await {
+        Err(err) => match woff2_alternative(url, &err) {
+            Some(woff2) => fetch(&woff2, http).await?,
+            None => return Err(err),
+        },
+        Ok(body) => body,
+    };
+    match extract_css_font_url(&body) {
+        Some(font_url) => fetch_font(&font_url, http).await,
+        None => to_desktop_font(body),
+    }
+}
+
+async fn fetch_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
+    to_desktop_font(fetch(url, http).await?)
+}
+
+async fn fetch(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
+    let resp = http.get(url, &HttpRequestHeaders::default()).await?;
+    Ok(resp.require_ok(url)?.body)
 }
 
 fn extract_css_font_url(body: &[u8]) -> Option<String> {

@@ -31,6 +31,10 @@ sha2 = "0.11.3"
 thiserror = "2.0.21"
 directories = "6.0.0"
 url = "2.5.9"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "optimization", "xz"] }
+wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
+tar = { version = "0.4.47", default-features = false }
 walkdir = "3.1.1"
 tempfile = "3.27.0"
 tokio = { version = "1.55.0", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }

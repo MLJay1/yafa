@@ -4,12 +4,16 @@ use std::path::PathBuf;
 
 use yafa_core::{
     ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FormatPreference, IndexedFontFile,
-    LibraryIssue, LibraryProblem, LicenseKind, YafaPaths, YafaState, normalize_tag, slugify_family,
+    LibraryIssue, LibraryProblem, LicenseKind, NerdFontVariant, YafaPaths, YafaState,
+    normalize_tag, slugify_family,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::FontInspection;
-use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
+use yafa_sources::{
+    DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind,
+};
 
+use crate::installs::{InstallEnd, InstallJob, InstallStatus};
 use crate::library::Recovery;
 use crate::search::CompiledQuery;
 
@@ -73,7 +77,40 @@ pub enum SystemOriginFilter {
 #[derive(Debug, Clone)]
 pub struct CatalogSyncResult {
     pub families: Vec<MergedCatalogFamily>,
-    pub failed_providers: Vec<String>,
+    /// Providers that were asked for their font list; the others were still up to date.
+    pub attempted: BTreeSet<String>,
+    pub failures: Vec<ProviderFailure>,
+}
+
+/// An online source whose font list could not be loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderFailure {
+    pub provider_id: String,
+    pub reason: String,
+}
+
+/// Which font lists to load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncScope {
+    /// Missing or outdated ones.
+    Outdated,
+    All,
+    Only(BTreeSet<String>),
+}
+
+/// The font file behind a preview.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PreviewFont {
+    Local(PathBuf),
+    Online(String),
+}
+
+impl PreviewFont {
+    fn choose(local: Option<&PathBuf>, online: Option<&String>) -> Option<Self> {
+        local
+            .map(|path| Self::Local(path.clone()))
+            .or_else(|| online.map(|url| Self::Online(url.clone())))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -170,7 +207,71 @@ pub struct PreviewStyleOption {
     pub is_variable: bool,
     pub local_path: Option<PathBuf>,
     pub online_preview_url: Option<String>,
-    pub cache_suffix: String,
+}
+
+impl PreviewStyleOption {
+    fn font(&self) -> Option<PreviewFont> {
+        PreviewFont::choose(self.local_path.as_ref(), self.online_preview_url.as_ref())
+    }
+}
+
+/// The style shown first: the variable font, else the upright style closest to regular.
+fn default_style_index(styles: &[PreviewStyleOption]) -> usize {
+    styles
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, s)| (s.is_italic, !s.is_variable, s.weight.abs_diff(400)))
+        .map_or(0, |(idx, _)| idx)
+}
+
+/// Styles of an installed family, one per file.
+fn local_style_options(files: &[IndexedFontFile], paths: &YafaPaths) -> Vec<PreviewStyleOption> {
+    files
+        .iter()
+        .map(|f| {
+            // One download can hold several families, e.g. JetBrains Mono with and without
+            // ligatures. Their style names repeat, so the full name has to tell them apart.
+            let is_ambiguous = files.iter().any(|other| {
+                other.filename != f.filename
+                    && other.subfamily == f.subfamily
+                    && other.is_variable == f.is_variable
+            });
+            let name = f
+                .full_name
+                .as_ref()
+                .filter(|_| is_ambiguous)
+                .unwrap_or(&f.subfamily);
+            PreviewStyleOption {
+                label: if f.is_variable {
+                    format!("{name} (Variable)")
+                } else {
+                    name.clone()
+                },
+                weight: f.weight,
+                is_italic: f.style == yafa_core::FontStyle::Italic,
+                is_variable: f.is_variable,
+                local_path: Some(paths.library.join(&f.rel_path)),
+                online_preview_url: None,
+            }
+        })
+        .collect()
+}
+
+/// Styles an online source has previews for.
+fn online_style_options(offer: &FontSourceOffer) -> Vec<PreviewStyleOption> {
+    offer
+        .styles
+        .iter()
+        .filter(|s| s.download_url.is_some())
+        .map(|s| PreviewStyleOption {
+            label: s.name.clone(),
+            weight: s.weight,
+            is_italic: s.style == yafa_core::FontStyle::Italic,
+            is_variable: s.is_variable,
+            local_path: None,
+            online_preview_url: s.download_url.clone(),
+        })
+        .collect()
 }
 
 /// Fontshare-style inline live preview state active on a single font card.
@@ -201,30 +302,25 @@ impl CardPreviewState {
             .unwrap_or("Regular")
     }
 
-    pub fn effective_local_path(&self) -> Option<PathBuf> {
+    pub fn font(&self) -> Option<PreviewFont> {
         self.active_style()
-            .and_then(|s| s.local_path.clone())
-            .or_else(|| self.default_local_path.clone())
+            .and_then(PreviewStyleOption::font)
+            .or_else(|| {
+                PreviewFont::choose(
+                    self.default_local_path.as_ref(),
+                    self.default_online_url.as_ref(),
+                )
+            })
     }
 
-    pub fn effective_online_url(&self) -> Option<String> {
-        self.active_style()
-            .and_then(|s| s.online_preview_url.clone())
-            .or_else(|| self.default_online_url.clone())
-    }
-
-    pub fn cache_key_slug(&self) -> String {
-        if let Some(st) = self.active_style()
-            && !st.cache_suffix.is_empty()
-        {
-            format!("{}:{}", self.slug, st.cache_suffix)
-        } else {
-            self.slug.clone()
-        }
+    /// `(min, current, max)` for the weight slider; only a variable font reacts to it.
+    pub fn weight_slider(&self) -> Option<(f32, f32, f32)> {
+        self.weight_axis
+            .filter(|_| self.active_style().is_some_and(|s| s.is_variable))
     }
 
     pub fn variations(&self) -> Vec<(String, f32)> {
-        if let Some((_, cur, _)) = self.weight_axis {
+        if let Some((_, cur, _)) = self.weight_slider() {
             vec![("wght".to_string(), cur)]
         } else {
             Vec::new()
@@ -243,6 +339,7 @@ pub struct FontCardItem {
     pub license: LicenseKind,
     pub is_variable: bool,
     pub axes: Vec<AxisInfo>,
+    /// Zero if the source doesn't say.
     pub style_count: usize,
     pub tags: BTreeSet<String>,
     pub local_status: LocalStatus,
@@ -258,6 +355,15 @@ pub struct FontCardItem {
     pub popularity_score: Option<f64>,
     pub date_added: Option<String>,
     pub updated_at: i64,
+}
+
+impl FontCardItem {
+    pub fn font(&self) -> Option<PreviewFont> {
+        PreviewFont::choose(
+            self.local_preview_path.as_ref(),
+            self.online_preview_url.as_ref(),
+        )
+    }
 }
 
 /// Floating Font Overview modal state.
@@ -308,28 +414,38 @@ impl DrawerState {
             .collect()
     }
 
-    pub fn effective_local_path(&self) -> Option<PathBuf> {
+    pub fn font(&self) -> Option<PreviewFont> {
         self.styles
             .get(self.selected_style_idx)
-            .and_then(|s| s.local_path.clone())
-            .or_else(|| self.local_preview_path.clone())
+            .and_then(PreviewStyleOption::font)
+            .or_else(|| {
+                PreviewFont::choose(
+                    self.local_preview_path.as_ref(),
+                    self.online_preview_url.as_ref(),
+                )
+            })
     }
 
-    pub fn effective_online_url(&self) -> Option<String> {
-        self.styles
-            .get(self.selected_style_idx)
-            .and_then(|s| s.online_preview_url.clone())
-            .or_else(|| self.online_preview_url.clone())
-    }
-
-    pub fn cache_key_slug(&self) -> String {
-        if let Some(st) = self.styles.get(self.selected_style_idx)
-            && !st.cache_suffix.is_empty()
-        {
-            format!("{}:{}", self.slug, st.cache_suffix)
-        } else {
-            self.slug.clone()
+    /// Path of the previewed font if it is on this computer.
+    pub fn local_font_path(&self) -> Option<PathBuf> {
+        match self.font()? {
+            PreviewFont::Local(path) => Some(path),
+            PreviewFont::Online(_) => None,
         }
+    }
+
+    pub fn selected_offer(&self) -> Option<&FontSourceOffer> {
+        self.offers.get(self.selected_source_idx)
+    }
+
+    /// Forgets everything known about the previous font after switching to another one.
+    /// Axes come back with the inspection if the new font has any.
+    fn reset_for_new_font(&mut self) {
+        self.inspection = None;
+        self.glyph_specimen_bitmap = None;
+        self.feature_overrides.clear();
+        self.axes.clear();
+        self.axis_values.clear();
     }
 }
 
@@ -381,7 +497,8 @@ pub struct AppState {
     pub show_settings: bool,
     pub hovered_card: Option<String>,
     pub active_preview: Option<CardPreviewState>,
-    pub installing_slugs: HashSet<String>,
+    /// Running and failed installs, oldest first.
+    pub installs: Vec<InstallJob>,
     pub new_collection_input: String,
     pub status_banner: Option<String>,
     /// The library has not been read yet, so `yafa_state` is a placeholder.
@@ -393,6 +510,7 @@ pub struct AppState {
     pub missing_active: Vec<String>,
     pub show_issue_details: bool,
     pub is_syncing_catalog: bool,
+    pub provider_failures: Vec<ProviderFailure>,
     pub local_families: Vec<FamilySummary>,
     pub local_preview_files: HashMap<String, PathBuf>,
     pub local_files_by_family: HashMap<String, Vec<IndexedFontFile>>,
@@ -406,6 +524,8 @@ pub struct AppState {
     pub specimens: HashMap<String, CardSpecimen>,
     pub specimen_lru_tick: u64,
     pub in_flight_renders: HashMap<String, u64>,
+    /// Fonts that could not be shown. They are tried again after a refresh or a click.
+    pub failed_previews: HashSet<PreviewFont>,
     pub render_epoch: u64,
     pub drawer: Option<DrawerState>,
 }
@@ -440,7 +560,7 @@ impl AppState {
             show_settings: false,
             hovered_card: None,
             active_preview: None,
-            installing_slugs: HashSet::new(),
+            installs: Vec::new(),
             new_collection_input: String::new(),
             status_banner: None,
             library_loading: false,
@@ -451,6 +571,7 @@ impl AppState {
             missing_active: Vec::new(),
             show_issue_details: false,
             is_syncing_catalog: false,
+            provider_failures: Vec::new(),
             local_families: Vec::new(),
             local_preview_files: HashMap::new(),
             local_files_by_family: HashMap::new(),
@@ -464,6 +585,7 @@ impl AppState {
             specimens: HashMap::new(),
             specimen_lru_tick: 0,
             in_flight_renders: HashMap::new(),
+            failed_previews: HashSet::new(),
             render_epoch: 1,
             drawer: None,
         }
@@ -559,6 +681,21 @@ impl AppState {
         self.active_view == NavView::BrowseOnline
             || self.favorites_only
             || self.selected_collection.is_some()
+    }
+
+    pub fn install_job(&self, slug: &str) -> Option<&InstallJob> {
+        self.installs.iter().find(|job| job.slug == slug)
+    }
+
+    pub fn is_preview_failed(&self, font: Option<&PreviewFont>) -> bool {
+        font.is_some_and(|font| self.failed_previews.contains(font))
+    }
+
+    /// Provider failures worth showing: those of sources the user has turned on.
+    pub fn visible_provider_failures(&self) -> impl Iterator<Item = &ProviderFailure> {
+        self.provider_failures
+            .iter()
+            .filter(|failure| self.is_provider_enabled(&failure.provider_id))
     }
 
     /// Zero-copy slice of the currently filtered & sorted font cards.
@@ -666,7 +803,15 @@ impl AppState {
             license: active_offer.license,
             is_variable: fam.is_variable,
             axes: fam.axes.clone(),
-            style_count: active_offer.styles.len().max(1),
+            style_count: match active_offer
+                .styles
+                .iter()
+                .filter(|s| !s.is_variable)
+                .count()
+            {
+                0 => active_offer.styles.len(),
+                fixed_styles => fixed_styles,
+            },
             tags: fam.tags.clone(),
             local_status: fam.local_status,
             is_favorite: self.yafa_state.favorites.contains(&fam.slug),
@@ -1064,7 +1209,10 @@ impl AppState {
 
         let mut effects = Vec::new();
         for card in &self.cached_cards[start_idx..end_idx] {
-            if card.local_preview_path.is_none() && card.online_preview_url.is_none() {
+            let Some(font) = card.font() else {
+                continue;
+            };
+            if self.failed_previews.contains(&font) {
                 continue;
             }
             if let Some(existing) = self.specimens.get_mut(&card.id)
@@ -1082,8 +1230,7 @@ impl AppState {
                 card_id: card.id.clone(),
                 epoch,
                 slug: card.slug.clone(),
-                local_path: card.local_preview_path.clone(),
-                online_preview_url: card.online_preview_url.clone(),
+                font,
                 text: self.display_text_for_card(&card.name),
                 font_size_px: render_size_px,
                 max_width_px: max_width,
@@ -1132,8 +1279,7 @@ impl AppState {
             if !sys_entries.is_empty() {
                 return sys_entries
                     .into_iter()
-                    .enumerate()
-                    .map(|(i, e)| PreviewStyleOption {
+                    .map(|e| PreviewStyleOption {
                         label: if e.is_variable {
                             format!("{} (Variable)", e.subfamily_name)
                         } else {
@@ -1144,7 +1290,6 @@ impl AppState {
                         is_variable: e.is_variable,
                         local_path: Some(e.path.clone()),
                         online_preview_url: None,
-                        cache_suffix: format!("sys{i}_{}", e.weight),
                     })
                     .collect();
             }
@@ -1154,44 +1299,17 @@ impl AppState {
             && !files.is_empty()
             && let Some(paths) = &self.paths
         {
-            return files
-                .iter()
-                .map(|f| PreviewStyleOption {
-                    label: if f.is_variable {
-                        format!("{} (Variable)", f.subfamily)
-                    } else {
-                        f.subfamily.clone()
-                    },
-                    weight: f.weight,
-                    is_italic: f.style == yafa_core::FontStyle::Italic,
-                    is_variable: f.is_variable,
-                    local_path: Some(paths.library.join(&f.rel_path)),
-                    online_preview_url: None,
-                    cache_suffix: f.filename.clone(),
-                })
-                .collect();
+            return local_style_options(files, paths);
         }
 
-        if let Some(offer) = &card.primary_offer
-            && !offer.styles.is_empty()
-        {
-            return offer
-                .styles
-                .iter()
-                .enumerate()
-                .map(|(i, s)| PreviewStyleOption {
-                    label: s.name.clone(),
-                    weight: s.weight,
-                    is_italic: s.style == yafa_core::FontStyle::Italic,
-                    is_variable: s.is_variable,
-                    local_path: None,
-                    online_preview_url: s
-                        .download_url
-                        .clone()
-                        .or_else(|| offer.preview_font_url.clone()),
-                    cache_suffix: format!("st{i}_{}_{}", s.weight, u8::from(s.is_variable)),
-                })
-                .collect();
+        if let Some(offer) = &card.primary_offer {
+            let styles = online_style_options(offer);
+            if !styles.is_empty() {
+                return styles;
+            }
+        }
+        if card.font().is_none() {
+            return Vec::new();
         }
 
         vec![PreviewStyleOption {
@@ -1205,7 +1323,6 @@ impl AppState {
             is_variable: card.is_variable,
             local_path: card.local_preview_path.clone(),
             online_preview_url: card.online_preview_url.clone(),
-            cache_suffix: String::new(),
         }]
     }
 
@@ -1217,11 +1334,9 @@ impl AppState {
 
     fn active_preview_render_effect(&self) -> Option<AppEffect> {
         let preview = self.active_preview.as_ref()?;
-        let local_path = preview.effective_local_path();
-        let online_preview_url = preview.effective_online_url();
-        if local_path.is_none() && online_preview_url.is_none() {
-            return None;
-        }
+        let font = preview
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
         let (fg, bg) = self.canvas_theme.colors();
         let text = if preview.text.trim().is_empty() {
             preview.font_name.clone()
@@ -1230,9 +1345,7 @@ impl AppState {
         };
         Some(AppEffect::RenderCardPreviewSpecimen {
             card_id: preview.card_id.clone(),
-            cache_slug: preview.cache_key_slug(),
-            local_path,
-            online_preview_url,
+            font,
             text,
             font_size_px: self.effective_render_font_size(),
             max_width_px: self.max_render_width_px(),
@@ -1244,11 +1357,9 @@ impl AppState {
 
     fn drawer_render_effect(&self) -> Option<AppEffect> {
         let drawer = self.drawer.as_ref()?;
-        let local_path = drawer.effective_local_path();
-        let online_preview_url = drawer.effective_online_url();
-        if local_path.is_none() && online_preview_url.is_none() {
-            return None;
-        }
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
         let (fg, bg) = self.canvas_theme.colors();
         let text = if drawer.modal_text.trim().is_empty() {
             drawer.name.clone()
@@ -1257,9 +1368,7 @@ impl AppState {
         };
         Some(AppEffect::RenderDrawerSpecimen {
             slug: drawer.slug.clone(),
-            cache_slug: drawer.cache_key_slug(),
-            local_path,
-            online_preview_url,
+            font,
             text,
             font_size_px: drawer.modal_size_px.clamp(18.0, 120.0),
             variations: drawer.variations(),
@@ -1273,17 +1382,13 @@ impl AppState {
         let drawer = self.drawer.as_ref()?;
         let inspection = drawer.inspection.as_ref()?;
         let group = inspection.charset_groups.get(drawer.selected_charset_idx)?;
-        let local_path = drawer.effective_local_path();
-        let online_preview_url = drawer.effective_online_url();
-        if local_path.is_none() && online_preview_url.is_none() {
-            return None;
-        }
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
         let (fg, bg) = self.canvas_theme.colors();
         Some(AppEffect::RenderGlyphSpecimen {
             slug: drawer.slug.clone(),
-            cache_slug: drawer.cache_key_slug(),
-            local_path,
-            online_preview_url,
+            font,
             text: group.sample.clone(),
             font_size_px: 28.0,
             variations: drawer.variations(),
@@ -1295,16 +1400,37 @@ impl AppState {
 
     fn drawer_inspect_effect(&self) -> Option<AppEffect> {
         let drawer = self.drawer.as_ref()?;
-        let local_path = drawer.effective_local_path();
-        let online_preview_url = drawer.effective_online_url();
-        if local_path.is_none() && online_preview_url.is_none() {
-            return None;
-        }
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
         Some(AppEffect::InspectFont {
             slug: drawer.slug.clone(),
-            cache_slug: drawer.cache_key_slug(),
-            local_path,
-            online_preview_url,
+            font,
+        })
+    }
+
+    /// Lists the install and starts it, unless it is running already.
+    fn start_install(
+        &mut self,
+        slug: String,
+        name: String,
+        offer: FontSourceOffer,
+    ) -> Option<AppEffect> {
+        if self.install_job(&slug).is_some_and(InstallJob::is_running) {
+            return None;
+        }
+        self.installs.retain(|job| job.slug != slug);
+        self.installs.push(InstallJob {
+            slug: slug.clone(),
+            name: name.clone(),
+            offer: offer.clone(),
+            status: InstallStatus::Waiting,
+        });
+        Some(AppEffect::InstallOffer {
+            slug,
+            name,
+            offer,
+            activate_on_install: self.yafa_state.preferences.activate_on_install,
         })
     }
 
@@ -1361,6 +1487,7 @@ pub enum Message {
     ToggleSettings,
     ToggleActivateOnInstall,
     SetFormatPreference(FormatPreference),
+    ToggleNerdFontExtra(NerdFontVariant),
     ToggleProvider(String),
     CardHovered(Option<String>),
     EscapePressed,
@@ -1376,6 +1503,7 @@ pub enum Message {
     CardPreviewReset,
     CardPreviewRendered {
         card_id: String,
+        font: PreviewFont,
         bitmap: SpecimenBitmap,
     },
 
@@ -1392,27 +1520,42 @@ pub enum Message {
     SpecimenRenderFailed {
         card_id: String,
         epoch: u64,
+        font: PreviewFont,
     },
+    /// The render was no longer needed by the time its turn came.
+    SpecimenRenderSkipped {
+        card_id: String,
+        epoch: u64,
+    },
+    PreviewFailed(PreviewFont),
     DrawerSpecimenRendered {
-        slug: String,
+        font: PreviewFont,
         bitmap: SpecimenBitmap,
     },
     GlyphSpecimenRendered {
-        slug: String,
+        font: PreviewFont,
         bitmap: SpecimenBitmap,
     },
     FontInspected {
-        slug: String,
+        font: PreviewFont,
         inspection: FontInspection,
     },
 
     // Actions & async results
     ToggleFavorite(String),
     InstallOnlineFamily(String),
+    InstallProgress {
+        slug: String,
+        progress: DownloadProgress,
+    },
+    InstallSaving(String),
     InstallFinished {
         slug: String,
-        result: Result<String, String>,
+        end: InstallEnd,
     },
+    CancelInstall(String),
+    RetryInstall(String),
+    DismissInstall(String),
     ToggleFamilyActive(String),
     ToggleFileActive {
         slug: String,
@@ -1420,6 +1563,8 @@ pub enum Message {
     },
     RefreshCatalogPressed,
     CatalogSynced(Result<CatalogSyncResult, String>),
+    RetryFailedProviders,
+    DismissProviderFailures,
     LibraryReloaded(Box<LibrarySnapshot>),
     SyncFailed(String),
 
@@ -1473,12 +1618,14 @@ impl Message {
                 | Self::ToggleCollectionMembership { .. }
                 | Self::ToggleFavorite(_)
                 | Self::InstallOnlineFamily(_)
+                | Self::RetryInstall(_)
                 | Self::ToggleFamilyActive(_)
                 | Self::ToggleFileActive { .. }
                 | Self::AddCustomTag
                 | Self::RemoveCustomTag { .. }
                 | Self::ToggleActivateOnInstall
                 | Self::SetFormatPreference(_)
+                | Self::ToggleNerdFontExtra(_)
                 | Self::ToggleProvider(_)
                 | Self::ForgetMissingFonts
         )
@@ -1492,22 +1639,21 @@ pub enum AppEffect {
     BootstrapLibrary(PathBuf),
     ReloadLibrary,
     RecoverLibrary(Recovery),
-    SyncCatalog {
-        force: bool,
-    },
+    SyncCatalog(SyncScope),
     InstallOffer {
         slug: String,
+        name: String,
         offer: FontSourceOffer,
         activate_on_install: bool,
     },
+    CancelInstall(String),
     SaveAndSyncActive,
     SaveStateOnly,
     RenderCardSpecimen {
         card_id: String,
         epoch: u64,
         slug: String,
-        local_path: Option<PathBuf>,
-        online_preview_url: Option<String>,
+        font: PreviewFont,
         text: String,
         font_size_px: f32,
         max_width_px: u32,
@@ -1516,9 +1662,7 @@ pub enum AppEffect {
     },
     RenderCardPreviewSpecimen {
         card_id: String,
-        cache_slug: String,
-        local_path: Option<PathBuf>,
-        online_preview_url: Option<String>,
+        font: PreviewFont,
         text: String,
         font_size_px: f32,
         max_width_px: u32,
@@ -1528,9 +1672,7 @@ pub enum AppEffect {
     },
     RenderDrawerSpecimen {
         slug: String,
-        cache_slug: String,
-        local_path: Option<PathBuf>,
-        online_preview_url: Option<String>,
+        font: PreviewFont,
         text: String,
         font_size_px: f32,
         variations: Vec<(String, f32)>,
@@ -1540,9 +1682,7 @@ pub enum AppEffect {
     },
     RenderGlyphSpecimen {
         slug: String,
-        cache_slug: String,
-        local_path: Option<PathBuf>,
-        online_preview_url: Option<String>,
+        font: PreviewFont,
         text: String,
         font_size_px: f32,
         variations: Vec<(String, f32)>,
@@ -1552,9 +1692,7 @@ pub enum AppEffect {
     },
     InspectFont {
         slug: String,
-        cache_slug: String,
-        local_path: Option<PathBuf>,
-        online_preview_url: Option<String>,
+        font: PreviewFont,
     },
     RevealFolder(PathBuf),
     OpenExternalUrl(String),
@@ -1636,6 +1774,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SelectView(view) => {
             state.active_view = view;
+            state.failed_previews.clear();
             state.favorites_only = false;
             state.selected_collection = None;
             state.active_preview = None;
@@ -1889,6 +2028,13 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 effects.push(AppEffect::SaveStateOnly);
             }
         }
+        Message::ToggleNerdFontExtra(variant) => {
+            let extras = &mut state.yafa_state.preferences.nerd_font_extras;
+            if !extras.remove(&variant) {
+                extras.insert(variant);
+            }
+            effects.push(AppEffect::SaveStateOnly);
+        }
         Message::ToggleProvider(provider_id) => {
             let was_disabled = state
                 .yafa_state
@@ -1912,7 +2058,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             {
                 state.is_syncing_catalog = true;
                 state.status_banner = Some("Syncing newly enabled provider…".to_string());
-                effects.push(AppEffect::SyncCatalog { force: false });
+                effects.push(AppEffect::SyncCatalog(SyncScope::Outdated));
             }
             effects.extend(state.schedule_visible_renders());
         }
@@ -1946,16 +2092,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
             if let Some(card) = state.cached_cards.iter().find(|c| c.id == card_id).cloned() {
                 let styles = state.build_style_options(&card);
-                let default_idx = styles
-                    .iter()
-                    .position(|s| s.is_variable && !s.is_italic)
-                    .or_else(|| styles.iter().position(|s| s.weight == 400 && !s.is_italic))
-                    .unwrap_or(0);
-                let wght_axis = card
-                    .axes
-                    .iter()
-                    .find(|a| a.tag == "wght")
-                    .or_else(|| card.axes.first());
+                let default_idx = default_style_index(&styles);
+                let wght_axis = card.axes.iter().find(|a| a.tag == "wght");
                 let (weight_axis, weight_default) = if let Some(ax) = wght_axis {
                     let max = if ax.max_value <= ax.min_value {
                         ax.min_value + 1.0
@@ -1985,6 +2123,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     default_online_url: card.online_preview_url,
                     bitmap: initial_bmp,
                 });
+                // A click is also a request to try again.
+                if let Some(font) = state.active_preview.as_ref().and_then(|p| p.font()) {
+                    state.failed_previews.remove(&font);
+                }
 
                 effects.push(AppEffect::FocusCardPreviewInput);
                 if let Some(eff) = state.active_preview_render_effect() {
@@ -2044,17 +2186,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if let Some(preview) = &mut state.active_preview {
                 let default_text = preview.font_name.clone();
                 preview.text = default_text;
-                preview.style_idx = preview
-                    .styles
-                    .iter()
-                    .position(|s| s.is_variable && !s.is_italic)
-                    .or_else(|| {
-                        preview
-                            .styles
-                            .iter()
-                            .position(|s| s.weight == 400 && !s.is_italic)
-                    })
-                    .unwrap_or(0);
+                preview.style_idx = default_style_index(&preview.styles);
                 if let Some((_, cur, _)) = &mut preview.weight_axis {
                     *cur = preview.weight_default;
                 }
@@ -2063,9 +2195,14 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 effects.push(eff);
             }
         }
-        Message::CardPreviewRendered { card_id, bitmap } => {
+        Message::CardPreviewRendered {
+            card_id,
+            font,
+            bitmap,
+        } => {
             if let Some(preview) = &mut state.active_preview
                 && preview.card_id == card_id
+                && preview.font() == Some(font)
             {
                 preview.bitmap = Some(bitmap);
             }
@@ -2107,28 +2244,41 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 );
             }
         }
-        Message::SpecimenRenderFailed { card_id, epoch } => {
+        Message::SpecimenRenderFailed {
+            card_id,
+            epoch,
+            font,
+        } => {
+            if state.in_flight_renders.get(&card_id) == Some(&epoch) {
+                state.in_flight_renders.remove(&card_id);
+            }
+            state.failed_previews.insert(font);
+        }
+        Message::SpecimenRenderSkipped { card_id, epoch } => {
             if state.in_flight_renders.get(&card_id) == Some(&epoch) {
                 state.in_flight_renders.remove(&card_id);
             }
         }
-        Message::DrawerSpecimenRendered { slug, bitmap } => {
+        Message::PreviewFailed(font) => {
+            state.failed_previews.insert(font);
+        }
+        Message::DrawerSpecimenRendered { font, bitmap } => {
             if let Some(drawer) = &mut state.drawer
-                && drawer.slug == slug
+                && drawer.font() == Some(font)
             {
                 drawer.specimen_bitmap = Some(bitmap);
             }
         }
-        Message::GlyphSpecimenRendered { slug, bitmap } => {
+        Message::GlyphSpecimenRendered { font, bitmap } => {
             if let Some(drawer) = &mut state.drawer
-                && drawer.slug == slug
+                && drawer.font() == Some(font)
             {
                 drawer.glyph_specimen_bitmap = Some(bitmap);
             }
         }
-        Message::FontInspected { slug, inspection } => {
+        Message::FontInspected { font, inspection } => {
             if let Some(drawer) = &mut state.drawer
-                && drawer.slug == slug
+                && drawer.font() == Some(font)
             {
                 // Augment axes if the catalog JSON didn't include them (e.g., Fontsource or local).
                 if drawer.axes.is_empty() && !inspection.axes.is_empty() {
@@ -2172,56 +2322,86 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             effects.push(AppEffect::SaveStateOnly);
         }
         Message::InstallOnlineFamily(slug) => {
-            if state.installing_slugs.contains(&slug) {
-                return effects;
-            }
-            let offer = if let Some(drawer) = &state.drawer
+            let chosen = if let Some(drawer) = &state.drawer
                 && drawer.slug == slug
-                && let Some(sel) = drawer.offers.get(drawer.selected_source_idx)
+                && let Some(offer) = drawer.selected_offer()
             {
-                Some((drawer.name.clone(), sel.clone()))
+                Some((drawer.name.clone(), offer.clone()))
             } else {
                 state
                     .cached_cards
                     .iter()
                     .find(|c| c.slug == slug)
-                    .and_then(|c| c.primary_offer.clone().map(|o| (c.name.clone(), o)))
+                    .and_then(|c| c.primary_offer.clone().map(|offer| (c.name.clone(), offer)))
             };
-
-            if let Some((name, offer)) = offer {
-                state.installing_slugs.insert(slug.clone());
-                state.status_banner = Some(format!("Installing {name}…"));
-                effects.push(AppEffect::InstallOffer {
-                    slug,
-                    offer,
-                    activate_on_install: state.yafa_state.preferences.activate_on_install,
-                });
+            if let Some((name, offer)) = chosen {
+                effects.extend(state.start_install(slug, name, offer));
             }
         }
-        Message::InstallFinished { slug, result } => {
-            state.installing_slugs.remove(&slug);
-            match result {
-                Ok(msg) => {
-                    state.status_banner = Some(msg);
-                    if state.yafa_state.preferences.activate_on_install {
-                        state.yafa_state.set_family_active(&slug, true);
-                    }
-                    if let Some(drawer) = &mut state.drawer
-                        && drawer.slug == slug
-                    {
-                        drawer.is_installed = true;
-                    }
-                    state.refresh_local_statuses();
-                    state.rebuild_filtered_cards();
-                    // Ingest, reconciliation, yafa.toml save, and OS activation already completed
-                    // sequentially inside InstallOffer — now reload the fresh library snapshot cleanly.
-                    effects.push(AppEffect::ReloadLibrary);
-                }
-                Err(err) => {
-                    state.status_banner = Some(format!("Install failed for '{slug}': {err}"));
-                }
+        Message::RetryInstall(slug) => {
+            if let Some(job) = state.install_job(&slug).cloned() {
+                effects.extend(state.start_install(slug, job.name, job.offer));
             }
         }
+        Message::InstallProgress { slug, progress } => {
+            // A late report must not undo a newer status.
+            if let Some(job) = state.installs.iter_mut().find(|job| job.slug == slug)
+                && job.can_cancel()
+            {
+                job.status = InstallStatus::Downloading(progress);
+            }
+        }
+        Message::InstallSaving(slug) => {
+            if let Some(job) = state.installs.iter_mut().find(|job| job.slug == slug) {
+                job.status = InstallStatus::Saving;
+            }
+        }
+        Message::CancelInstall(slug) => {
+            if state.install_job(&slug).is_some_and(InstallJob::can_cancel) {
+                effects.push(AppEffect::CancelInstall(slug));
+            }
+        }
+        Message::DismissInstall(slug) => {
+            state
+                .installs
+                .retain(|job| job.slug != slug || job.is_running());
+        }
+        Message::InstallFinished { slug, end } => match end {
+            InstallEnd::Done(outcome) => {
+                let name = state
+                    .install_job(&slug)
+                    .map_or_else(|| slug.clone(), |job| job.name.clone());
+                state.installs.retain(|job| job.slug != slug);
+                state.status_banner = Some(outcome.summary(&name, &slug, |family| {
+                    state
+                        .local_families
+                        .iter()
+                        .find(|f| f.slug == family)
+                        .map_or_else(|| family.to_string(), |f| f.name.clone())
+                }));
+                if outcome.activated {
+                    for family in &outcome.families {
+                        state.yafa_state.set_family_active(family, true);
+                    }
+                }
+                if let Some(drawer) = &mut state.drawer
+                    && outcome.families.contains(&drawer.slug)
+                {
+                    drawer.is_installed = true;
+                }
+                state.refresh_local_statuses();
+                state.rebuild_filtered_cards();
+                // Files, yafa.toml and OS activation are already up to date; only the
+                // displayed library is behind.
+                effects.push(AppEffect::ReloadLibrary);
+            }
+            InstallEnd::Cancelled => state.installs.retain(|job| job.slug != slug),
+            InstallEnd::Failed(reason) => {
+                if let Some(job) = state.installs.iter_mut().find(|job| job.slug == slug) {
+                    job.status = InstallStatus::Failed(reason);
+                }
+            }
+        },
         Message::ToggleFamilyActive(slug) => {
             let is_active = state.yafa_state.active.contains_key(&slug);
             state.yafa_state.set_family_active(&slug, !is_active);
@@ -2263,31 +2443,33 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 return effects;
             }
             state.is_syncing_catalog = true;
+            state.failed_previews.clear();
             state.status_banner = Some("Refreshing library, system fonts & catalogs…".to_string());
             effects.push(AppEffect::ReloadLibrary);
-            effects.push(AppEffect::SyncCatalog { force: true });
+            effects.push(AppEffect::SyncCatalog(SyncScope::All));
         }
         Message::CatalogSynced(result) => {
             state.is_syncing_catalog = false;
             match result {
                 Ok(outcome) => {
+                    state
+                        .provider_failures
+                        .retain(|failure| !outcome.attempted.contains(&failure.provider_id));
+                    state.provider_failures.extend(outcome.failures);
+                    if outcome.attempted.is_empty() {
+                        return effects;
+                    }
                     let count = outcome.families.len();
                     state.online_families = outcome.families;
+                    state.failed_previews.clear();
                     state.refresh_local_statuses();
                     state.rebuild_filtered_cards();
-                    state.status_banner = if outcome.failed_providers.is_empty() {
-                        Some(format!("Synced {count} online font families."))
-                    } else {
-                        Some(format!(
-                            "Synced {count} families ({} provider{} failed).",
-                            outcome.failed_providers.len(),
-                            if outcome.failed_providers.len() == 1 {
-                                ""
-                            } else {
-                                "s"
-                            }
-                        ))
-                    };
+                    let failed = state.visible_provider_failures().count();
+                    state.status_banner = Some(match failed {
+                        0 => format!("{count} online font families available."),
+                        1 => "One online source could not be refreshed.".to_string(),
+                        _ => format!("{failed} online sources could not be refreshed."),
+                    });
                     effects.extend(state.schedule_visible_renders());
                 }
                 Err(err) => {
@@ -2295,6 +2477,17 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 }
             }
         }
+        Message::RetryFailedProviders => {
+            let failed: BTreeSet<String> = state
+                .visible_provider_failures()
+                .map(|failure| failure.provider_id.clone())
+                .collect();
+            if !failed.is_empty() && !state.is_syncing_catalog {
+                state.is_syncing_catalog = true;
+                effects.push(AppEffect::SyncCatalog(SyncScope::Only(failed)));
+            }
+        }
+        Message::DismissProviderFailures => state.provider_failures.clear(),
         Message::SyncFailed(err) => {
             state.status_banner = Some(err);
         }
@@ -2332,25 +2525,18 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 drawer.license_text = state.license_texts.get(&drawer.slug).cloned();
                 drawer.local_preview_path = state.local_preview_files.get(&drawer.slug).cloned();
                 if let Some(paths) = &state.paths {
-                    drawer.styles = files
-                        .iter()
-                        .map(|f| PreviewStyleOption {
-                            label: if f.is_variable {
-                                format!("{} (Variable)", f.subfamily)
-                            } else {
-                                f.subfamily.clone()
-                            },
-                            weight: f.weight,
-                            is_italic: f.style == yafa_core::FontStyle::Italic,
-                            is_variable: f.is_variable,
-                            local_path: Some(paths.library.join(&f.rel_path)),
-                            online_preview_url: None,
-                            cache_suffix: f.filename.clone(),
-                        })
-                        .collect();
+                    let previous = drawer.font();
+                    drawer.styles = local_style_options(files, paths);
                     drawer.selected_style_idx = drawer
                         .selected_style_idx
                         .min(drawer.styles.len().saturating_sub(1));
+                    // The preview now comes from the installed file instead of the online one.
+                    if drawer.font() != previous {
+                        drawer.selected_style_idx = default_style_index(&drawer.styles);
+                        drawer.reset_for_new_font();
+                        effects.extend(state.drawer_render_effect());
+                        effects.extend(state.drawer_inspect_effect());
+                    }
                 }
             }
             if let Some(notice) = snap.notice {
@@ -2366,9 +2552,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.rebuild_filtered_cards();
             state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
-            if state.online_families.is_empty() && !state.is_syncing_catalog {
+            // Font lists are renewed once per start if they are missing or older than a week.
+            if (first_bootstrap || state.online_families.is_empty()) && !state.is_syncing_catalog {
                 state.is_syncing_catalog = true;
-                effects.push(AppEffect::SyncCatalog { force: false });
+                effects.push(AppEffect::SyncCatalog(SyncScope::Outdated));
             }
         }
 
@@ -2436,11 +2623,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     state.license_texts.get(&card.slug).cloned()
                 };
                 let styles = state.build_style_options(&card);
-                let default_style_idx = styles
-                    .iter()
-                    .position(|s| s.is_variable && !s.is_italic)
-                    .or_else(|| styles.iter().position(|s| s.weight == 400 && !s.is_italic))
-                    .unwrap_or(0);
+                let default_style_idx = default_style_index(&styles);
+                let shows_variable_font = styles
+                    .get(default_style_idx)
+                    .is_some_and(|style| style.is_variable);
 
                 // Inherit inline preview text if opening from an active inline preview!
                 let modal_text = state
@@ -2482,6 +2668,15 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     specimen_bitmap: initial_bmp,
                     glyph_specimen_bitmap: None,
                 });
+                if let Some(drawer) = &mut state.drawer {
+                    if !shows_variable_font {
+                        drawer.axes.clear();
+                        drawer.axis_values.clear();
+                    }
+                    if let Some(font) = drawer.font() {
+                        state.failed_previews.remove(&font);
+                    }
+                }
 
                 if let Some(eff) = state.drawer_render_effect() {
                     effects.push(eff);
@@ -2515,12 +2710,9 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 && idx < drawer.styles.len()
             {
                 drawer.selected_style_idx = idx;
-                drawer.inspection = None;
-                drawer.glyph_specimen_bitmap = None;
-                drawer.feature_overrides.clear();
-                if !drawer.styles[idx].is_variable {
-                    drawer.axes.clear();
-                    drawer.axis_values.clear();
+                drawer.reset_for_new_font();
+                if let Some(font) = drawer.font() {
+                    state.failed_previews.remove(&font);
                 }
             }
             if let Some(eff) = state.drawer_render_effect() {
@@ -2613,28 +2805,12 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 drawer.source_name = offer.provider.display_name().to_string();
                 drawer.source_url = offer.homepage_url.clone();
                 drawer.online_preview_url = offer.preview_font_url.clone();
-                if !drawer.is_installed && !offer.styles.is_empty() {
-                    drawer.styles = offer
-                        .styles
-                        .iter()
-                        .enumerate()
-                        .map(|(i, s)| PreviewStyleOption {
-                            label: s.name.clone(),
-                            weight: s.weight,
-                            is_italic: s.style == yafa_core::FontStyle::Italic,
-                            is_variable: s.is_variable,
-                            local_path: None,
-                            online_preview_url: s
-                                .download_url
-                                .clone()
-                                .or_else(|| offer.preview_font_url.clone()),
-                            cache_suffix: format!("src{idx}_st{i}_{}", s.weight),
-                        })
-                        .collect();
-                    drawer.selected_style_idx = 0;
+                if !drawer.is_installed {
+                    drawer.license = offer.license;
+                    drawer.styles = online_style_options(&offer);
+                    drawer.selected_style_idx = default_style_index(&drawer.styles);
+                    drawer.reset_for_new_font();
                 }
-                drawer.inspection = None;
-                drawer.glyph_specimen_bitmap = None;
             }
             if let Some(eff) = state.drawer_render_effect() {
                 effects.push(eff);

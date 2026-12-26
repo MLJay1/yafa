@@ -1,18 +1,26 @@
 //! Client-side online font catalog providers, cross-source deduplication,
 //! preview subset LRU disk cache, and 1-click installer integration.
 
+pub mod archive;
 pub mod dedupe;
 pub mod error;
 pub mod http;
+pub mod install;
 pub mod model;
 pub mod preview_cache;
 pub mod provider;
 pub mod providers;
 pub mod sync;
 
-pub use dedupe::{designers_similar, filter_catalog, merge_catalog_entries};
+pub use dedupe::{filter_catalog, merge_catalog_entries};
 pub use error::{Result, SourceError};
-pub use http::{BoxFuture, HttpClient, HttpRequestHeaders, HttpResponse, ReqwestHttpClient};
+pub use http::{
+    BoxFuture, ByteProgress, HttpClient, HttpRequestHeaders, HttpResponse, ReqwestHttpClient,
+};
+pub use install::{
+    DownloadProgress, DownloadedBundle, InstallRequest, download_offer_bundle,
+    ingest_downloaded_bundle, install_offer,
+};
 pub use model::{
     ALL_PROVIDERS, CatalogEntry, CatalogFilter, CatalogStyle, FontSourceOffer, LocalStatus,
     MergedCatalogFamily, ProviderInfo, ProviderKind, ProviderTagSupport, canonicalize_tags,
@@ -25,7 +33,6 @@ pub use providers::{
     IndieFoundriesProvider, NerdFontsProvider,
 };
 pub use sync::{
-    DEFAULT_CATALOG_TTL_SECS, DownloadedBundle, ProviderSyncOutcome, ProviderSyncStatus,
-    SyncOptions, commit_provider_fetch_result, download_offer_bundle, ingest_downloaded_bundle,
-    install_offer, install_offer_bytes, load_merged_catalog, sync_all_providers, sync_provider,
+    DEFAULT_CATALOG_TTL_SECS, ProviderSyncOutcome, ProviderSyncStatus, SyncOptions,
+    commit_provider_fetch_result, load_merged_catalog, sync_all_providers, sync_provider,
 };

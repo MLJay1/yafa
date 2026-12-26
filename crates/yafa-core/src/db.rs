@@ -11,7 +11,7 @@ use crate::ingest::KnownFonts;
 use crate::model::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag};
 
 /// 3: license classification changed; cached catalogs must be fetched and classified again.
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 /// Fast change-detection fingerprint stored in `local_files`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +157,7 @@ impl CacheDb {
             return Ok(());
         }
 
-        if version == 2 {
+        if matches!(version, 2 | 3) {
             // Keep the local index: it is how a missing library folder is recognized.
             let tx = self.conn.transaction()?;
             tx.execute_batch("DELETE FROM catalog_entries; DELETE FROM provider_sync_state;")?;

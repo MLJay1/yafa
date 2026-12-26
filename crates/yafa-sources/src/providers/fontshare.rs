@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
 
-use crate::error::{Result, SourceError};
+use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
 use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
+use crate::providers::parse_items;
 
 pub const DEFAULT_FONTSHARE_API_URL: &str = "https://api.fontshare.com/v2/fonts?limit=100";
 const MAX_FONTSHARE_PAGES: usize = 20;
@@ -74,15 +75,8 @@ impl FontProvider for FontshareProvider {
                 if page == 0 && resp.status == 304 {
                     return Ok(ProviderFetchResult::NotModified);
                 }
-                if resp.status != 200 {
-                    if page == 0 {
-                        return Err(SourceError::Http(format!(
-                            "Fontshare API returned HTTP {}",
-                            resp.status
-                        )));
-                    }
-                    break;
-                }
+                // A partial list must not replace a complete one, so any missing page is an error.
+                let resp = resp.require_ok(&page_url)?;
 
                 if page == 0 {
                     etag = resp.etag;
@@ -90,14 +84,12 @@ impl FontProvider for FontshareProvider {
                 }
 
                 let raw = String::from_utf8_lossy(&resp.body);
-                let (page_entries, has_more) = parse_fontshare_page(&raw)?;
-                let fetched_count = page_entries.len();
-                all_entries.extend(page_entries);
-
-                if !has_more || fetched_count == 0 {
+                let page = parse_fontshare_page(&raw)?;
+                all_entries.extend(page.entries);
+                if !page.has_more || page.listed == 0 {
                     break;
                 }
-                offset += fetched_count;
+                offset += page.listed;
             }
 
             Ok(ProviderFetchResult::Updated {
@@ -112,7 +104,7 @@ impl FontProvider for FontshareProvider {
 #[derive(Debug, Deserialize)]
 struct FsRoot {
     #[serde(default)]
-    fonts: Vec<FsFont>,
+    fonts: Vec<serde_json::Value>,
     #[serde(default)]
     has_more: bool,
 }
@@ -141,6 +133,8 @@ struct FsFont {
     views: Option<u64>,
     #[serde(default)]
     inserted_at: Option<String>,
+    #[serde(default)]
+    license_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,30 +180,39 @@ struct FsWeight {
     weight: Option<u16>,
 }
 
+/// Fontshare renamed these fields once already, so both spellings are understood.
 #[derive(Debug, Deserialize)]
 struct FsAxis {
+    #[serde(alias = "property")]
     tag: String,
     #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
+    #[serde(alias = "range_left")]
     min: f32,
-    #[serde(default)]
+    #[serde(alias = "range_default")]
     default: f32,
-    #[serde(default)]
+    #[serde(alias = "range_right")]
     max: f32,
+}
+
+struct FsPage {
+    entries: Vec<CatalogEntry>,
+    /// Fonts on the page, including unreadable ones.
+    listed: usize,
+    has_more: bool,
 }
 
 /// Parses the Fontshare `/v2/fonts` JSON payload into normalized catalog entries.
 pub fn parse_fontshare_json(raw: &str) -> Result<Vec<CatalogEntry>> {
-    let (entries, _) = parse_fontshare_page(raw)?;
-    Ok(entries)
+    Ok(parse_fontshare_page(raw)?.entries)
 }
 
-fn parse_fontshare_page(raw: &str) -> Result<(Vec<CatalogEntry>, bool)> {
+fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
     let parsed: FsRoot = serde_json::from_str(raw)?;
-    let mut entries = Vec::with_capacity(parsed.fonts.len());
+    let listed = parsed.fonts.len();
+    let mut entries = Vec::with_capacity(listed);
 
-    for font in parsed.fonts {
+    for font in parse_items::<FsFont>(parsed.fonts)? {
         let slug = slugify_family(if font.slug.trim().is_empty() {
             &font.name
         } else {
@@ -279,6 +282,8 @@ fn parse_fontshare_page(raw: &str) -> Result<(Vec<CatalogEntry>, bool)> {
                     .weight
                     .as_ref()
                     .and_then(|w| w.weight.or(w.number))
+                    // Variable styles are listed with weight 0 or 1.
+                    .filter(|weight| *weight >= 100)
                     .unwrap_or(400);
                 let style_name = s
                     .name
@@ -333,6 +338,12 @@ fn parse_fontshare_page(raw: &str) -> Result<(Vec<CatalogEntry>, bool)> {
         }
         canonicalize_tags(&mut tags);
 
+        let license = match font.license_type.as_deref() {
+            Some("itf_ffl") | None => LicenseKind::ItfFree,
+            Some("sil_ofl") => LicenseKind::Ofl,
+            Some(_) => LicenseKind::Unknown,
+        };
+
         let date_added = font
             .inserted_at
             .as_deref()
@@ -346,8 +357,9 @@ fn parse_fontshare_page(raw: &str) -> Result<(Vec<CatalogEntry>, bool)> {
             name: font.name,
             designer,
             foundry,
-            license: LicenseKind::ItfFree,
-            license_url: Some("https://www.fontshare.com/licenses/itf-ffl".to_string()),
+            license,
+            license_url: (license == LicenseKind::ItfFree)
+                .then(|| "https://www.fontshare.com/licenses/itf-ffl".to_string()),
             homepage_url: Some(format!("https://www.fontshare.com/fonts/{}", font.slug)),
             is_variable,
             axes,
@@ -360,9 +372,14 @@ fn parse_fontshare_page(raw: &str) -> Result<(Vec<CatalogEntry>, bool)> {
             tags,
             tag_weights: BTreeMap::new(),
             popularity_score: font.views.map(|v| v as f64),
+            missing_charsets: Vec::new(),
             date_added,
         });
     }
 
-    Ok((entries, parsed.has_more))
+    Ok(FsPage {
+        entries,
+        listed,
+        has_more: parsed.has_more,
+    })
 }

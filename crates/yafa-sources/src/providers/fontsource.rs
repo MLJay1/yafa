@@ -3,19 +3,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use yafa_core::{FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
 
-use crate::error::{Result, SourceError};
+use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
+use crate::install::fontsource_file_url;
 use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
+use crate::providers::parse_items;
 
 pub const DEFAULT_FONTSOURCE_API_URL: &str = "https://api.fontsource.org/v1/fonts";
 
 /// Client-side Fontsource Open catalog provider.
 ///
 /// Ingests Fontsource's community / non-Google open-source font collection (`type == "other"`),
-/// surfacing ~380+ high-craft open fonts (e.g., 0xProto, Adwaita Sans/Mono, Geist, Maple Mono,
-/// Monaspace, Commit Mono, Mona Sans, Departure Mono) with direct jsDelivr `.ttf` previews
-/// and multi-weight desktop `.ttf` downloads.
+/// surfacing 800+ high-craft open fonts (e.g., 0xProto, Adwaita Sans/Mono, Geist, Maple Mono,
+/// Monaspace, Commit Mono, Mona Sans, Departure Mono) with previews and downloads from
+/// jsDelivr.
 #[derive(Debug, Clone)]
 pub struct FontsourceProvider {
     api_url: String,
@@ -60,12 +62,7 @@ impl FontProvider for FontsourceProvider {
             if resp.status == 304 {
                 return Ok(ProviderFetchResult::NotModified);
             }
-            if resp.status != 200 {
-                return Err(SourceError::Http(format!(
-                    "Fontsource API returned HTTP {}",
-                    resp.status
-                )));
-            }
+            let resp = resp.require_ok(&self.api_url)?;
 
             let raw = String::from_utf8_lossy(&resp.body);
             let entries = parse_fontsource_json(&raw)?;
@@ -90,8 +87,6 @@ struct FontsourceItem {
     styles: Vec<String>,
     #[serde(rename = "defSubset", default)]
     def_subset: Option<String>,
-    #[serde(default)]
-    variable: bool,
     #[serde(rename = "lastModified", default)]
     last_modified: Option<String>,
     #[serde(default)]
@@ -104,7 +99,7 @@ struct FontsourceItem {
 
 /// Parses Fontsource `/v1/fonts` JSON, selecting community non-Google open-source fonts.
 pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
-    let items: Vec<FontsourceItem> = serde_json::from_str(raw)?;
+    let items: Vec<FontsourceItem> = parse_items(serde_json::from_str(raw)?)?;
     let mut entries = Vec::new();
 
     for item in items {
@@ -116,12 +111,23 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         {
             continue;
         }
-        // Only include fonts with Latin subset support for reliable desktop previews, or if subsets empty.
+        // Every file covers a single character set; previews and downloads use the main one.
         let def_subset = item
             .def_subset
             .clone()
             .or_else(|| item.subsets.first().cloned())
             .unwrap_or_else(|| "latin".to_string());
+
+        let missing_charsets = item
+            .subsets
+            .iter()
+            .filter(|subset| **subset != def_subset)
+            .map(|subset| match subset.as_str() {
+                "extra" => "additional symbols".to_string(),
+                "latin-ext" => "extended Latin".to_string(),
+                other => other.replace('-', " "),
+            })
+            .collect();
 
         let slug = slugify_family(&item.family);
         let weights = if item.weights.is_empty() {
@@ -135,11 +141,11 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             item.styles.clone()
         };
 
-        let preview_weight = if weights.contains(&400) {
-            400
-        } else {
-            weights[0]
-        };
+        let preview_weight = weights
+            .iter()
+            .copied()
+            .min_by_key(|w| w.abs_diff(400))
+            .unwrap_or(400);
         let preview_style = if style_names.iter().any(|s| s == "normal") {
             "normal"
         } else {
@@ -163,11 +169,9 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                         FontStyle::Normal
                     },
                     format: FontFormat::Ttf,
-                    is_variable: item.variable,
-                    download_url: Some(format!(
-                        "https://cdn.jsdelivr.net/fontsource/fonts/{}@latest/{}-{}-{}.ttf",
-                        item.id, def_subset, w, st
-                    )),
+                    // The files Fontsource offers have a fixed weight, even for variable fonts.
+                    is_variable: false,
+                    download_url: Some(fontsource_file_url(&item.id, &def_subset, w, st)),
                 });
             }
         }
@@ -178,9 +182,6 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             if !norm.is_empty() {
                 tags.insert(norm);
             }
-        }
-        if item.variable {
-            tags.insert("variable".to_string());
         }
         infer_tags_from_family_name(&item.family, &mut tags);
         canonicalize_tags(&mut tags);
@@ -201,17 +202,20 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             license,
             license_url: None,
             homepage_url: Some(format!("https://fontsource.org/fonts/{}", item.id)),
-            is_variable: item.variable,
+            is_variable: false,
             axes: Vec::new(),
             styles,
             download_url: Some(format!("https://api.fontsource.org/v1/fonts/{}", item.id)),
-            preview_font_url: Some(format!(
-                "https://cdn.jsdelivr.net/fontsource/fonts/{}@latest/{}-{}-{}.ttf",
-                item.id, def_subset, preview_weight, preview_style
+            preview_font_url: Some(fontsource_file_url(
+                &item.id,
+                &def_subset,
+                preview_weight,
+                preview_style,
             )),
             tags,
             tag_weights: BTreeMap::new(),
             popularity_score: Some(250.0),
+            missing_charsets,
             date_added: item.last_modified.filter(|s| s.len() >= 10),
         });
     }

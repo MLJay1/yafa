@@ -6,11 +6,14 @@ use yafa_core::{
     IndexedFontFile, LicenseKind, YafaPaths,
 };
 use yafa_gui::{
-    AppEffect, AppState, CanvasTheme, Message, NavView, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, SystemOriginFilter, apply_message,
+    AppEffect, AppState, CanvasTheme, CatalogSyncResult, InstallEnd, InstallOutcome, InstallStatus,
+    Message, NavView, PreviewFont, ProviderFailure, SamplePreset, Screen, SortOrder,
+    SpecimenBitmap, SyncScope, SystemOriginFilter, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
-use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
+use yafa_sources::{
+    CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind,
+};
 
 fn sample_workspace() -> AppState {
     let paths = YafaPaths::from_roots(PathBuf::from("/tmp/YafaFonts"), PathBuf::from("/tmp/cache"));
@@ -124,6 +127,7 @@ fn sample_workspace() -> AppState {
                 ),
                 preview_font_url: Some("https://cdn.fontshare.com/wf/clash-display.ttf".into()),
                 styles: Vec::new(),
+                missing_charsets: Vec::new(),
             },
             alternative_sources: Vec::new(),
             local_status: LocalStatus::NotInstalled,
@@ -153,6 +157,7 @@ fn sample_workspace() -> AppState {
                 ),
                 preview_font_url: None,
                 styles: Vec::new(),
+                missing_charsets: Vec::new(),
             },
             alternative_sources: Vec::new(),
             local_status: LocalStatus::NotInstalled,
@@ -180,6 +185,7 @@ fn sample_workspace() -> AppState {
                 download_url: Some("https://www.fontsquirrel.com/fonts/download/nova-sans".into()),
                 preview_font_url: None,
                 styles: Vec::new(),
+                missing_charsets: Vec::new(),
             },
             alternative_sources: Vec::new(),
             local_status: LocalStatus::NotInstalled,
@@ -495,7 +501,7 @@ fn inline_card_live_preview_and_floating_overview_modal_behaviors() {
     let insp_eff = apply_message(
         &mut state,
         Message::FontInspected {
-            slug: "clash-display".into(),
+            font: PreviewFont::Online("https://cdn.fontshare.com/wf/clash-display.ttf".into()),
             inspection: FontInspection {
                 glyph_count: 410,
                 axes: Vec::new(),
@@ -563,7 +569,12 @@ fn activate_on_install_setting_and_race_free_install_flow() {
         &mut state,
         Message::InstallFinished {
             slug: "clash-display".into(),
-            result: Ok("Installed & activated 2 file(s).".into()),
+            end: InstallEnd::Done(InstallOutcome {
+                installed_files: 2,
+                families: BTreeSet::from(["clash-display".into()]),
+                activated: true,
+                ..Default::default()
+            }),
         },
     );
     assert!(fin.contains(&AppEffect::ReloadLibrary));
@@ -588,7 +599,11 @@ fn activate_on_install_setting_and_race_free_install_flow() {
         &mut state,
         Message::InstallFinished {
             slug: "bona-nova".into(),
-            result: Ok("Installed 1 file(s) (inactive).".into()),
+            end: InstallEnd::Done(InstallOutcome {
+                installed_files: 1,
+                families: BTreeSet::from(["bona-nova".into()]),
+                ..Default::default()
+            }),
         },
     );
     assert!(!state.yafa_state.active.contains_key("bona-nova"));
@@ -730,5 +745,299 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
     // Refresh reloads both local library/system fonts and online catalogs.
     let refresh_eff = apply_message(&mut state, Message::RefreshCatalogPressed);
     assert!(refresh_eff.contains(&AppEffect::ReloadLibrary));
-    assert!(refresh_eff.contains(&AppEffect::SyncCatalog { force: true }));
+    assert!(refresh_eff.contains(&AppEffect::SyncCatalog(SyncScope::All)));
+}
+
+fn browse_online() -> AppState {
+    let mut state = sample_workspace();
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    state
+}
+
+fn status(state: &AppState, slug: &str) -> Option<InstallStatus> {
+    state.install_job(slug).map(|job| job.status.clone())
+}
+
+#[test]
+fn an_install_shows_progress_and_can_be_cancelled_and_retried() {
+    let mut state = browse_online();
+    let slug = "clash-display".to_string();
+    let starts = |effects: &[AppEffect]| {
+        effects
+            .iter()
+            .filter(|e| matches!(e, AppEffect::InstallOffer { .. }))
+            .count()
+    };
+
+    let first = apply_message(&mut state, Message::InstallOnlineFamily(slug.clone()));
+    let second = apply_message(&mut state, Message::InstallOnlineFamily(slug.clone()));
+    assert_eq!((starts(&first), starts(&second)), (1, 0));
+    assert_eq!(status(&state, &slug), Some(InstallStatus::Waiting));
+
+    let progress = |received| Message::InstallProgress {
+        slug: slug.clone(),
+        progress: DownloadProgress {
+            received,
+            total: Some(134_000_000),
+            files_done: 0,
+            files_total: 1,
+        },
+    };
+    apply_message(&mut state, progress(67_000_000));
+    let job = state.install_job(&slug).unwrap();
+    assert_eq!(job.detail(), "67.0 of 134.0 MB");
+    assert_eq!(job.button_label(), "50 %");
+
+    // The download ends first; the job disappears once the task confirms it.
+    let cancel = apply_message(&mut state, Message::CancelInstall(slug.clone()));
+    assert_eq!(cancel, [AppEffect::CancelInstall(slug.clone())]);
+    let finish = |end| Message::InstallFinished {
+        slug: slug.clone(),
+        end,
+    };
+    apply_message(&mut state, finish(InstallEnd::Cancelled));
+    assert!(state.installs.is_empty());
+
+    // Saving to the library can't be cancelled, and late progress doesn't bring it back.
+    apply_message(&mut state, Message::InstallOnlineFamily(slug.clone()));
+    apply_message(&mut state, Message::InstallSaving(slug.clone()));
+    apply_message(&mut state, progress(1));
+    assert_eq!(status(&state, &slug), Some(InstallStatus::Saving));
+    assert!(apply_message(&mut state, Message::CancelInstall(slug.clone())).is_empty());
+
+    apply_message(
+        &mut state,
+        finish(InstallEnd::Failed(
+            "github.com did not respond in time".into(),
+        )),
+    );
+    assert_eq!(
+        state.install_job(&slug).unwrap().detail(),
+        "github.com did not respond in time"
+    );
+    let retry = apply_message(&mut state, Message::RetryInstall(slug.clone()));
+    assert_eq!(starts(&retry), 1);
+    apply_message(&mut state, finish(InstallEnd::Failed("again".into())));
+    apply_message(&mut state, Message::DismissInstall(slug.clone()));
+    assert!(state.installs.is_empty());
+}
+
+#[test]
+fn install_messages_say_what_really_happened() {
+    let families = |slugs: &[&str]| slugs.iter().map(|s| s.to_string()).collect();
+    let summary = |outcome: InstallOutcome| outcome.summary("Nova", "nova", |_| "Inter".into());
+
+    assert_eq!(
+        summary(InstallOutcome {
+            installed_files: 2,
+            families: families(&["nova"]),
+            activated: true,
+            ..Default::default()
+        }),
+        "Installed and activated Nova (2 files)."
+    );
+    assert_eq!(
+        summary(InstallOutcome {
+            families: families(&["inter"]),
+            ..Default::default()
+        }),
+        "Nova is already in your library, as part of Inter."
+    );
+    assert_eq!(
+        summary(InstallOutcome {
+            conflicts: 1,
+            ..Default::default()
+        }),
+        "Nova was not installed. Your library has other versions of 1 file, which were kept."
+    );
+}
+
+#[test]
+fn a_failed_preview_is_marked_and_only_retried_on_request() {
+    let mut state = browse_online();
+    let font = PreviewFont::Online("https://cdn.fontshare.com/wf/clash-display.ttf".into());
+    let renders = |effects: &[AppEffect]| {
+        effects.iter().any(
+            |e| matches!(e, AppEffect::RenderCardSpecimen { slug, .. } if slug == "clash-display"),
+        )
+    };
+    let epoch = state.render_epoch;
+    apply_message(
+        &mut state,
+        Message::SpecimenRenderFailed {
+            card_id: "online:clash-display".into(),
+            epoch,
+            font: font.clone(),
+        },
+    );
+    assert!(state.is_preview_failed(Some(&font)));
+
+    let scroll = Message::ViewportScrolled {
+        offset_y: 0.0,
+        viewport_height: 700.0,
+    };
+    assert!(!renders(&apply_message(&mut state, scroll.clone())));
+
+    let open = apply_message(&mut state, Message::OpenDrawer("clash-display".into()));
+    assert!(
+        open.iter()
+            .any(|e| matches!(e, AppEffect::RenderDrawerSpecimen { .. }))
+    );
+    apply_message(&mut state, Message::PreviewFailed(font));
+    let back = apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    assert!(renders(&back));
+
+    // A render that was only overtaken by a newer one is not a failure.
+    let epoch = state.render_epoch;
+    apply_message(
+        &mut state,
+        Message::SpecimenRenderSkipped {
+            card_id: "online:clash-display".into(),
+            epoch,
+        },
+    );
+    assert!(state.failed_previews.is_empty());
+    assert!(renders(&apply_message(&mut state, scroll)));
+}
+
+#[test]
+fn provider_failures_are_kept_until_that_provider_works_again() {
+    let mut state = browse_online();
+    let families = state.online_families.clone();
+    let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
+    let synced = |attempted: &[&str], failed: &[&str]| {
+        Message::CatalogSynced(Ok(CatalogSyncResult {
+            families: families.clone(),
+            attempted: ids(attempted),
+            failures: failed
+                .iter()
+                .map(|id| ProviderFailure {
+                    provider_id: id.to_string(),
+                    reason: "it answered with error 503".into(),
+                })
+                .collect(),
+        }))
+    };
+
+    apply_message(
+        &mut state,
+        synced(
+            &["google_fonts", "fontshare", "nerd_fonts"],
+            &["fontshare", "nerd_fonts"],
+        ),
+    );
+    assert_eq!(state.visible_provider_failures().count(), 2);
+    assert_eq!(
+        state.status_banner.as_deref(),
+        Some("2 online sources could not be refreshed.")
+    );
+
+    let retry = apply_message(&mut state, Message::RetryFailedProviders);
+    assert_eq!(
+        retry,
+        [AppEffect::SyncCatalog(SyncScope::Only(ids(&[
+            "fontshare",
+            "nerd_fonts"
+        ])))]
+    );
+    apply_message(
+        &mut state,
+        synced(&["fontshare", "nerd_fonts"], &["fontshare"]),
+    );
+    let left: Vec<_> = state
+        .visible_provider_failures()
+        .map(|f| f.provider_id.as_str())
+        .collect();
+    assert_eq!(left, ["fontshare"]);
+
+    // Nothing to complain about for a source that is turned off.
+    apply_message(&mut state, Message::ToggleProvider("fontshare".into()));
+    assert_eq!(state.visible_provider_failures().count(), 0);
+
+    // If everything was up to date, the current message stays.
+    state.status_banner = Some("Installed Inter.".into());
+    apply_message(&mut state, synced(&[], &[]));
+    assert_eq!(state.status_banner.as_deref(), Some("Installed Inter."));
+}
+
+#[test]
+fn only_the_variable_style_gets_sliders_and_counts_exclude_it() {
+    let mut state = sample_workspace();
+    let family = &mut state.online_families[0];
+    let style = |name: &str, weight, is_variable| CatalogStyle {
+        name: name.into(),
+        weight,
+        style: FontStyle::Normal,
+        format: FontFormat::Ttf,
+        is_variable,
+        download_url: Some(format!("https://example.com/{name}.ttf")),
+    };
+    family.primary_source.styles = vec![
+        style("Regular", 400, false),
+        style("Bold", 700, false),
+        style("Variable", 400, true),
+    ];
+    family.axes = vec![AxisInfo {
+        tag: "wght".into(),
+        name: None,
+        min_value: 200.0,
+        default_value: 400.0,
+        max_value: 700.0,
+    }];
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    let card = &state.filtered_cards()[0];
+    assert_eq!((card.slug.as_str(), card.style_count), ("clash-display", 2));
+
+    apply_message(
+        &mut state,
+        Message::ActivateCardPreview("online:clash-display".into()),
+    );
+    let preview = state.active_preview.as_ref().unwrap();
+    assert_eq!(preview.active_style_label(), "Variable");
+    assert!(preview.weight_slider().is_some());
+    apply_message(&mut state, Message::CardPreviewCycleStyle);
+    let preview = state.active_preview.as_ref().unwrap();
+    assert_eq!(preview.active_style_label(), "Regular");
+    assert!(preview.weight_slider().is_none());
+    assert!(preview.variations().is_empty());
+
+    apply_message(&mut state, Message::OpenDrawer("clash-display".into()));
+    assert_eq!(state.drawer.as_ref().unwrap().axes.len(), 1);
+    apply_message(&mut state, Message::SelectModalStyle(1));
+    let drawer = state.drawer.as_ref().unwrap();
+    assert!(drawer.axes.is_empty() && drawer.variations().is_empty());
+
+    // An answer for the previous style arrives late and is ignored.
+    apply_message(
+        &mut state,
+        Message::DrawerSpecimenRendered {
+            font: PreviewFont::Online("https://example.com/Variable.ttf".into()),
+            bitmap: SpecimenBitmap {
+                width: 1,
+                height: 1,
+                rgba: vec![9; 4],
+            },
+        },
+    );
+    let shown = &state.drawer.as_ref().unwrap().specimen_bitmap;
+    assert!(shown.as_ref().is_none_or(|b| b.rgba != vec![9; 4]));
+}
+
+#[test]
+fn styles_of_a_mixed_family_are_told_apart_by_their_full_name() {
+    let mut state = sample_workspace();
+    let files = state.local_files_by_family.get_mut("inter").unwrap();
+    files[1].subfamily = "Regular".into();
+    files[1].full_name = Some("Inter Display Regular".into());
+    files[0].is_variable = false;
+    apply_message(&mut state, Message::OpenDrawer("inter".into()));
+    let labels: Vec<_> = state
+        .drawer
+        .as_ref()
+        .unwrap()
+        .styles
+        .iter()
+        .map(|s| s.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Inter Regular", "Inter Display Regular"]);
 }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
@@ -11,7 +12,9 @@ use crate::config::FamilyManifest;
 use crate::error::{Result, YafaError};
 use crate::fsutil::write_atomic;
 use crate::metadata::parse_font_bytes;
-use crate::model::{FontFormat, LicenseKind, ParsedFontMetadata, StyleDedupeKey};
+use crate::model::{
+    FontFormat, FontStyle, FormatPreference, LicenseKind, ParsedFontMetadata, StyleDedupeKey,
+};
 use crate::paths::YafaPaths;
 
 /// Maximum uncompressed size allowed for a single font/license entry read from a ZIP (64 MiB).
@@ -86,6 +89,8 @@ pub struct IngestReport {
     pub installed_hashes: KnownFonts,
     pub touched_families: BTreeSet<String>,
     pub duplicates_skipped: usize,
+    /// Families that already hold an identical copy of a skipped file.
+    pub duplicate_families: BTreeSet<String>,
     pub collisions: Vec<FamilyCollision>,
     pub notices: Vec<IngestNotice>,
     /// Source files that are now safely in the library (imported, saved license, or verified
@@ -114,10 +119,26 @@ struct Collected {
     files: Vec<String>,
 }
 
+/// Font data, kept in memory only when it can't be read again cheaply. A single download can
+/// unpack to several hundred megabytes.
+enum FontData {
+    Memory(Vec<u8>),
+    File(PathBuf),
+}
+
+impl FontData {
+    fn load(&self) -> std::io::Result<Cow<'_, [u8]>> {
+        match self {
+            Self::Memory(bytes) => Ok(Cow::Borrowed(bytes)),
+            Self::File(path) => fs::read(path).map(Cow::Owned),
+        }
+    }
+}
+
 struct CandidateFont {
     display_path: String,
     filename: String,
-    bytes: Vec<u8>,
+    data: FontData,
     sha256: String,
     metadata: ParsedFontMetadata,
     dedupe_key: StyleDedupeKey,
@@ -130,6 +151,29 @@ struct CandidateLicense {
     license_kind: LicenseKind,
 }
 
+/// Files everything from one download as a single library family.
+#[derive(Debug, Clone, Copy)]
+pub struct InstallFamily<'a> {
+    pub slug: &'a str,
+    pub name: &'a str,
+}
+
+/// How [`ingest_with_options`] files the fonts it finds.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IngestOptions<'a> {
+    pub policy: CollisionPolicy,
+    /// Recorded as `source` in `family.toml`.
+    pub source_label: Option<&'a str>,
+    /// Recorded as `source_url` in `family.toml`, e.g. the font's page at its provider.
+    pub source_url: Option<&'a str>,
+    /// Without it, fonts are grouped by the family name stored inside each file.
+    pub family: Option<InstallFamily<'a>>,
+    /// Keep only the preferred build where variable and static files cover the same styles.
+    pub format_preference: Option<FormatPreference>,
+    /// Used when neither a license file nor the font itself names a license.
+    pub fallback_license: LicenseKind,
+}
+
 /// Ingests a `.zip` archive, font file (`.ttf`/`.otf`/`.ttc`), or directory into
 /// `YafaFonts/library/<family-slug>/`.
 pub fn ingest_path(
@@ -139,19 +183,31 @@ pub fn ingest_path(
     policy: CollisionPolicy,
     source_label: Option<&str>,
 ) -> Result<IngestReport> {
-    ingest_path_with_origin(source, paths, known_fonts, policy, source_label, None)
+    ingest_with_options(
+        source,
+        paths,
+        known_fonts,
+        &IngestOptions {
+            policy,
+            source_label,
+            ..Default::default()
+        },
+    )
 }
 
-/// Like [`ingest_path`], while also recording a direct `source_url` (e.g. font specimen page)
-/// into `family.toml`.
-pub fn ingest_path_with_origin(
+/// Like [`ingest_path`], with full control over grouping, format and recorded origin.
+pub fn ingest_with_options(
     source: &Path,
     paths: &YafaPaths,
     known_fonts: &KnownFonts,
-    policy: CollisionPolicy,
-    source_label: Option<&str>,
-    source_url: Option<&str>,
+    options: &IngestOptions<'_>,
 ) -> Result<IngestReport> {
+    let IngestOptions {
+        policy,
+        source_label,
+        source_url,
+        ..
+    } = *options;
     let mut report = IngestReport::default();
     let mut found = Collected::default();
 
@@ -175,7 +231,7 @@ pub fn ingest_path_with_origin(
                 });
             } else if FontFormat::is_supported_font_extension(&ext) {
                 let bytes = fs::read(source).map_err(|e| YafaError::io(source, e))?;
-                add_font_candidate(&name, &name, bytes, &mut found.fonts, &mut report);
+                add_font_candidate(&name, &name, bytes, None, &mut found.fonts, &mut report);
             }
         }
     } else if source.is_dir() {
@@ -183,7 +239,7 @@ pub fn ingest_path_with_origin(
     }
 
     let Collected {
-        fonts,
+        mut fonts,
         licenses,
         files,
     } = found;
@@ -193,6 +249,10 @@ pub fn ingest_path_with_origin(
         .collect();
     let mut stored_hashes: HashSet<String> = HashSet::new();
     let mut stored_licenses: HashSet<String> = HashSet::new();
+
+    if options.family.is_some() {
+        drop_web_builds(&mut fonts);
+    }
 
     // 1. In-batch exact SHA-256 deduplication.
     let mut batch_seen_hashes = HashSet::new();
@@ -206,15 +266,19 @@ pub fn ingest_path_with_origin(
     }
 
     // 2. Smart dual-format deduplication (.ttf for variable, .otf for static).
-    let deduped_fonts = dedupe_dual_formats(unique_fonts, &mut report.notices);
+    let mut deduped_fonts = dedupe_dual_formats(unique_fonts, &mut report.notices);
+    if let Some(preference) = options.format_preference {
+        keep_preferred_builds(&mut deduped_fonts, preference);
+    }
 
-    // 3. Group surviving candidates by canonical family slug.
+    // 3. Group surviving candidates by family.
     let mut by_family: BTreeMap<String, Vec<CandidateFont>> = BTreeMap::new();
     for candidate in deduped_fonts {
-        by_family
-            .entry(candidate.dedupe_key.family_slug.clone())
-            .or_default()
-            .push(candidate);
+        let slug = match &options.family {
+            Some(family) => family.slug.to_string(),
+            None => candidate.dedupe_key.family_slug.clone(),
+        };
+        by_family.entry(slug).or_default().push(candidate);
     }
 
     // Choose primary license file (if archive/directory contained one).
@@ -228,10 +292,14 @@ pub fn ingest_path_with_origin(
         let first_meta = candidates[0].metadata.clone();
 
         for candidate in candidates {
-            if family_hashes.contains(&candidate.sha256)
-                || verified_copy_exists(known_fonts, &candidate.sha256)
-            {
+            let existing_family = if family_hashes.contains(&candidate.sha256) {
+                Some(slug.clone())
+            } else {
+                verified_copy(known_fonts, &candidate.sha256).map(family_of)
+            };
+            if let Some(family) = existing_family {
                 report.duplicates_skipped += 1;
+                report.duplicate_families.insert(family);
                 stored_hashes.insert(candidate.sha256);
                 continue;
             }
@@ -265,7 +333,12 @@ pub fn ingest_path_with_origin(
                 }
             }
 
-            if let Err(err) = write_atomic(&target_path, &candidate.bytes) {
+            let written = candidate
+                .data
+                .load()
+                .map_err(|e| YafaError::io(&candidate.display_path, e))
+                .and_then(|bytes| write_atomic(&target_path, &bytes));
+            if let Err(err) = written {
                 report.notices.push(IngestNotice::WriteFailed {
                     path: candidate.display_path,
                     reason: err.to_string(),
@@ -317,13 +390,19 @@ pub fn ingest_path_with_origin(
                     );
                     existing
                 }
-                Ok(None) => FamilyManifest::from_metadata(
-                    slug.clone(),
-                    &first_meta,
-                    source_label.map(str::to_string),
-                    license_kind,
-                    license_name,
-                ),
+                Ok(None) => {
+                    let mut created = FamilyManifest::from_metadata(
+                        slug.clone(),
+                        &first_meta,
+                        source_label.map(str::to_string),
+                        license_kind,
+                        license_name,
+                    );
+                    if let Some(family) = &options.family {
+                        created.name = family.name.to_string();
+                    }
+                    created
+                }
                 // The fonts are stored; a damaged manifest is reported, never replaced.
                 Err(err) => {
                     report.notices.push(IngestNotice::ManifestUnreadable {
@@ -337,6 +416,9 @@ pub fn ingest_path_with_origin(
                 && !url.trim().is_empty()
             {
                 manifest.source_url = Some(url.to_string());
+            }
+            if manifest.license == LicenseKind::Unknown {
+                manifest.license = options.fallback_license;
             }
             // Ensure slug matches directory name even if an existing manifest was edited.
             manifest.slug = slug.clone();
@@ -365,13 +447,22 @@ pub fn ingest_path_with_origin(
     Ok(report)
 }
 
-/// Returns `true` only if a library copy with this digest really is on disk right now.
-fn verified_copy_exists(known_fonts: &KnownFonts, sha256: &str) -> bool {
-    known_fonts.get(sha256).is_some_and(|candidates| {
-        candidates
-            .iter()
-            .any(|path| fs::read(path).is_ok_and(|bytes| sha256_hex(&bytes) == sha256))
-    })
+/// Path of a library copy with this digest, if one really is on disk right now.
+fn verified_copy<'a>(known_fonts: &'a KnownFonts, sha256: &str) -> Option<&'a Path> {
+    known_fonts
+        .get(sha256)?
+        .iter()
+        .find(|path| fs::read(path).is_ok_and(|bytes| sha256_hex(&bytes) == sha256))
+        .map(PathBuf::as_path)
+}
+
+/// Name of the family folder a library font is stored in.
+fn family_of(font_path: &Path) -> String {
+    font_path
+        .parent()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Returns `true` if a path is OS junk that should be ignored during ingest/scan.
@@ -505,7 +596,7 @@ fn collect_from_zip(
             }
         };
         if is_font {
-            add_font_candidate(&raw_name, &filename, bytes, &mut found.fonts, report);
+            add_font_candidate(&raw_name, &filename, bytes, None, &mut found.fonts, report);
         } else {
             add_license_candidate(raw_name, filename, bytes, &mut found.licenses);
         }
@@ -573,7 +664,14 @@ fn collect_from_dir(dir: &Path, found: &mut Collected, report: &mut IngestReport
             }
         };
         if is_font {
-            add_font_candidate(&display_path, &filename, bytes, &mut found.fonts, report);
+            add_font_candidate(
+                &display_path,
+                &filename,
+                bytes,
+                Some(path),
+                &mut found.fonts,
+                report,
+            );
         } else {
             add_license_candidate(display_path, filename, bytes, &mut found.licenses);
         }
@@ -599,6 +697,7 @@ fn add_font_candidate(
     display_path: &str,
     filename: &str,
     bytes: Vec<u8>,
+    reread_from: Option<&Path>,
     fonts: &mut Vec<CandidateFont>,
     report: &mut IngestReport,
 ) {
@@ -620,7 +719,10 @@ fn add_font_candidate(
     fonts.push(CandidateFont {
         display_path: display_path.to_string(),
         filename: filename.to_string(),
-        bytes,
+        data: match reread_from {
+            Some(path) => FontData::File(path.to_path_buf()),
+            None => FontData::Memory(bytes),
+        },
         sha256,
         metadata,
         dedupe_key,
@@ -690,6 +792,46 @@ fn dedupe_dual_formats(
     }
 
     kept
+}
+
+/// Leaves out the TTF and OTF copies some foundries prepare for websites in a separate folder,
+/// unless there is nothing else. They often carry different names, so they'd pass as new styles.
+fn drop_web_builds(fonts: &mut Vec<CandidateFont>) {
+    let is_web_build = |font: &CandidateFont| {
+        let path = font.display_path.replace('\\', "/").to_ascii_lowercase();
+        path.split('/')
+            .rev()
+            .skip(1)
+            .any(|folder| matches!(folder, "web" | "webfont" | "webfonts" | "webspecimen"))
+    };
+    if fonts.iter().any(|font| !is_web_build(font)) {
+        fonts.retain(|font| !is_web_build(font));
+    }
+}
+
+/// Drops static files covered by a variable build, or the other way round. Files only count as
+/// covered by the same family in the same slope, so nothing disappears without a replacement.
+fn keep_preferred_builds(fonts: &mut Vec<CandidateFont>, preference: FormatPreference) {
+    let style_group = |font: &CandidateFont| {
+        // Foundries often name the variable build "Clash Display Variable" or "Inter VF".
+        let family = font
+            .dedupe_key
+            .family_slug
+            .split('-')
+            .filter(|word| !matches!(*word, "variable" | "vf" | "var"))
+            .collect::<Vec<_>>()
+            .join("-");
+        (family, font.metadata.style != FontStyle::Normal)
+    };
+    let prefer_variable = preference == FormatPreference::VariablePreferred;
+    let covered: HashSet<_> = fonts
+        .iter()
+        .filter(|font| font.metadata.is_variable == prefer_variable)
+        .map(style_group)
+        .collect();
+    fonts.retain(|font| {
+        font.metadata.is_variable == prefer_variable || !covered.contains(&style_group(font))
+    });
 }
 
 fn select_best_license(licenses: &[CandidateLicense]) -> Option<&CandidateLicense> {

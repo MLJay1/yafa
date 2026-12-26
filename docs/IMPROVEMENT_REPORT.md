@@ -2,7 +2,7 @@
 
 Date: 2026-12-26. Base: commit `a79aa79` plus the uncommitted compact-list and snapshot work. No source code was changed for this report.
 
-**Status: phase 1 is implemented (2026-12-26), see [section 10](#10-phase-1-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
+**Status: phases 1 and 2 are implemented (2026-12-26), see [section 10](#10-phase-1-what-changed) and [section 11](#11-phase-2-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
 
 ## Summary
 
@@ -198,7 +198,7 @@ Most are already on the roadmap in `PLAN.md`. Suggested order by everyday value:
 | Phase | Content | Done when |
 |---|---|---|
 | **1. Safety** (done) | 1.1–1.6, 2.9–2.12 | Every reproduced case is a passing regression test |
-| **2. Online sources** | 2.1–2.8, preview failures, provider errors in the UI | All 6 providers load live; a 134 MB install works with progress |
+| **2. Online sources** (done) | 2.1–2.8, preview failures, provider errors in the UI | All 6 providers load live; a 134 MB install works with progress |
 | **3. Speed and correctness** | Staged startup, search, render order, 2.14, 2.15 | Library visible before the system scan ends; search update under 8 ms |
 | **4. Everyday workflow** | Uninstall, 2.13, drag and drop, inbox watcher, collection activation, section 5 | Each works end to end, with snapshots reviewed |
 | **5. Extras** | Rest of section 6, CI, packaging | Per feature |
@@ -234,3 +234,29 @@ All four recommendations were accepted on 2026-12-26.
 **Also fixed, not in the original findings:** clicking something that saves (such as a favorite) before the library had finished loading replaced `yafa.toml` with an empty one. Saving now waits for the library. `yafa.toml` and font files are also written atomically (part of section 3).
 
 **Not covered:** the Linux code compiles with its tests but has not been run on Linux.
+
+## 11. Phase 2: what changed
+
+| # | Now |
+|---|---|
+| 2.1 | Fontshare loads again (100 fonts). In every provider, a bad entry is skipped instead of failing the whole list, and an empty list counts as an error. |
+| 2.2 | Downloads stream to disk with progress and can be cancelled. The limit is 30 seconds without data instead of 30 seconds in total, and 1 GB per file. Up to three installs run at once. A 134 MB archive was downloaded live. |
+| 2.3 | Sources older than 7 days are refreshed in the background at startup. |
+| 2.4 | Fontsource files are still split by script. The overview names the scripts that are missing before you install. |
+| 2.5 | "Static" and "Variable" install only the preferred kind if both are offered. |
+| 2.6 | Google variable fonts have a "Variable" style that loads the real variable file. The weight slider appears only there. |
+| 2.7 | One download becomes one family. Nerd Fonts install the standard build; Mono and Propo can be added in Settings. |
+| 2.8 | The same font from several sources is one card with several sources. Different fonts of one source with the same name get their own ID. |
+| Previews | A failed preview says "Preview unavailable" and is retried only on refresh or click. Families without a Regular weight get a preview. Results for a style that is no longer selected are ignored. |
+| Errors | Browse Online and Settings name the source that failed and why, with "Retry". A failed install stays listed with its reason. |
+
+**Found on the way:**
+
+- Nerd Fonts also offers `.tar.xz` archives, which are far smaller: JetBrains Mono 7 MB instead of 134 MB, Iosevka 92 MB instead of 403 MB. yafa now uses those.
+- About half of the Fontsource fonts sampled (63 of 121) offer only web fonts (WOFF2). yafa converts them to desktop fonts when installing.
+- Several Indie Foundries links were broken and have been corrected.
+- Some archives also contain web versions of each font, which were installed as duplicates. They are now left out.
+
+**After updating:** the online catalog is downloaded again once, because its stored format changed. The library is not affected.
+
+**Not covered:** the app was not started against the real library; the interface was checked with 15 off-screen screenshots, and installing with a local test server and live downloads into temporary folders.

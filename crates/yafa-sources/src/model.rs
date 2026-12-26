@@ -95,7 +95,7 @@ pub const ALL_PROVIDERS: &[ProviderInfo] = &[
         display_name: "Fontsource Open",
         website_url: "https://fontsource.org",
         tag_support: ProviderTagSupport::Curated,
-        tag_support_note: "Curated non-Google open-source catalog (~380+ fonts) with category & style tags.",
+        tag_support_note: "Curated non-Google open-source catalog (800+ fonts) with category & style tags.",
     },
     ProviderInfo {
         id: "nerd_fonts",
@@ -231,6 +231,9 @@ pub struct CatalogEntry {
     pub popularity_score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_added: Option<String>,
+    /// Character sets the provider lists but leaves out of its desktop files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_charsets: Vec<String>,
 }
 
 /// Downloadable source offer attached to a merged catalog family.
@@ -245,6 +248,8 @@ pub struct FontSourceOffer {
     pub download_url: Option<String>,
     pub preview_font_url: Option<String>,
     pub styles: Vec<CatalogStyle>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_charsets: Vec<String>,
 }
 
 impl From<&CatalogEntry> for FontSourceOffer {
@@ -259,6 +264,7 @@ impl From<&CatalogEntry> for FontSourceOffer {
             download_url: entry.download_url.clone(),
             preview_font_url: entry.preview_font_url.clone(),
             styles: entry.styles.clone(),
+            missing_charsets: entry.missing_charsets.clone(),
         }
     }
 }

@@ -1,54 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use yafa_core::{FamilySummary, YafaState, normalize_tag, slugify_family};
+use yafa_core::{FamilySummary, YafaState, normalize_tag};
 
 use crate::model::{
     CatalogEntry, CatalogFilter, FontSourceOffer, LocalStatus, MergedCatalogFamily, source_priority,
 };
 
-const DESIGNER_STOP_WORDS: &[&str] = &[
-    "foundry", "type", "studio", "the", "inc", "llc", "typeface", "design", "co", "ltd",
-];
-
-/// Determines whether two designer/foundry strings refer to the same creator.
+/// Combines entries for the same font from different providers.
 ///
-/// Returns `true` when either side is absent/empty, exact/substring match, or
-/// token Jaccard similarity is at least `0.4`.
-pub fn designers_similar(a: Option<&str>, b: Option<&str>) -> bool {
-    let Some(a_raw) = a.map(str::trim).filter(|s| !s.is_empty()) else {
-        return true;
-    };
-    let Some(b_raw) = b.map(str::trim).filter(|s| !s.is_empty()) else {
-        return true;
-    };
-
-    let a_lower = a_raw.to_ascii_lowercase();
-    let b_lower = b_raw.to_ascii_lowercase();
-    if a_lower == b_lower || a_lower.contains(&b_lower) || b_lower.contains(&a_lower) {
-        return true;
-    }
-
-    let a_tokens = tokenize_designer(&a_lower);
-    let b_tokens = tokenize_designer(&b_lower);
-    if a_tokens.is_empty() || b_tokens.is_empty() {
-        return true;
-    }
-
-    let intersection = a_tokens.intersection(&b_tokens).count() as f32;
-    let union = a_tokens.union(&b_tokens).count() as f32;
-    (intersection / union) >= 0.4
-}
-
-fn tokenize_designer(input: &str) -> HashSet<String> {
-    input
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|tok| !tok.is_empty() && !DESIGNER_STOP_WORDS.contains(tok))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Deduplicates catalog entries across providers while avoiding false merges of
-/// unrelated fonts that share a generic name.
+/// Fonts are matched by name alone: providers often credit the same font differently, one naming
+/// the designer and another the foundry. Two fonts of one name at a single provider stay separate.
 pub fn merge_catalog_entries(
     entries: Vec<CatalogEntry>,
     local_families: &[FamilySummary],
@@ -56,36 +17,29 @@ pub fn merge_catalog_entries(
 ) -> Vec<MergedCatalogFamily> {
     let local_slugs: HashSet<&str> = local_families.iter().map(|f| f.slug.as_str()).collect();
 
-    // Group entries by slug; split colliding slugs with dissimilar designers into separate buckets.
     let mut buckets: BTreeMap<String, Vec<Vec<CatalogEntry>>> = BTreeMap::new();
     for entry in entries {
         let groups = buckets.entry(entry.slug.clone()).or_default();
-        if let Some(existing_group) = groups
+        match groups
             .iter_mut()
-            .find(|g| designers_similar(g[0].designer.as_deref(), entry.designer.as_deref()))
+            .find(|group| group.iter().all(|other| other.provider != entry.provider))
         {
-            existing_group.push(entry);
-        } else {
-            groups.push(vec![entry]);
+            Some(group) => group.push(entry),
+            None => groups.push(vec![entry]),
         }
     }
 
     let mut merged = Vec::new();
-    for (slug, groups) in buckets {
-        let split_collision = groups.len() > 1;
-        for mut group in groups {
+    for (base_slug, groups) in buckets {
+        for (index, mut group) in groups.into_iter().enumerate() {
             group.sort_by_key(|e| source_priority(&e.provider, e.is_variable));
 
             let primary = &group[0];
-            let id = if split_collision {
-                let d_slug = primary
-                    .designer
-                    .as_deref()
-                    .map(slugify_family)
-                    .unwrap_or_else(|| primary.provider.as_str().to_string());
-                format!("{slug}--{d_slug}")
+            // The slug names the library folder, so it has to differ as well.
+            let slug = if index == 0 {
+                base_slug.clone()
             } else {
-                slug.clone()
+                format!("{base_slug}-{}", index + 1)
             };
 
             let mut tags = BTreeSet::new();
@@ -147,8 +101,8 @@ pub fn merge_catalog_entries(
             };
 
             merged.push(MergedCatalogFamily {
-                id,
-                slug: slug.clone(),
+                id: slug.clone(),
+                slug,
                 name: primary.name.clone(),
                 designer,
                 foundry,

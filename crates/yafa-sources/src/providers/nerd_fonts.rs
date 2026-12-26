@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use yafa_core::{FontFormat, FontStyle, LicenseKind, slugify_family};
+use yafa_core::{LicenseKind, slugify_family};
 
-use crate::error::{Result, SourceError};
+use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
-use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
+use crate::model::{CatalogEntry, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
+use crate::providers::parse_items;
 
 pub const DEFAULT_NERD_FONTS_MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/ryanoasis/nerd-fonts/master/bin/scripts/lib/fonts.json";
@@ -56,12 +57,7 @@ impl FontProvider for NerdFontsProvider {
             if resp.status == 304 {
                 return Ok(ProviderFetchResult::NotModified);
             }
-            if resp.status != 200 {
-                return Err(SourceError::Http(format!(
-                    "Nerd Fonts manifest returned HTTP {}",
-                    resp.status
-                )));
-            }
+            let resp = resp.require_ok(&self.manifest_url)?;
 
             let raw = String::from_utf8_lossy(&resp.body);
             let entries = parse_nerd_fonts_json(&raw)?;
@@ -77,7 +73,7 @@ impl FontProvider for NerdFontsProvider {
 #[derive(Debug, Deserialize)]
 struct NfRoot {
     #[serde(default)]
-    fonts: Vec<NfFont>,
+    fonts: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,7 +99,7 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
     let parsed: NfRoot = serde_json::from_str(raw)?;
     let mut entries = Vec::with_capacity(parsed.fonts.len());
 
-    for font in parsed.fonts {
+    for font in parse_items::<NfFont>(parsed.fonts)? {
         let base_name = if !font.patched_name.trim().is_empty() {
             font.patched_name.trim()
         } else if !font.unpatched_name.trim().is_empty() {
@@ -153,19 +149,11 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                 )
             });
 
+        // The same files as the `.zip`, in a fraction of the size.
         let download_url = Some(format!(
-            "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/{}.zip",
+            "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/{}.tar.xz",
             encode_path_segment(&folder)
         ));
-
-        let styles = vec![CatalogStyle {
-            name: "Regular".to_string(),
-            weight: 400,
-            style: FontStyle::Normal,
-            format: FontFormat::Ttf,
-            is_variable: false,
-            download_url: None,
-        }];
 
         entries.push(CatalogEntry {
             provider: ProviderKind::NerdFonts,
@@ -179,12 +167,14 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             homepage_url: Some("https://www.nerdfonts.com/font-downloads".to_string()),
             is_variable: false,
             axes: Vec::new(),
-            styles,
+            // The list doesn't say which styles a font has.
+            styles: Vec::new(),
             download_url,
             preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),
             popularity_score: Some(420.0),
+            missing_charsets: Vec::new(),
             date_added: None,
         });
     }

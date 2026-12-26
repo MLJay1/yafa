@@ -22,13 +22,13 @@ pub use db::{
 };
 pub use error::{Result, YafaError};
 pub use ingest::{
-    CollisionPolicy, FamilyCollision, IngestNotice, IngestReport, KnownFonts, ingest_path,
-    ingest_path_with_origin,
+    CollisionPolicy, FamilyCollision, IngestNotice, IngestOptions, IngestReport, InstallFamily,
+    KnownFonts, ingest_path, ingest_with_options,
 };
 pub use metadata::{parse_font_bytes, parse_font_file};
 pub use model::{
-    AxisInfo, FontFormat, FontStyle, FormatPreference, LicenseKind, ParsedFontMetadata,
-    StyleDedupeKey, normalize_tag, slugify_family,
+    AxisInfo, FontFormat, FontStyle, FormatPreference, LicenseKind, NerdFontVariant,
+    ParsedFontMetadata, StyleDedupeKey, normalize_tag, slugify_family,
 };
 pub use paths::{YafaPaths, default_cache_dir, default_config_file, default_library_root};
 pub use reconcile::{

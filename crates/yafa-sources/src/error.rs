@@ -1,25 +1,36 @@
 use std::path::PathBuf;
 
 /// Errors returned by online font catalog providers, caching, and installation.
+///
+/// The messages are shown to the user as they are.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
-    #[error("HTTP error: {0}")]
+    #[error("could not connect to {host}; check your internet connection")]
+    Unreachable { host: String },
+
+    #[error("{host} did not respond in time")]
+    Timeout { host: String },
+
+    #[error("{host} answered with error {status}")]
+    Status { host: String, status: u16 },
+
+    #[error("{0}")]
     Http(String),
 
-    #[error("core error: {0}")]
+    #[error("{0}")]
     Core(#[source] Box<yafa_core::YafaError>),
 
-    #[error("JSON error: {0}")]
+    #[error("unexpected data format: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("I/O error{}: {source}", path.as_ref().map(|p| format!(" at '{}'", p.display())).unwrap_or_default())]
+    #[error("file error{}: {source}", path.as_ref().map(|p| format!(" at '{}'", p.display())).unwrap_or_default())]
     Io {
         path: Option<PathBuf>,
         #[source]
         source: std::io::Error,
     },
 
-    #[error("parse error: {0}")]
+    #[error("{0}")]
     Parse(String),
 
     #[error("invalid URL: {0}")]

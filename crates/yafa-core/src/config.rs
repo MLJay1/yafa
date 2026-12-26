@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, YafaError};
 use crate::fsutil::write_atomic;
-use crate::model::{FormatPreference, LicenseKind, ParsedFontMetadata, normalize_tag};
+use crate::model::{
+    FormatPreference, LicenseKind, NerdFontVariant, ParsedFontMetadata, normalize_tag,
+};
 use crate::paths::default_library_root;
 
 const CURRENT_SCHEMA_VERSION: u32 = 1;
@@ -91,6 +93,9 @@ pub struct UserPreferences {
     pub sample_text: Option<String>,
     #[serde(default)]
     pub disabled_providers: BTreeSet<String>,
+    /// Nerd Fonts builds to install in addition to the standard one.
+    #[serde(default)]
+    pub nerd_font_extras: BTreeSet<NerdFontVariant>,
 }
 
 fn default_true() -> bool {
@@ -114,6 +119,7 @@ impl Default for UserPreferences {
             preview_cache_max_mb: default_preview_cache_max_mb(),
             sample_text: None,
             disabled_providers: BTreeSet::new(),
+            nerd_font_extras: BTreeSet::new(),
         }
     }
 }

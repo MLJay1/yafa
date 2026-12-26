@@ -5,13 +5,18 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+futures-util.workspace = true
+lzma-rust2.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+wuff.workspace = true
 yafa-core.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+lzma-rust2 = { workspace = true, features = ["encoder"] }
 zip.workspace = true

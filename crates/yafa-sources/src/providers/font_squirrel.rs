@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use yafa_core::{FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
 
-use crate::error::{Result, SourceError};
+use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
 use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
+use crate::providers::parse_items;
 
 pub const DEFAULT_FONT_SQUIRREL_API_URL: &str = "https://www.fontsquirrel.com/api/fontlist/all";
 
@@ -55,12 +56,7 @@ impl FontProvider for FontSquirrelProvider {
             if resp.status == 304 {
                 return Ok(ProviderFetchResult::NotModified);
             }
-            if resp.status != 200 {
-                return Err(SourceError::Http(format!(
-                    "Font Squirrel API returned HTTP {}",
-                    resp.status
-                )));
-            }
+            let resp = resp.require_ok(&self.api_url)?;
 
             let raw = String::from_utf8_lossy(&resp.body);
             let entries = parse_font_squirrel_json(&raw)?;
@@ -88,7 +84,7 @@ struct SqFont {
 
 /// Parses the Font Squirrel `/api/fontlist/all` JSON array.
 pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
-    let items: Vec<SqFont> = serde_json::from_str(raw)?;
+    let items: Vec<SqFont> = parse_items(serde_json::from_str(raw)?)?;
     let mut entries = Vec::with_capacity(items.len());
 
     for item in items {
@@ -144,6 +140,7 @@ pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             tags,
             tag_weights: BTreeMap::new(),
             popularity_score: None,
+            missing_charsets: Vec::new(),
             date_added: None,
         });
     }

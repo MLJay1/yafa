@@ -3,20 +3,23 @@ use std::collections::HashMap;
 use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Id, button, column, container, image, mouse_area, opaque, row, scrollable, slider, space,
-    stack, text, text_input,
+    Id, button, column, container, image, mouse_area, opaque, progress_bar, row, scrollable,
+    slider, space, stack, text, text_input,
 };
-use iced::{Alignment, Background, Color, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding};
 use yafa_core::{
     ActiveMode, ActiveSelection, FormatPreference, IssueSeverity, LibraryProblem, LicenseKind,
+    NerdFontVariant,
 };
 use yafa_os::SystemFontOrigin;
-use yafa_sources::{ALL_PROVIDERS, LocalStatus, ProviderTagSupport};
+use yafa_sources::{ALL_PROVIDERS, LocalStatus, ProviderKind, ProviderTagSupport};
 
+use crate::installs::{InstallJob, plural};
 use crate::library::describe_problem;
 use crate::state::{
     AppState, CanvasTheme, CardPreviewState, DrawerState, FontCardItem, MAX_FONT_SIZE_PX,
-    MIN_FONT_SIZE_PX, Message, NavView, SamplePreset, Screen, SortOrder, SystemOriginFilter,
+    MIN_FONT_SIZE_PX, Message, NavView, PreviewFont, SamplePreset, Screen, SortOrder,
+    SystemOriginFilter,
 };
 use crate::theme::{
     ACTIVE_GREEN, BG_BASE, BG_ELEVATED, BG_SURFACE, CREAM, HAIRLINE, HAIRLINE_HOVER, INK_DARK,
@@ -156,6 +159,8 @@ fn view_workspace<'a>(
                 .map(|p| view_library_problem(state, p)),
         )
         .push(view_library_issues(state))
+        .push(view_provider_failures(state))
+        .push(view_installs(state))
         .push(grid)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -317,6 +322,157 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
         content = content.push(container(scrollable(list)).max_height(200));
     }
     Some(notice_panel(content, accent))
+}
+
+/// Says which online sources are missing or outdated, and why.
+fn view_provider_failures(state: &AppState) -> Option<Element<'_, Message>> {
+    if state.active_view != NavView::BrowseOnline {
+        return None;
+    }
+    let failures: Vec<_> = state.visible_provider_failures().collect();
+    let first = failures.first()?;
+
+    let mut list = column![].spacing(4);
+    if failures.iter().all(|f| f.reason == first.reason) && failures.len() > 1 {
+        let names: Vec<_> = failures
+            .iter()
+            .map(|f| provider_name(&f.provider_id))
+            .collect();
+        list = list.push(failure_line(names.join(", "), &first.reason));
+    } else {
+        for failure in &failures {
+            list = list.push(failure_line(
+                provider_name(&failure.provider_id),
+                &failure.reason,
+            ));
+        }
+    }
+    let title = match failures.len() {
+        1 => "One online source could not be refreshed".to_string(),
+        n => format!("{n} online sources could not be refreshed"),
+    };
+
+    Some(notice_panel(
+        row![
+            column![text(title).size(12).color(WARN_AMBER), list]
+                .spacing(6)
+                .width(Length::Fill),
+            small_btn(
+                if state.is_syncing_catalog {
+                    "Retrying…"
+                } else {
+                    "Retry"
+                },
+                Message::RetryFailedProviders,
+                true
+            ),
+            small_btn("Dismiss", Message::DismissProviderFailures, false),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        WARN_AMBER,
+    ))
+}
+
+fn failure_line<'a>(who: String, reason: &'a str) -> Element<'a, Message> {
+    text(format!("{who}: {reason}."))
+        .size(12)
+        .color(TEXT_MUTED)
+        .into()
+}
+
+fn provider_name(id: &str) -> String {
+    ProviderKind::from_id(id).display_name().to_string()
+}
+
+/// Running and failed installs.
+fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
+    if state.installs.is_empty() {
+        return None;
+    }
+    // Leaves room for the scrollbar once there are more jobs than fit.
+    let scrollbar_room = if state.installs.len() > 3 { 14 } else { 0 };
+    let mut list = column![]
+        .spacing(8)
+        .padding(Padding::ZERO.right(scrollbar_room));
+    for job in &state.installs {
+        list = list.push(view_install_job(job));
+    }
+    let accent = if state.installs.iter().any(|job| !job.is_running()) {
+        WARN_AMBER
+    } else {
+        HAIRLINE
+    };
+    Some(notice_panel(
+        container(scrollable(list)).max_height(124),
+        accent,
+    ))
+}
+
+fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
+    let line = row![].spacing(12).align_y(Alignment::Center);
+    if !job.is_running() {
+        return line
+            .push(
+                column![
+                    text(format!("{} was not installed", job.name))
+                        .size(12)
+                        .color(WARN_AMBER),
+                    text(job.detail()).size(12).color(TEXT_MUTED),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            )
+            .push(small_btn(
+                "Retry",
+                Message::RetryInstall(job.slug.clone()),
+                true,
+            ))
+            .push(small_btn(
+                "Dismiss",
+                Message::DismissInstall(job.slug.clone()),
+                false,
+            ))
+            .into();
+    }
+
+    let line = line
+        .push(
+            text(truncate_label(&job.name, 34))
+                .size(12)
+                .color(TEXT_PRIMARY)
+                .wrapping(Wrapping::None)
+                .width(Length::Fixed(230.0)),
+        )
+        .push(
+            progress_bar(0.0..=1.0, job.fraction().unwrap_or(0.0))
+                .length(Length::Fill)
+                .girth(Length::Fixed(4.0))
+                .style(|_| progress_bar::Style {
+                    background: Background::Color(HAIRLINE),
+                    bar: Background::Color(CREAM),
+                    border: Border::default(),
+                }),
+        )
+        .push(
+            text(job.detail())
+                .size(12)
+                .color(TEXT_MUTED)
+                .wrapping(Wrapping::None)
+                .width(Length::Fixed(130.0)),
+        );
+    let action: Element<'_, Message> = if job.can_cancel() {
+        small_btn("Cancel", Message::CancelInstall(job.slug.clone()), false)
+    } else {
+        space::horizontal().into()
+    };
+    line.push(
+        container(action)
+            .width(Length::Fixed(72.0))
+            .height(Length::Fixed(26.0))
+            .align_x(Alignment::End),
+    )
+    .into()
 }
 
 fn notice_panel<'a>(
@@ -1268,18 +1424,15 @@ fn view_card<'a>(
     .on_press(Message::ToggleFavorite(card.slug.clone()))
     .style(transparent_btn_style());
 
-    let mut right_meta = row![
-        text(format!(
-            "{} style{}",
-            card.style_count,
-            if card.style_count == 1 { "" } else { "s" }
-        ))
-        .size(11)
-        .color(meta_color)
-        .wrapping(Wrapping::None),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+    let mut right_meta = row![].spacing(10).align_y(Alignment::Center);
+    if card.style_count > 0 {
+        right_meta = right_meta.push(
+            text(plural(card.style_count, "style"))
+                .size(11)
+                .color(meta_color)
+                .wrapping(Wrapping::None),
+        );
+    }
     if card.is_variable {
         right_meta = right_meta.push(
             text("Variable")
@@ -1321,24 +1474,22 @@ fn view_card<'a>(
     .on_press(Message::OpenDrawer(card.id.clone()))
     .interaction(Interaction::Pointer);
 
-    let has_preview_source = card.local_preview_path.is_some() || card.online_preview_url.is_some();
-    let preview_content: Element<'a, Message> = if let Some(handle) = cached_handle {
+    let preview_note = preview_note(state, card.font().as_ref());
+    let preview_content: Element<'a, Message> = if let Some(note) = preview_note {
+        column![
+            text(state.display_text_for_card(&card.name))
+                .size((state.font_size_px * 0.64).clamp(15.0, 44.0))
+                .color(TEXT_MUTED),
+            text(note).size(10).color(TEXT_MUTED),
+        ]
+        .spacing(4)
+        .into()
+    } else if let Some(handle) = cached_handle {
         image(handle.clone())
             .height(Length::Fixed((preview_h - 4.0).max(20.0)))
             .width(Length::Fill)
             .content_fit(ContentFit::ScaleDown)
             .into()
-    } else if !has_preview_source {
-        column![
-            text(state.display_text_for_card(&card.name))
-                .size((state.font_size_px * 0.64).clamp(15.0, 44.0))
-                .color(TEXT_MUTED),
-            text("No live preview — install to render typeface")
-                .size(10)
-                .color(TEXT_MUTED),
-        ]
-        .spacing(4)
-        .into()
     } else {
         text(state.display_text_for_card(&card.name))
             .size((state.font_size_px * 0.72).clamp(16.0, 56.0))
@@ -1369,10 +1520,10 @@ fn view_card<'a>(
         ),
     };
 
-    let is_installing = state.installing_slugs.contains(&card.slug);
+    let install = state.install_job(&card.slug).filter(|job| job.is_running());
 
     // Fixed-height, single-line action button so state changes never shift card layout.
-    let action_btn = build_card_action(card, is_installing, is_hovered, meta_color);
+    let action_btn = build_card_action(card, install, is_hovered, meta_color);
 
     let footer_row = row![
         text(foundry_text)
@@ -1406,6 +1557,21 @@ fn view_card<'a>(
         .into()
 }
 
+/// Why there is no picture of a font, if that won't change by waiting.
+fn preview_note(state: &AppState, font: Option<&PreviewFont>) -> Option<&'static str> {
+    if font.is_none() {
+        Some(if state.active_view == NavView::BrowseOnline {
+            "No preview before installing"
+        } else {
+            "No preview available"
+        })
+    } else if state.is_preview_failed(font) {
+        Some("Preview unavailable")
+    } else {
+        None
+    }
+}
+
 /// Marks fonts that may not be free for commercial work. OS fonts carry no license data.
 fn license_warning<'a>(card: &FontCardItem) -> Option<Element<'a, Message>> {
     let label = match card.license {
@@ -1425,7 +1591,7 @@ fn license_warning<'a>(card: &FontCardItem) -> Option<Element<'a, Message>> {
 
 fn build_card_action<'a>(
     card: &'a FontCardItem,
-    is_installing: bool,
+    install: Option<&InstallJob>,
     is_hovered: bool,
     meta_color: Color,
 ) -> Element<'a, Message> {
@@ -1446,13 +1612,12 @@ fn build_card_action<'a>(
             .into()
         }
         (NavView::BrowseOnline, LocalStatus::NotInstalled) => button(
-            text(if is_installing {
-                "Installing…"
-            } else {
-                "Install"
+            text(match install {
+                Some(job) => job.button_label(),
+                None => "Install".to_string(),
             })
             .size(11)
-            .color(if is_installing || is_hovered {
+            .color(if install.is_some() || is_hovered {
                 CREAM
             } else {
                 TEXT_MUTED
@@ -1461,7 +1626,11 @@ fn build_card_action<'a>(
         )
         .height(Length::Fixed(22.0))
         .padding([2, 8])
-        .on_press(Message::InstallOnlineFamily(card.slug.clone()))
+        .on_press_maybe(
+            install
+                .is_none()
+                .then(|| Message::InstallOnlineFamily(card.slug.clone())),
+        )
         .style(card_action_btn_style(CREAM))
         .into(),
         (_, LocalStatus::Active) => button(
@@ -1545,22 +1714,27 @@ fn view_compact_row<'a>(
     .on_press(Message::OpenDrawer(card.id.clone()))
     .interaction(Interaction::Pointer);
 
-    let has_preview_source = card.local_preview_path.is_some() || card.online_preview_url.is_some();
-    let preview_content: Element<'a, Message> = if let Some(handle) = cached_handle {
+    let preview_note = preview_note(state, card.font().as_ref());
+    let preview_content: Element<'a, Message> = if let Some(note) = preview_note {
+        row![
+            text(state.display_text_for_card(&card.name))
+                .size(14)
+                .color(TEXT_MUTED)
+                .wrapping(Wrapping::None),
+            text(note)
+                .size(10)
+                .color(TEXT_MUTED)
+                .wrapping(Wrapping::None),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+    } else if let Some(handle) = cached_handle {
         image(handle.clone())
             .height(Length::Fixed(specimen_h))
             .width(Length::Shrink)
             .content_fit(ContentFit::ScaleDown)
             .into()
-    } else if !has_preview_source {
-        text(format!(
-            "{}  (no live preview)",
-            state.display_text_for_card(&card.name)
-        ))
-        .size(14)
-        .color(TEXT_MUTED)
-        .wrapping(Wrapping::None)
-        .into()
     } else {
         text(state.display_text_for_card(&card.name))
             .size(state.effective_render_font_size().clamp(15.0, 26.0))
@@ -1582,18 +1756,15 @@ fn view_compact_row<'a>(
     .on_press(Message::ActivateCardPreview(card.id.clone()))
     .interaction(Interaction::Text);
 
-    let style_txt = if card.is_variable {
-        format!("{} · Var", card.style_count)
-    } else {
-        format!(
-            "{} style{}",
-            card.style_count,
-            if card.style_count == 1 { "" } else { "s" }
-        )
+    let style_txt = match (card.style_count, card.is_variable) {
+        (0, true) => "Variable".to_string(),
+        (0, false) => String::new(),
+        (count, true) => format!("{count} · Var"),
+        (count, false) => plural(count, "style"),
     };
 
-    let is_installing = state.installing_slugs.contains(&card.slug);
-    let action_btn = build_card_action(card, is_installing, is_hovered, meta_color);
+    let install = state.install_job(&card.slug).filter(|job| job.is_running());
+    let action_btn = build_card_action(card, install, is_hovered, meta_color);
 
     let right_meta = row![
         container(license_warning(card).unwrap_or_else(|| space::horizontal().width(0).into())),
@@ -1661,23 +1832,26 @@ fn view_active_compact_preview_row<'a>(
         .width(Length::Fixed(185.0))
         .style(inline_preview_input_style(state.canvas_theme));
 
-    let rendered_specimen: Element<'a, Message> = if let Some(h) = handle {
-        image(h.clone())
-            .height(Length::Fixed(specimen_h))
-            .width(Length::Shrink)
-            .content_fit(ContentFit::ScaleDown)
-            .into()
-    } else {
-        text(if preview.text.trim().is_empty() {
-            &preview.font_name
+    let rendered_specimen: Element<'a, Message> =
+        if let Some(note) = preview_note(state, preview.font().as_ref()) {
+            text(note).size(12).color(TEXT_MUTED).into()
+        } else if let Some(h) = handle {
+            image(h.clone())
+                .height(Length::Fixed(specimen_h))
+                .width(Length::Shrink)
+                .content_fit(ContentFit::ScaleDown)
+                .into()
         } else {
-            &preview.text
-        })
-        .size(state.effective_render_font_size().clamp(15.0, 26.0))
-        .color(fg)
-        .wrapping(Wrapping::None)
-        .into()
-    };
+            text(if preview.text.trim().is_empty() {
+                &preview.font_name
+            } else {
+                &preview.text
+            })
+            .size(state.effective_render_font_size().clamp(15.0, 26.0))
+            .color(fg)
+            .wrapping(Wrapping::None)
+            .into()
+        };
 
     let mut controls = row![].spacing(8).align_y(Alignment::Center);
     if preview.styles.len() > 1 {
@@ -1697,7 +1871,7 @@ fn view_active_compact_preview_row<'a>(
             .style(transparent_btn_style()),
         );
     }
-    if let Some((min_w, cur_w, max_w)) = preview.weight_axis {
+    if let Some((min_w, cur_w, max_w)) = preview.weight_slider() {
         controls = controls.push(
             slider(min_w..=max_w, cur_w, Message::CardPreviewWeightChanged)
                 .step(1.0_f32)
@@ -1799,7 +1973,7 @@ fn view_active_preview_card<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
 
-    if let Some((min_w, cur_w, max_w)) = preview.weight_axis {
+    if let Some((min_w, cur_w, max_w)) = preview.weight_slider() {
         top_bar = top_bar.push(
             row![
                 text("Weight").size(11).color(fg).wrapping(Wrapping::None),
@@ -1826,22 +2000,25 @@ fn view_active_preview_card<'a>(
     );
 
     let specimen_img_h = (preview_h - 30.0).max(20.0);
-    let rendered_specimen: Element<'a, Message> = if let Some(h) = handle {
-        image(h.clone())
-            .height(Length::Fixed(specimen_img_h))
-            .width(Length::Fill)
-            .content_fit(ContentFit::ScaleDown)
-            .into()
-    } else {
-        text(if preview.text.trim().is_empty() {
-            &preview.font_name
+    let rendered_specimen: Element<'a, Message> =
+        if let Some(note) = preview_note(state, preview.font().as_ref()) {
+            text(note).size(12).color(TEXT_MUTED).into()
+        } else if let Some(h) = handle {
+            image(h.clone())
+                .height(Length::Fixed(specimen_img_h))
+                .width(Length::Fill)
+                .content_fit(ContentFit::ScaleDown)
+                .into()
         } else {
-            &preview.text
-        })
-        .size((state.font_size_px * 0.65).clamp(15.0, 44.0))
-        .color(fg)
-        .into()
-    };
+            text(if preview.text.trim().is_empty() {
+                &preview.font_name
+            } else {
+                &preview.text
+            })
+            .size((state.font_size_px * 0.65).clamp(15.0, 44.0))
+            .color(fg)
+            .into()
+        };
 
     let live_input = text_input("Type your own text…", &preview.text)
         .id(input_id.clone())
@@ -1922,7 +2099,9 @@ fn view_overview_modal<'a>(
 ) -> Element<'a, Message> {
     let is_fav = state.yafa_state.favorites.contains(&drawer.slug);
     let is_active = state.yafa_state.active.contains_key(&drawer.slug);
-    let is_installing = state.installing_slugs.contains(&drawer.slug);
+    let install = state
+        .install_job(&drawer.slug)
+        .filter(|job| job.is_running());
     let foundry_label = drawer
         .foundry
         .as_deref()
@@ -2033,7 +2212,7 @@ fn view_overview_modal<'a>(
             .style(ghost_btn_style(false)),
         );
     } else if drawer.source_view == NavView::System {
-        if let Some(sys_path) = drawer.effective_local_path() {
+        if let Some(sys_path) = drawer.local_font_path() {
             header_actions = header_actions.push(
                 button(
                     container(
@@ -2058,10 +2237,9 @@ fn view_overview_modal<'a>(
         header_actions = header_actions.push(
             button(
                 container(
-                    text(if is_installing {
-                        "Installing…"
-                    } else {
-                        "Install Family"
+                    text(match install {
+                        Some(job) => job.button_label(),
+                        None => "Install Family".to_string(),
                     })
                     .size(12)
                     .color(INK_DARK)
@@ -2075,7 +2253,11 @@ fn view_overview_modal<'a>(
             .width(Length::Fixed(122.0))
             .height(Length::Fixed(34.0))
             .padding(0)
-            .on_press(Message::InstallOnlineFamily(drawer.slug.clone()))
+            .on_press_maybe(
+                install
+                    .is_none()
+                    .then(|| Message::InstallOnlineFamily(drawer.slug.clone())),
+            )
             .style(cream_btn_style()),
         );
     }
@@ -2139,21 +2321,24 @@ fn view_overview_modal<'a>(
         CanvasTheme::Dark => BG_BASE,
         CanvasTheme::Light => PAPER_LIGHT,
     };
-    let preview: Element<'a, Message> = if let Some(handle) = drawer_handle {
-        image(handle.clone())
-            .width(Length::Fill)
-            .height(Length::Fixed(140.0))
-            .content_fit(ContentFit::ScaleDown)
-            .into()
-    } else {
-        text(&drawer.modal_text)
-            .size(drawer.modal_size_px.clamp(22.0, 64.0))
-            .color(match state.canvas_theme {
-                CanvasTheme::Dark => TEXT_PRIMARY,
-                CanvasTheme::Light => INK_DARK,
-            })
-            .into()
-    };
+    let preview: Element<'a, Message> =
+        if let Some(note) = preview_note(state, drawer.font().as_ref()) {
+            text(note).size(14).color(TEXT_MUTED).into()
+        } else if let Some(handle) = drawer_handle {
+            image(handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fixed(140.0))
+                .content_fit(ContentFit::ScaleDown)
+                .into()
+        } else {
+            text(&drawer.modal_text)
+                .size(drawer.modal_size_px.clamp(22.0, 64.0))
+                .color(match state.canvas_theme {
+                    CanvasTheme::Dark => TEXT_PRIMARY,
+                    CanvasTheme::Light => INK_DARK,
+                })
+                .into()
+        };
 
     let specimen_section = column![
         container(preview)
@@ -2341,70 +2526,74 @@ fn view_overview_modal<'a>(
                     Some(ActiveSelection::Files(set)) => set.contains(&file.filename),
                     None => false,
                 };
-                styles_section = styles_section.push(
-                    container(
-                        row![
-                            button(
-                                row![
-                                    text(&file.subfamily).size(13).color(if is_selected {
-                                        CREAM
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }),
-                                    text(format!(
-                                        "{} · {}",
-                                        file.weight,
-                                        file.format.as_str().to_uppercase()
-                                    ))
-                                    .size(11)
-                                    .color(TEXT_MUTED),
-                                ]
-                                .spacing(10)
-                                .align_y(Alignment::Center),
-                            )
-                            .width(Length::Fill)
-                            .padding([4, 6])
-                            .on_press(Message::SelectModalStyle(idx))
-                            .style(transparent_btn_style()),
-                            button(
-                                container(
-                                    text(if file_active { "Active" } else { "Off" })
+                styles_section =
+                    styles_section.push(
+                        container(
+                            row![
+                                button(
+                                    row![
+                                        text(
+                                            drawer
+                                                .styles
+                                                .get(idx)
+                                                .map_or(&file.subfamily, |style| &style.label),
+                                        )
+                                        .size(13)
+                                        .color(if is_selected { CREAM } else { TEXT_PRIMARY }),
+                                        text(format!(
+                                            "{} · {}",
+                                            file.weight,
+                                            file.format.as_str().to_uppercase()
+                                        ))
                                         .size(11)
-                                        .color(if file_active {
-                                            ACTIVE_GREEN
-                                        } else {
-                                            TEXT_MUTED
-                                        })
-                                        .wrapping(Wrapping::None),
+                                        .color(TEXT_MUTED),
+                                    ]
+                                    .spacing(10)
+                                    .align_y(Alignment::Center),
                                 )
                                 .width(Length::Fill)
-                                .height(Length::Fill)
-                                .center_x(Length::Fill)
-                                .center_y(Length::Fill),
-                            )
-                            .width(Length::Fixed(64.0))
-                            .height(Length::Fixed(26.0))
-                            .padding(0)
-                            .on_press(Message::ToggleFileActive {
-                                slug: drawer.slug.clone(),
-                                filename: file.filename.clone(),
-                            })
-                            .style(ghost_btn_style(false)),
-                        ]
-                        .spacing(12)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([8, 12])
-                    .style(move |_| container::Style {
-                        background: Some(Background::Color(if is_selected {
-                            BG_ELEVATED
-                        } else {
-                            BG_BASE
-                        })),
-                        border: hairline_border(if is_selected { CREAM } else { HAIRLINE }),
-                        ..Default::default()
-                    }),
-                );
+                                .padding([4, 6])
+                                .on_press(Message::SelectModalStyle(idx))
+                                .style(transparent_btn_style()),
+                                button(
+                                    container(
+                                        text(if file_active { "Active" } else { "Off" })
+                                            .size(11)
+                                            .color(if file_active {
+                                                ACTIVE_GREEN
+                                            } else {
+                                                TEXT_MUTED
+                                            })
+                                            .wrapping(Wrapping::None),
+                                    )
+                                    .width(Length::Fill)
+                                    .height(Length::Fill)
+                                    .center_x(Length::Fill)
+                                    .center_y(Length::Fill),
+                                )
+                                .width(Length::Fixed(64.0))
+                                .height(Length::Fixed(26.0))
+                                .padding(0)
+                                .on_press(Message::ToggleFileActive {
+                                    slug: drawer.slug.clone(),
+                                    filename: file.filename.clone(),
+                                })
+                                .style(ghost_btn_style(false)),
+                            ]
+                            .spacing(12)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding([8, 12])
+                        .style(move |_| container::Style {
+                            background: Some(Background::Color(if is_selected {
+                                BG_ELEVATED
+                            } else {
+                                BG_BASE
+                            })),
+                            border: hairline_border(if is_selected { CREAM } else { HAIRLINE }),
+                            ..Default::default()
+                        }),
+                    );
             }
         } else {
             for (chunk_idx, chunk) in drawer.styles.chunks(4).enumerate() {
@@ -2525,7 +2714,7 @@ fn view_overview_modal<'a>(
     }
 
     if drawer.source_view == NavView::System
-        && let Some(sys_path) = drawer.effective_local_path()
+        && let Some(sys_path) = drawer.local_font_path()
     {
         let path_str = sys_path.to_string_lossy().into_owned();
         left_meta = left_meta.push(
@@ -2546,6 +2735,21 @@ fn view_overview_modal<'a>(
         && foundry != designer
     {
         left_meta = left_meta.push(meta_kv("DESIGNER", designer));
+    }
+
+    if !drawer.is_installed
+        && let Some(offer) = drawer.selected_offer()
+        && !offer.missing_charsets.is_empty()
+    {
+        left_meta = left_meta.push(
+            text(format!(
+                "{} offers this font without: {}.",
+                offer.provider.display_name(),
+                offer.missing_charsets.join(", ")
+            ))
+            .size(12)
+            .color(WARN_AMBER),
+        );
     }
 
     if drawer.offers.len() > 1 {
@@ -2928,6 +3132,7 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
             border: hairline_border(HAIRLINE),
             ..Default::default()
         }),
+        view_nerd_font_setting(state),
     ]
     .spacing(10);
 
@@ -2947,6 +3152,10 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
             ProviderTagSupport::Curated => ("Curated tags", CREAM),
             ProviderTagSupport::CategoryOnly => ("Category only — no mood tags", WARN_AMBER),
         };
+
+        let failure = state
+            .visible_provider_failures()
+            .find(|failure| failure.provider_id == info.id);
 
         providers_col = providers_col.push(
             container(
@@ -2989,6 +3198,11 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                     ],
                     text(info.tag_support_note).size(11).color(TEXT_MUTED),
                 ]
+                .push(failure.map(|failure| {
+                    text(format!("Last refresh failed: {}.", failure.reason))
+                        .size(11)
+                        .color(WARN_AMBER)
+                }))
                 .spacing(6),
             )
             .width(Length::Fill)
@@ -3085,6 +3299,60 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         )
         .on_press(Message::ToggleSettings),
     )
+}
+
+/// Chooses which Nerd Fonts builds are installed besides the standard one.
+fn view_nerd_font_setting(state: &AppState) -> Element<'_, Message> {
+    let extras = &state.yafa_state.preferences.nerd_font_extras;
+    let toggle = |label: &'static str, variant: NerdFontVariant| {
+        let on = extras.contains(&variant);
+        button(
+            container(
+                text(label)
+                    .size(11)
+                    .color(if on { INK_DARK } else { TEXT_MUTED })
+                    .wrapping(Wrapping::None),
+            )
+            .center(Length::Fill),
+        )
+        .width(Length::Fixed(68.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .on_press(Message::ToggleNerdFontExtra(variant))
+        .style(move |_, _| button::Style {
+            background: Some(Background::Color(if on { CREAM } else { BG_BASE })),
+            text_color: if on { INK_DARK } else { TEXT_MUTED },
+            border: subtle_border(if on { CREAM } else { HAIRLINE }),
+            ..Default::default()
+        })
+    };
+
+    container(
+        column![
+            row![
+                text("Extra Nerd Fonts builds").size(14).color(TEXT_PRIMARY),
+                space::horizontal(),
+                row![
+                    toggle("Mono", NerdFontVariant::Mono),
+                    toggle("Propo", NerdFontVariant::Propo),
+                ]
+                .spacing(6),
+            ]
+            .align_y(Alignment::Center),
+            text("The standard build is always installed. Mono squeezes icons into one character cell, Propo gives them their natural width.")
+                .size(11)
+                .color(TEXT_MUTED),
+        ]
+        .spacing(6),
+    )
+    .width(Length::Fill)
+    .padding(14)
+    .style(|_| container::Style {
+        background: Some(Background::Color(BG_BASE)),
+        border: hairline_border(HAIRLINE),
+        ..Default::default()
+    })
+    .into()
 }
 
 fn section_divider<'a>() -> Element<'a, Message> {

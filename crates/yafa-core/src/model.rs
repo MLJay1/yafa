@@ -142,6 +142,17 @@ pub enum FormatPreference {
     StaticPreferred,
 }
 
+/// Optional Nerd Fonts builds. They hold the same letters as the standard build and differ only
+/// in how wide the icons are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NerdFontVariant {
+    /// Icons squeezed to one character cell, for strict terminals.
+    Mono,
+    /// Proportional icons, for text outside the terminal.
+    Propo,
+}
+
 /// Variable font axis descriptor parsed from OpenType `fvar`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AxisInfo {

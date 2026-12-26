@@ -3,10 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
 
-use crate::error::{Result, SourceError};
+use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
 use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
+use crate::preview_cache::{VARIABLE_FRAGMENT, VARIABLE_ITALIC_FRAGMENT};
 use crate::provider::{FontProvider, ProviderFetchResult};
+use crate::providers::parse_items;
 
 pub const DEFAULT_GOOGLE_METADATA_URL: &str = "https://fonts.google.com/metadata/fonts";
 pub const DEFAULT_GOOGLE_TAGS_CSV_URL: &str =
@@ -60,12 +62,7 @@ impl FontProvider for GoogleFontsProvider {
             if meta_resp.status == 304 {
                 return Ok(ProviderFetchResult::NotModified);
             }
-            if meta_resp.status != 200 {
-                return Err(SourceError::Http(format!(
-                    "Google Fonts metadata returned HTTP {}",
-                    meta_resp.status
-                )));
-            }
+            let meta_resp = meta_resp.require_ok(&self.metadata_url)?;
 
             let raw_meta = String::from_utf8_lossy(&meta_resp.body);
             let mut entries = parse_metadata_json(&raw_meta)?;
@@ -108,7 +105,7 @@ impl FontProvider for GoogleFontsProvider {
 #[derive(Debug, Deserialize)]
 struct GfMetadataRoot {
     #[serde(rename = "familyMetadataList", default)]
-    family_metadata_list: Vec<GfFamily>,
+    family_metadata_list: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,7 +154,7 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
     let parsed: GfMetadataRoot = serde_json::from_str(json_body)?;
 
     let mut entries = Vec::with_capacity(parsed.family_metadata_list.len());
-    for fam in parsed.family_metadata_list {
+    for fam in parse_items::<GfFamily>(parsed.family_metadata_list)? {
         let slug = slugify_family(&fam.family);
         let designer = if fam.designers.is_empty() {
             None
@@ -211,7 +208,7 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
 
         let encoded_family = encode_query_component(&fam.family);
 
-        let styles: Vec<CatalogStyle> = fam
+        let mut styles: Vec<CatalogStyle> = fam
             .fonts
             .keys()
             .map(|key| {
@@ -236,7 +233,8 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                         FontStyle::Normal
                     },
                     format: FontFormat::Ttf,
-                    is_variable,
+                    // Google's stylesheets serve one fixed weight each.
+                    is_variable: false,
                     download_url: Some(style_preview_url),
                 }
             })
@@ -254,16 +252,42 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
                 LicenseKind::Unknown
             });
 
-        // Google Fonts' real downloadable manifest endpoint (the legacy /download?family= returns HTML).
-        let download_url = Some(format!(
-            "https://fonts.google.com/download/list?family={encoded_family}"
-        ));
+        // The legacy `/download?family=` address returns HTML.
+        let download_url =
+            format!("https://fonts.google.com/download/list?family={encoded_family}");
         let homepage_url = Some(format!(
             "https://fonts.google.com/specimen/{encoded_family}"
         ));
-        let preview_font_url = Some(format!(
-            "https://fonts.googleapis.com/css2?family={encoded_family}"
-        ));
+        // The address without a weight only works for families that have a regular one.
+        let preview_font_url = styles
+            .iter()
+            .min_by_key(|s| (s.style != FontStyle::Normal, s.weight.abs_diff(400)))
+            .and_then(|s| s.download_url.clone());
+
+        // Only the download list leads to the variable font itself.
+        if is_variable {
+            let mut variable_style = |name: &str, style, fragment| {
+                styles.push(CatalogStyle {
+                    name: name.to_string(),
+                    weight: 400,
+                    style,
+                    format: FontFormat::Ttf,
+                    is_variable: true,
+                    download_url: Some(format!("{download_url}{fragment}")),
+                });
+            };
+            let has = |italic| fam.fonts.keys().any(|key| key.ends_with('i') == italic);
+            if has(false) {
+                variable_style("Variable", FontStyle::Normal, VARIABLE_FRAGMENT);
+            }
+            if has(true) {
+                variable_style(
+                    "Variable Italic",
+                    FontStyle::Italic,
+                    VARIABLE_ITALIC_FRAGMENT,
+                );
+            }
+        }
         let popularity_score = fam
             .popularity
             .map(|rank| 1_000_000.0 / (rank.max(1) as f64));
@@ -281,11 +305,12 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             is_variable,
             axes,
             styles,
-            download_url,
+            download_url: Some(download_url),
             preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),
             popularity_score,
+            missing_charsets: Vec::new(),
             date_added: fam.date_added.filter(|s| !s.trim().is_empty()),
         });
     }

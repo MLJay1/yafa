@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use yafa_core::{FamilySummary, LicenseKind, YafaState};
 use yafa_sources::{
-    CatalogEntry, CatalogFilter, LocalStatus, ProviderKind, designers_similar, filter_catalog,
-    merge_catalog_entries,
+    CatalogEntry, CatalogFilter, LocalStatus, ProviderKind, filter_catalog, merge_catalog_entries,
 };
 
 fn entry(
@@ -34,6 +33,7 @@ fn entry(
         tag_weights: BTreeMap::new(),
         popularity_score: None,
         date_added: None,
+        missing_charsets: Vec::new(),
     }
 }
 
@@ -89,40 +89,36 @@ fn merges_duplicates_by_priority_and_preserves_alternatives() {
 }
 
 #[test]
-fn avoids_false_merge_when_designers_differ() {
-    assert!(designers_similar(
-        Some("Indian Type Foundry"),
-        Some("Indian Foundry")
-    ));
-    assert!(!designers_similar(
-        Some("Studio North"),
-        Some("Pacific Letterpress")
-    ));
-
-    let entries = vec![
+fn merges_across_providers_by_name_but_not_within_one_provider() {
+    let font = |provider, designer| {
         entry(
-            ProviderKind::GoogleFonts,
+            provider,
             "Aurora",
             "aurora",
-            Some("Studio North"),
-            true,
+            Some(designer),
+            false,
             LicenseKind::Ofl,
             &["serif"],
-        ),
-        entry(
-            ProviderKind::FontSquirrel,
-            "Aurora",
-            "aurora",
-            Some("Pacific Letterpress"),
-            false,
-            LicenseKind::CommercialFree,
-            &["script"],
-        ),
-    ];
+        )
+    };
+    let merged = merge_catalog_entries(
+        vec![
+            font(ProviderKind::GoogleFonts, "Jane Designer"),
+            // The same font, credited to its foundry instead of its designer.
+            font(ProviderKind::FontSquirrel, "Pacific Letterpress"),
+            // A second font of this name at the same provider is a different one.
+            font(ProviderKind::FontSquirrel, "Someone Else"),
+        ],
+        &[],
+        &YafaState::default(),
+    );
 
-    let merged = merge_catalog_entries(entries, &[], &YafaState::default());
     assert_eq!(merged.len(), 2);
-    assert_ne!(merged[0].id, merged[1].id);
+    assert_eq!(merged[0].slug, "aurora");
+    assert_eq!(merged[0].primary_source.provider, ProviderKind::GoogleFonts);
+    assert_eq!(merged[0].alternative_sources.len(), 1);
+    assert_eq!(merged[1].slug, "aurora-2");
+    assert_eq!(merged[1].id, "aurora-2");
 }
 
 #[test]
