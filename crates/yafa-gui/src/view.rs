@@ -14,6 +14,10 @@ use yafa_core::{
 use yafa_os::SystemFontOrigin;
 use yafa_sources::{ALL_PROVIDERS, LocalStatus, ProviderKind, ProviderTagSupport};
 
+use crate::dialogs::{
+    view_collection_bar, view_collision_modal, view_drag_drop_overlay, view_toast_banner,
+    view_toggle_switch, view_uninstall_confirm_modal,
+};
 use crate::installs::{InstallJob, plural};
 use crate::library::describe_problem;
 use crate::state::{
@@ -22,9 +26,9 @@ use crate::state::{
     SystemOriginFilter,
 };
 use crate::theme::{
-    ACTIVE_GREEN, BG_BASE, BG_ELEVATED, BG_SURFACE, CREAM, HAIRLINE, HAIRLINE_HOVER, INK_DARK,
-    PAPER_LIGHT, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, hairline_border, slim_scrollbar_style,
-    subtle_border,
+    ACTIVE_GREEN, BG_BASE, BG_ELEVATED, BG_SURFACE, CREAM, DANGER_RED, HAIRLINE, HAIRLINE_HOVER,
+    INK_DARK, PAPER_LIGHT, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, cream_slider_style,
+    hairline_border, slim_scrollbar_style, subtle_border,
 };
 
 /// Top-level `iced` view builder.
@@ -153,6 +157,8 @@ fn view_workspace<'a>(
     );
 
     let center_pane = column![controls, meta_bar]
+        .push(view_collection_bar(state))
+        .push(view_toast_banner(state))
         .push(
             state
                 .library_problem
@@ -191,6 +197,18 @@ fn view_workspace<'a>(
 
     if state.show_settings {
         root_layers = root_layers.push(view_settings_modal(state));
+    }
+
+    if let Some(collision_modal) = view_collision_modal(state) {
+        root_layers = root_layers.push(collision_modal);
+    }
+
+    if let Some((_, name)) = &state.confirm_uninstall {
+        root_layers = root_layers.push(view_uninstall_confirm_modal(name));
+    }
+
+    if state.drag_hovered {
+        root_layers = root_layers.push(view_drag_drop_overlay());
     }
 
     root_layers.into()
@@ -606,33 +624,90 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
 
     for (name, members) in &state.yafa_state.collections {
         let is_selected = state.selected_collection.as_deref() == Some(name.as_str());
-        collections_col = collections_col.push(
-            row![
-                button(
-                    row![
-                        text(truncate_label(name, 16))
-                            .size(12)
-                            .color(if is_selected { CREAM } else { TEXT_MUTED })
-                            .wrapping(Wrapping::None),
-                        space::horizontal(),
-                        text(format!("{}", members.len()))
-                            .size(10)
-                            .color(TEXT_MUTED)
-                            .wrapping(Wrapping::None),
-                    ]
-                    .align_y(Alignment::Center),
+        let is_confirming = state.confirm_delete_collection.as_deref() == Some(name.as_str());
+        let mut col_row = row![
+            button(
+                row![
+                    text(truncate_label(name, if is_confirming { 11 } else { 15 }))
+                        .size(12)
+                        .color(if is_selected { CREAM } else { TEXT_MUTED })
+                        .wrapping(Wrapping::None),
+                    space::horizontal(),
+                    text(format!("{}", members.len()))
+                        .size(10)
+                        .color(TEXT_MUTED)
+                        .wrapping(Wrapping::None),
+                ]
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(30.0))
+            .padding([6, 10])
+            .on_press(Message::SelectCollection(Some(name.clone())))
+            .style(ghost_btn_style(is_selected)),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+
+        if is_confirming {
+            col_row = col_row
+                .push(
+                    button(
+                        container(
+                            text("✓")
+                                .size(11)
+                                .color(DANGER_RED)
+                                .wrapping(Wrapping::None),
+                        )
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                    )
+                    .width(Length::Fixed(24.0))
+                    .height(Length::Fixed(30.0))
+                    .padding(0)
+                    .on_press(Message::DeleteCollection(name.clone()))
+                    .style(move |_, status| button::Style {
+                        background: Some(Background::Color(
+                            if matches!(status, button::Status::Hovered) {
+                                DANGER_RED.scale_alpha(0.22)
+                            } else {
+                                DANGER_RED.scale_alpha(0.10)
+                            },
+                        )),
+                        text_color: DANGER_RED,
+                        border: hairline_border(DANGER_RED),
+                        ..Default::default()
+                    }),
                 )
-                .width(Length::Fill)
-                .height(Length::Fixed(30.0))
-                .padding([6, 10])
-                .on_press(Message::SelectCollection(Some(name.clone())))
-                .style(ghost_btn_style(is_selected)),
+                .push(
+                    button(
+                        container(
+                            text("×")
+                                .size(12)
+                                .color(TEXT_MUTED)
+                                .wrapping(Wrapping::None),
+                        )
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                    )
+                    .width(Length::Fixed(24.0))
+                    .height(Length::Fixed(30.0))
+                    .padding(0)
+                    .on_press(Message::AskDeleteCollection(None))
+                    .style(ghost_btn_style(false)),
+                );
+        } else {
+            col_row = col_row.push(
                 button(
                     container(
                         text("×")
                             .size(12)
                             .color(TEXT_MUTED)
-                            .wrapping(Wrapping::None)
+                            .wrapping(Wrapping::None),
                     )
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -642,12 +717,11 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                 .width(Length::Fixed(24.0))
                 .height(Length::Fixed(30.0))
                 .padding(0)
-                .on_press(Message::DeleteCollection(name.clone()))
+                .on_press(Message::AskDeleteCollection(Some(name.clone())))
                 .style(ghost_btn_style(false)),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        );
+            );
+        }
+        collections_col = collections_col.push(col_row);
     }
 
     let create_col = row![
@@ -889,7 +963,8 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             Message::FontSizeChanged
         )
         .step(1.0_f32)
-        .width(150),
+        .width(150)
+        .style(cream_slider_style),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -944,15 +1019,29 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     let preset_btn = |label: &'static str, target: SamplePreset| {
         let active = state.sample_preset == target;
         button(
-            text(label)
-                .size(12)
-                .color(if active { CREAM } else { TEXT_MUTED })
-                .wrapping(Wrapping::None),
+            container(
+                text(label)
+                    .size(11)
+                    .color(if active { INK_DARK } else { TEXT_MUTED })
+                    .wrapping(Wrapping::None),
+            )
+            .center_y(Length::Fill),
         )
-        .height(Length::Fixed(30.0))
-        .padding([6, 9])
+        .height(Length::Fixed(28.0))
+        .padding([0, 10])
         .on_press(Message::SelectSamplePreset(target))
-        .style(transparent_btn_style())
+        .style(move |_, status| button::Style {
+            background: Some(Background::Color(if active {
+                CREAM
+            } else if matches!(status, button::Status::Hovered) {
+                BG_ELEVATED
+            } else {
+                BG_BASE
+            })),
+            text_color: if active { INK_DARK } else { TEXT_MUTED },
+            border: subtle_border(if active { CREAM } else { HAIRLINE }),
+            ..Default::default()
+        })
     };
 
     let compact_active = state.compact_list;
@@ -1053,9 +1142,12 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     let row2 = container(
         row![
             sample_row,
-            preset_btn("Names", SamplePreset::Names),
-            preset_btn("Headline", SamplePreset::Headline),
-            preset_btn("Pangram", SamplePreset::Pangram),
+            row![
+                preset_btn("Names", SamplePreset::Names),
+                preset_btn("Headline", SamplePreset::Headline),
+                preset_btn("Pangram", SamplePreset::Pangram),
+            ]
+            .spacing(4),
             row![compact_btn, col_btn(1), col_btn(2), col_btn(3)].spacing(4),
             canvas_btn,
             reset_btn,
@@ -1362,7 +1454,9 @@ fn view_grid<'a>(
         let start = r * cols;
         let end = (start + cols).min(cards.len());
         let mut grid_row = row![].spacing(0).width(Length::Fill);
-        for card in &cards[start..end] {
+        for (offset, card) in cards[start..end].iter().enumerate() {
+            let card_idx = start + offset;
+            let is_focused = state.focused_card_idx == Some(card_idx);
             if state.compact_list {
                 if let Some(preview) = &state.active_preview
                     && preview.card_id == card.id
@@ -1375,8 +1469,12 @@ fn view_grid<'a>(
                         card_preview_handle.or_else(|| card_handles.get(&card.id)),
                     ));
                 } else {
-                    grid_row =
-                        grid_row.push(view_compact_row(state, card, card_handles.get(&card.id)));
+                    grid_row = grid_row.push(view_compact_row(
+                        state,
+                        card,
+                        card_handles.get(&card.id),
+                        is_focused,
+                    ));
                 }
             } else if let Some(preview) = &state.active_preview
                 && preview.card_id == card.id
@@ -1389,7 +1487,12 @@ fn view_grid<'a>(
                     card_preview_handle.or_else(|| card_handles.get(&card.id)),
                 ));
             } else {
-                grid_row = grid_row.push(view_card(state, card, card_handles.get(&card.id)));
+                grid_row = grid_row.push(view_card(
+                    state,
+                    card,
+                    card_handles.get(&card.id),
+                    is_focused,
+                ));
             }
         }
         for _ in end..start + cols {
@@ -1422,13 +1525,25 @@ fn view_card<'a>(
     state: &'a AppState,
     card: &'a FontCardItem,
     cached_handle: Option<&'a image::Handle>,
+    is_focused: bool,
 ) -> Element<'a, Message> {
     let is_hovered = state.hovered_card.as_deref() == Some(card.id.as_str());
     let card_h = state.card_height();
     let preview_h = state.preview_area_height();
 
-    let border_color = if is_hovered { HAIRLINE_HOVER } else { HAIRLINE };
-    let meta_color = if is_hovered { TEXT_PRIMARY } else { TEXT_MUTED };
+    let border_color = if is_focused {
+        CREAM
+    } else if is_hovered {
+        HAIRLINE_HOVER
+    } else {
+        HAIRLINE
+    };
+    let border_width = if is_focused { 2.0 } else { 1.0 };
+    let meta_color = if is_hovered || is_focused {
+        TEXT_PRIMARY
+    } else {
+        TEXT_MUTED
+    };
 
     let canvas_bg = match state.canvas_theme {
         CanvasTheme::Dark => BG_BASE,
@@ -1568,13 +1683,17 @@ fn view_card<'a>(
     .padding(Padding::from([14, 20]))
     .style(move |_| container::Style {
         background: Some(Background::Color(canvas_bg)),
-        border: hairline_border(border_color),
+        border: Border {
+            color: border_color,
+            width: border_width,
+            radius: 0.0.into(),
+        },
         ..Default::default()
     });
 
     mouse_area(inner)
-        .on_enter(Message::CardHovered(Some(card.id.clone())))
-        .on_exit(Message::CardHovered(None))
+        .on_enter(Message::CardHoverEnter(card.id.clone()))
+        .on_exit(Message::CardHoverExit(card.id.clone()))
         .into()
 }
 
@@ -1654,28 +1773,20 @@ fn build_card_action<'a>(
         )
         .style(card_action_btn_style(CREAM))
         .into(),
-        (_, LocalStatus::Active) => button(
-            text("Active")
-                .size(11)
-                .color(ACTIVE_GREEN)
-                .wrapping(Wrapping::None),
-        )
-        .height(Length::Fixed(22.0))
-        .padding([2, 8])
-        .on_press(Message::ToggleFamilyActive(card.slug.clone()))
-        .style(card_action_btn_style(ACTIVE_GREEN))
-        .into(),
-        _ => button(
-            text("Activate")
-                .size(11)
-                .color(if is_hovered { CREAM } else { TEXT_MUTED })
-                .wrapping(Wrapping::None),
-        )
-        .height(Length::Fixed(22.0))
-        .padding([2, 8])
-        .on_press(Message::ToggleFamilyActive(card.slug.clone()))
-        .style(card_action_btn_style(CREAM))
-        .into(),
+        (_, LocalStatus::Active) => view_toggle_switch(
+            true,
+            "Active",
+            "Off",
+            ACTIVE_GREEN,
+            Message::ToggleFamilyActive(card.slug.clone()),
+        ),
+        _ => view_toggle_switch(
+            false,
+            "Active",
+            "Off",
+            ACTIVE_GREEN,
+            Message::ToggleFamilyActive(card.slug.clone()),
+        ),
     }
 }
 
@@ -1685,12 +1796,24 @@ fn view_compact_row<'a>(
     state: &'a AppState,
     card: &'a FontCardItem,
     cached_handle: Option<&'a image::Handle>,
+    is_focused: bool,
 ) -> Element<'a, Message> {
     let is_hovered = state.hovered_card.as_deref() == Some(card.id.as_str());
     let row_h = state.card_height();
     let specimen_h = (row_h - 14.0).max(24.0);
-    let border_color = if is_hovered { HAIRLINE_HOVER } else { HAIRLINE };
-    let meta_color = if is_hovered { TEXT_PRIMARY } else { TEXT_MUTED };
+    let border_color = if is_focused {
+        CREAM
+    } else if is_hovered {
+        HAIRLINE_HOVER
+    } else {
+        HAIRLINE
+    };
+    let border_width = if is_focused { 2.0 } else { 1.0 };
+    let meta_color = if is_hovered || is_focused {
+        TEXT_PRIMARY
+    } else {
+        TEXT_MUTED
+    };
     let canvas_bg = match state.canvas_theme {
         CanvasTheme::Dark => BG_BASE,
         CanvasTheme::Light => PAPER_LIGHT,
@@ -1816,13 +1939,17 @@ fn view_compact_row<'a>(
     .padding(Padding::from([0, 18]))
     .style(move |_| container::Style {
         background: Some(Background::Color(canvas_bg)),
-        border: hairline_border(border_color),
+        border: Border {
+            color: border_color,
+            width: border_width,
+            radius: 0.0.into(),
+        },
         ..Default::default()
     });
 
     mouse_area(inner)
-        .on_enter(Message::CardHovered(Some(card.id.clone())))
-        .on_exit(Message::CardHovered(None))
+        .on_enter(Message::CardHoverEnter(card.id.clone()))
+        .on_exit(Message::CardHoverExit(card.id.clone()))
         .into()
 }
 
@@ -1896,7 +2023,8 @@ fn view_active_compact_preview_row<'a>(
         controls = controls.push(
             slider(min_w..=max_w, cur_w, Message::CardPreviewWeightChanged)
                 .step(1.0_f32)
-                .width(84),
+                .width(84)
+                .style(cream_slider_style),
         );
     }
     controls = controls
@@ -2000,7 +2128,8 @@ fn view_active_preview_card<'a>(
                 text("Weight").size(11).color(fg).wrapping(Wrapping::None),
                 slider(min_w..=max_w, cur_w, Message::CardPreviewWeightChanged)
                     .step(1.0_f32)
-                    .width(120),
+                    .width(120)
+                    .style(cream_slider_style),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -2207,36 +2336,13 @@ fn view_overview_modal<'a>(
     .align_y(Alignment::Center);
 
     if drawer.is_installed {
-        header_actions = header_actions.push(
-            button(
-                container(
-                    text(if is_active { "Active" } else { "Activate" })
-                        .size(12)
-                        .color(if is_active { ACTIVE_GREEN } else { INK_DARK })
-                        .wrapping(Wrapping::None),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill),
-            )
-            .width(Length::Fixed(104.0))
-            .height(Length::Fixed(34.0))
-            .padding(0)
-            .on_press(Message::ToggleFamilyActive(drawer.slug.clone()))
-            .style(move |_, status| button::Style {
-                background: Some(Background::Color(if is_active {
-                    BG_BASE
-                } else if matches!(status, button::Status::Hovered) {
-                    TEXT_PRIMARY
-                } else {
-                    CREAM
-                })),
-                text_color: if is_active { ACTIVE_GREEN } else { INK_DARK },
-                border: hairline_border(if is_active { ACTIVE_GREEN } else { CREAM }),
-                ..Default::default()
-            }),
-        );
+        header_actions = header_actions.push(view_toggle_switch(
+            is_active,
+            "Active",
+            "Off",
+            ACTIVE_GREEN,
+            Message::ToggleFamilyActive(drawer.slug.clone()),
+        ));
         // Reveal in Folder ONLY appears when the font is locally installed.
         header_actions = header_actions.push(
             button(
@@ -2251,11 +2357,48 @@ fn view_overview_modal<'a>(
                 .center_x(Length::Fill)
                 .center_y(Length::Fill),
             )
-            .width(Length::Fixed(128.0))
+            .width(Length::Fixed(120.0))
             .height(Length::Fixed(34.0))
             .padding(0)
             .on_press(Message::RevealInFolder(drawer.slug.clone()))
             .style(ghost_btn_style(false)),
+        );
+        header_actions = header_actions.push(
+            button(
+                container(
+                    text("Uninstall")
+                        .size(12)
+                        .color(DANGER_RED)
+                        .wrapping(Wrapping::None),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+            )
+            .width(Length::Fixed(82.0))
+            .height(Length::Fixed(34.0))
+            .padding(0)
+            .on_press(Message::AskUninstallFamily {
+                slug: drawer.slug.clone(),
+                name: drawer.name.clone(),
+            })
+            .style(|_, status| button::Style {
+                background: Some(Background::Color(
+                    if matches!(status, button::Status::Hovered) {
+                        DANGER_RED.scale_alpha(0.18)
+                    } else {
+                        BG_BASE
+                    },
+                )),
+                text_color: DANGER_RED,
+                border: hairline_border(if matches!(status, button::Status::Hovered) {
+                    DANGER_RED
+                } else {
+                    HAIRLINE
+                }),
+                ..Default::default()
+            }),
         );
     } else if drawer.source_view == NavView::System {
         if let Some(sys_path) = drawer.local_font_path() {
@@ -2414,7 +2557,8 @@ fn view_overview_modal<'a>(
                 Message::ModalFontSizeChanged
             )
             .step(1.0_f32)
-            .width(160),
+            .width(160)
+            .style(cream_slider_style),
         ]
         .spacing(12)
         .align_y(Alignment::Center),
@@ -2478,7 +2622,8 @@ fn view_overview_modal<'a>(
                         }
                     })
                     .step(step)
-                    .width(Length::Fill),
+                    .width(Length::Fill)
+                    .style(cream_slider_style),
                     text(formatted_val).size(12).color(CREAM).width(48),
                 ]
                 .spacing(14)
@@ -2492,58 +2637,56 @@ fn view_overview_modal<'a>(
     if let Some(insp) = &drawer.inspection
         && !insp.features.is_empty()
     {
-        let mut feat_rows = column![
+        let mut feat_chips = row![].spacing(8);
+        for feat in &insp.features {
+            let enabled = drawer
+                .feature_overrides
+                .get(&feat.tag)
+                .copied()
+                .unwrap_or(feat.default_enabled);
+            feat_chips = feat_chips.push(
+                button(
+                    row![
+                        text(&feat.tag)
+                            .size(11)
+                            .color(if enabled { INK_DARK } else { CREAM })
+                            .wrapping(Wrapping::None),
+                        text(&feat.label)
+                            .size(11)
+                            .color(if enabled { INK_DARK } else { TEXT_MUTED })
+                            .wrapping(Wrapping::None),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                )
+                .height(Length::Fixed(30.0))
+                .padding([5, 10])
+                .on_press(Message::ToggleOpenTypeFeature(feat.tag.clone()))
+                .style(move |_, status| button::Style {
+                    background: Some(Background::Color(if enabled {
+                        CREAM
+                    } else if matches!(status, button::Status::Hovered) {
+                        BG_ELEVATED
+                    } else {
+                        BG_BASE
+                    })),
+                    text_color: if enabled { INK_DARK } else { TEXT_PRIMARY },
+                    border: subtle_border(if enabled { CREAM } else { HAIRLINE }),
+                    ..Default::default()
+                }),
+            );
+        }
+
+        let feat_rows = column![
             text("OPENTYPE FEATURES & ALTERNATE GLYPHS")
                 .size(11)
                 .color(TEXT_MUTED),
             text("Toggle stylistic sets, ligatures, small caps, figures, and alternates live.")
                 .size(11)
                 .color(TEXT_MUTED),
+            feat_chips.wrap().vertical_spacing(8),
         ]
         .spacing(10);
-
-        for chunk in insp.features.chunks(3) {
-            let mut r = row![].spacing(8);
-            for feat in chunk {
-                let enabled = drawer
-                    .feature_overrides
-                    .get(&feat.tag)
-                    .copied()
-                    .unwrap_or(feat.default_enabled);
-                r = r.push(
-                    button(
-                        row![
-                            text(&feat.tag)
-                                .size(11)
-                                .color(if enabled { INK_DARK } else { CREAM })
-                                .wrapping(Wrapping::None),
-                            text(&feat.label)
-                                .size(11)
-                                .color(if enabled { INK_DARK } else { TEXT_MUTED })
-                                .wrapping(Wrapping::None),
-                        ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                    )
-                    .height(Length::Fixed(30.0))
-                    .padding([5, 10])
-                    .on_press(Message::ToggleOpenTypeFeature(feat.tag.clone()))
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(if enabled {
-                            CREAM
-                        } else if matches!(status, button::Status::Hovered) {
-                            BG_ELEVATED
-                        } else {
-                            BG_BASE
-                        })),
-                        text_color: if enabled { INK_DARK } else { TEXT_PRIMARY },
-                        border: subtle_border(if enabled { CREAM } else { HAIRLINE }),
-                        ..Default::default()
-                    }),
-                );
-            }
-            feat_rows = feat_rows.push(r);
-        }
 
         body = body.push(section_divider()).push(feat_rows);
     }
@@ -2601,30 +2744,16 @@ fn view_overview_modal<'a>(
                                 .padding([4, 6])
                                 .on_press(Message::SelectModalStyle(idx))
                                 .style(transparent_btn_style()),
-                                button(
-                                    container(
-                                        text(if file_active { "Active" } else { "Off" })
-                                            .size(11)
-                                            .color(if file_active {
-                                                ACTIVE_GREEN
-                                            } else {
-                                                TEXT_MUTED
-                                            })
-                                            .wrapping(Wrapping::None),
-                                    )
-                                    .width(Length::Fill)
-                                    .height(Length::Fill)
-                                    .center_x(Length::Fill)
-                                    .center_y(Length::Fill),
-                                )
-                                .width(Length::Fixed(64.0))
-                                .height(Length::Fixed(26.0))
-                                .padding(0)
-                                .on_press(Message::ToggleFileActive {
-                                    slug: drawer.slug.clone(),
-                                    filename: file.filename.clone(),
-                                })
-                                .style(ghost_btn_style(false)),
+                                view_toggle_switch(
+                                    file_active,
+                                    "Active",
+                                    "Off",
+                                    ACTIVE_GREEN,
+                                    Message::ToggleFileActive {
+                                        slug: drawer.slug.clone(),
+                                        filename: file.filename.clone(),
+                                    },
+                                ),
                             ]
                             .spacing(12)
                             .align_y(Alignment::Center),
@@ -3021,48 +3150,13 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                         .size(14)
                         .color(TEXT_PRIMARY),
                     space::horizontal(),
-                    button(
-                        container(
-                            text(if activate_on_install {
-                                "Enabled"
-                            } else {
-                                "Disabled"
-                            })
-                            .size(11)
-                            .color(if activate_on_install {
-                                INK_DARK
-                            } else {
-                                TEXT_MUTED
-                            })
-                            .wrapping(Wrapping::None),
-                        )
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                    )
-                    .width(Length::Fixed(80.0))
-                    .height(Length::Fixed(28.0))
-                    .padding(0)
-                    .on_press(Message::ToggleActivateOnInstall)
-                    .style(move |_, _| button::Style {
-                        background: Some(Background::Color(if activate_on_install {
-                            CREAM
-                        } else {
-                            BG_BASE
-                        })),
-                        text_color: if activate_on_install {
-                            INK_DARK
-                        } else {
-                            TEXT_MUTED
-                        },
-                        border: subtle_border(if activate_on_install {
-                            CREAM
-                        } else {
-                            HAIRLINE
-                        }),
-                        ..Default::default()
-                    }),
+                    view_toggle_switch(
+                        activate_on_install,
+                        "On",
+                        "Off",
+                        CREAM,
+                        Message::ToggleActivateOnInstall,
+                    ),
                 ]
                 .align_y(Alignment::Center),
                 text("Automatically activate newly installed fonts in the OS so they appear in design apps right away.")
@@ -3204,32 +3298,13 @@ fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                     row![
                         text(info.display_name).size(14).color(TEXT_PRIMARY),
                         space::horizontal(),
-                        button(
-                            container(
-                                text(if enabled { "Enabled" } else { "Disabled" })
-                                    .size(11)
-                                    .color(if enabled { INK_DARK } else { TEXT_MUTED })
-                                    .wrapping(Wrapping::None),
-                            )
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill),
-                        )
-                        .width(Length::Fixed(80.0))
-                        .height(Length::Fixed(28.0))
-                        .padding(0)
-                        .on_press(Message::ToggleProvider(info.id.to_string()))
-                        .style(move |_, _| button::Style {
-                            background: Some(Background::Color(if enabled {
-                                CREAM
-                            } else {
-                                BG_BASE
-                            })),
-                            text_color: if enabled { INK_DARK } else { TEXT_MUTED },
-                            border: subtle_border(if enabled { CREAM } else { HAIRLINE }),
-                            ..Default::default()
-                        }),
+                        view_toggle_switch(
+                            enabled,
+                            "On",
+                            "Off",
+                            CREAM,
+                            Message::ToggleProvider(info.id.to_string()),
+                        ),
                     ]
                     .align_y(Alignment::Center),
                     row![

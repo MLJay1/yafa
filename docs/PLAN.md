@@ -24,9 +24,10 @@
 | **Phase 1 (`yafa-core`)** | Workspace setup, `yafa.toml` / `family.toml` / `config.toml` models, SQLite WAL + FTS5 index, `skrifa` OpenType metadata parser, archive unpacker with dual-format dedupe & junk stripping, startup reconciliation engine. | **Complete & Committed (`dcde866`)** |
 | **Phase 2 (`yafa-os`, `yafa-sources`)** | Windows (`%LOCALAPPDATA%\Microsoft\Windows\Fonts\yafa` + HKCU + `AddFontResourceW` / `WM_FONTCHANGE` + deferred locked-file cleanup) & Linux (`~/.local/share/fonts/yafa` symlinks + debounced `fc-cache`) activation, read-only system font discovery, 6 client-side online providers, cross-source deduplicator, bounded atomic preview disk cache. | **Complete (in working tree)** |
 | **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete (in working tree)** |
-| **Phase 4 (Watcher, QA & Packaging)** | `notify` live file watcher, collision resolution UI, reconciliation toast, cross-platform Windows/Linux QA pass, portable `.zip` / installer / AppImage / Flatpak packaging. | **Not Started** |
+| **Phase 4 (Everyday Workflow & Live Watcher)** | Handle-free debounced live inbox/library watcher, interactive collision/update dialog (`Update` / `Keep both` / `Skip`), window drag-and-drop import, Recycle Bin / Trash uninstall with confirmation, 1-click collection activation, collection rename + safe delete with Undo, Reveal-in-Folder file selection, warm-cream sliders, aligned toggle switches, keyboard navigation, and remembered window geometry. | **Complete (in working tree)** |
+| **Phase 5 (Extras, CI & Packaging)** | Paragraph preview (tracking/line-height), script/language coverage filter, export collection bundle, `yafa-cli` companion, CI workflow, portable `.zip` / installer / AppImage / Flatpak packaging. | **Not Started** |
 
-**Automated Test Coverage (Current):** `121` workspace tests (`yafa-core`: 46, `yafa-sources`: 22 + 3 ignored live tests, `yafa-render`: 8 + 1 ignored contact-sheet test, `yafa-gui`: 33 + 1 ignored snapshot run, `yafa-os`: 12), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `142+` offline workspace tests (`yafa-core`: 51, `yafa-sources`: 22 + 3 ignored live tests, `yafa-render`: 8 + 1 ignored contact-sheet test, `yafa-gui`: 39 + 1 ignored 21-scene snapshot run, `yafa-os`: 13 unit + 9 Windows integration tests), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -171,21 +172,16 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 
 ## 10. Remaining Roadmap & Identified Feature Gaps
 
-### Phase 4 — Live Watcher, Edge Cases & Packaging (Next Milestone)
-- `notify` debounced live file watcher on `YafaFonts/inbox/` and `YafaFonts/library/` + non-intrusive reconciliation toast.
-- Interactive filename collision resolution dialog (Prompt / Overwrite / Skip) when dropping conflicting fonts.
-- End-to-end cross-platform QA on Windows (locked-file deferred cleanup, live app font reload) and Linux (`fc-cache` behavior).
+### Phase 5 — Extras, CI & Packaging (Next Milestone)
+- Cross-platform Windows/Linux QA pass & GitHub Actions CI (tests, clippy, UI snapshots).
 - Release packaging targets (Windows portable `.zip` / installer; Linux binary / AppImage / Flatpak).
 
-### Post-MVP Enhancements & Identified Feature Gaps (v1.1 Backlog)
-*Core UX gaps identified during the Phase 3.7 audit (not in the original MVP plan):*
-1. **Uninstall / Delete & Collection Management UI:** Delete/uninstall a local font family (with confirmation + OS deactivation), rename/delete collections, and remove individual custom tags.
-2. **Window Drag-and-Drop Import:** Handle `iced::window::Event::FileDropped` so dropping `.zip`/`.ttf`/`.otf` directly onto the app window ingests them immediately.
-3. **Cache Management & Provider Diagnostics in Settings:** "Clear Preview Cache" action, live cache disk-usage readout, configurable cache size cap, and per-provider last-synced timestamp / error status.
-4. **1-Click Collection Activation & Batch Operations:** Activate or deactivate an entire Collection in 1 click (e.g., `"Activate Client X Brand Kit"`), plus multi-select for batch tagging/installing.
-5. **Tracking (`letter-spacing`), Line-Height & Paragraph Preview:** Add tracking/leading sliders and multi-line paragraph preview mode in the Overview modal for evaluating body copy.
-6. **Script / Language Coverage Filter:** Filter fonts by supported scripts/character ranges (Latin Extended, Cyrillic, Greek, Arabic, CJK) or verify support for a custom string (`äöüß€`).
-7. **Export Collection Bundle:** Package a collection's desktop font files + preserved `LICENSE*` files into a clean `.zip` for client/printer handoff.
+### Remaining Post-MVP Backlog (v1.1)
+1. **Cache Management & Provider Diagnostics in Settings:** "Clear Preview Cache" action, live cache disk-usage readout, configurable cache size cap, and per-provider last-synced timestamp.
+2. **Batch Multi-Select:** Multi-select fonts for batch tagging, collecting, or installing.
+3. **Tracking (`letter-spacing`), Line-Height & Paragraph Preview:** Add tracking/leading sliders and multi-line paragraph preview mode in the Overview modal for evaluating body copy.
+4. **Script / Language Coverage Filter:** Filter fonts by supported scripts/character ranges (Latin Extended, Cyrillic, Greek, Arabic, CJK) or verify support for a custom string (`äöüß€`).
+5. **Export Collection Bundle:** Package a collection's desktop font files + preserved `LICENSE*` files into a clean `.zip` for client/printer handoff.
 
 *Previously planned v1.1 items:*
 - **`yafa-cli` companion:** `search`, `install`, `activate`, `deactivate`, `sync`, `refresh`, `status` powered directly by `yafa-core`.

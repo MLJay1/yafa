@@ -2,7 +2,7 @@
 
 Date: 2026-12-26. Base: commit `a79aa79` plus the uncommitted compact-list and snapshot work. No source code was changed for this report.
 
-**Status: phases 1 to 3 are implemented (2026-12-26), see sections [10](#10-phase-1-what-changed), [11](#11-phase-2-what-changed) and [12](#12-phase-3-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
+**Status: phases 1 to 4 are implemented (2026-12-26), see sections [10](#10-phase-1-what-changed), [11](#11-phase-2-what-changed), [12](#12-phase-3-what-changed) and [13](#13-phase-4-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
 
 ## Summary
 
@@ -200,7 +200,7 @@ Most are already on the roadmap in `PLAN.md`. Suggested order by everyday value:
 | **1. Safety** (done) | 1.1–1.6, 2.9–2.12 | Every reproduced case is a passing regression test |
 | **2. Online sources** (done) | 2.1–2.8, preview failures, provider errors in the UI | All 6 providers load live; a 134 MB install works with progress |
 | **3. Speed and correctness** (done) | Staged startup, search, render order, 2.14, 2.15 | Library visible before the system scan ends; search update under 8 ms |
-| **4. Everyday workflow** | Uninstall, 2.13, drag and drop, inbox watcher, collection activation, section 5 | Each works end to end, with snapshots reviewed |
+| **4. Everyday workflow** (done) | Uninstall, 2.13, drag and drop, inbox watcher, collection activation, section 5, sliders | Each works end to end, with snapshots reviewed |
 | **5. Extras** | Rest of section 6, CI, packaging | Per feature |
 
 CI can start with phase 1, since it protects everything after it.
@@ -292,3 +292,18 @@ Measured with a release build, 2,937 online families and 591 system font faces. 
 **After updating:** the local index gets two new tables; nothing has to be downloaded again. An older yafa version resets the index when it opens it. It is then rebuilt, the library itself is not affected.
 
 **Not covered:** the new version was not started against the real library. The interface was checked with 17 off-screen screenshots. Most of the remaining time of a first import is spent writing each `family.toml` safely to disk.
+
+## 13. Phase 4: what changed
+
+| Area | Now |
+|---|---|
+| Uninstall | Local fonts have an `Uninstall` action in the Font Overview modal with confirmation. Confirming deactivates the family in the OS first, removes it from `yafa.toml` (active, favorites, collections, custom tags), and moves its folder to the Windows Recycle Bin (`SHFileOperationW`) or Linux Trash (`$XDG_DATA_HOME/Trash`). Uninstalling the last font in the library no longer trips the empty-library guard. |
+| 2.13 Conflicts & updates | When an incoming font collides with a different version in `library/`, yafa opens a `Font Update / Conflict` modal offering **Update (Replace)**, **Keep both** (numbered copy such as `Font (2).ttf`), and **Skip**, plus **Apply to all** when multiple conflicts arrive together. |
+| Drag and drop | Dropping `.ttf`, `.otf`, `.ttc`, `.zip`, or folders onto the app window displays a drop overlay and imports copies cleanly without ever modifying or deleting the user's original files. |
+| Live inbox watcher | While open, yafa runs a lightweight, handle-free debounced watcher on `inbox/`, loose files in `library/`, and `yafa.toml` so dropped fonts auto-import and sync changes appear without locking folders. |
+| Collections | Selecting a collection shows a management bar with **1-click Activate All / Deactivate All** for installed members, inline **Rename**, and 2-step **Delete** confirmation. Deleting a collection also shows a dismissible **Undo** toast that restores it and its members. |
+| Reveal in Folder | Selects the actual font file in Windows Explorer (`/select,`) or via `org.freedesktop.FileManager1` on Linux (falling back to `xdg-open`). |
+| Sliders, switches & controls | All sliders use the matte-obsidian and warm-cream palette instead of iced's default blue. Ambiguous `Active`/`Enabled` buttons are now aligned toggle switches. `Names`, `Headline`, and `Pangram` are styled as clear segmented buttons. OpenType features wrap across the full modal width. |
+| Navigation & polish | Local and System views default to `A–Z` (Browse Online stays `Popular`). Hover exit events only clear the card that was actually exited, eliminating hover flicker. Arrow keys, `Enter`, and `Space` navigate and toggle fonts with a visible cream focus ring (ignored while typing in inputs). Window size and position are remembered in `config.toml`. |
+
+**Not covered:** the Linux trash and `FileManager1` paths compile cleanly and have unit tests for their FreeDesktop format, but were not run on Linux. The Windows Recycle Bin path was unit-tested for path normalization, UTF-16 double-NUL encoding, and missing-path errors rather than polluting the real Recycle Bin. All 21 interface screens were visually verified via off-screen `tiny-skia` snapshots.

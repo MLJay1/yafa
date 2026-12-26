@@ -5,8 +5,8 @@ use std::fs;
 use common::{TestFontSpec, build_test_font, build_zip};
 use tempfile::TempDir;
 use yafa_core::{
-    CacheDb, CollisionPolicy, FamilyManifest, FontFormat, IngestNotice, LicenseKind, YafaPaths,
-    YafaState, reconcile_startup,
+    CacheDb, CollisionPolicy, FamilyManifest, FontFormat, IngestNotice, IssueSeverity, LicenseKind,
+    YafaPaths, YafaState, ingest_and_settle_source, reconcile_startup,
 };
 
 fn test_paths(tmp: &TempDir) -> YafaPaths {
@@ -376,4 +376,291 @@ fn edits_to_family_toml_are_picked_up_without_a_font_change() {
     }
     manifest.save(&manifest_path).unwrap();
     assert!(scan(&mut db).issues.is_empty());
+}
+
+#[test]
+fn collision_policy_keep_both_preserves_existing_and_numbers_new_versions() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+
+    let v1 = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Dual Version")
+            .with_subfamily("Regular")
+            .with_designer("Designer v1"),
+    );
+    let v2 = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Dual Version")
+            .with_subfamily("Regular")
+            .with_designer("Designer v2"),
+    );
+    let v3 = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Dual Version")
+            .with_subfamily("Regular")
+            .with_designer("Designer v3"),
+    );
+
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+
+    fs::write(paths.inbox.join("DualVersion-Regular.ttf"), &v1).unwrap();
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+
+    let family_dir = paths.family_dir("dual-version");
+    let first = family_dir.join("DualVersion-Regular.ttf");
+    assert_eq!(fs::read(&first).unwrap(), v1);
+
+    // Second version under KeepBoth writes "(2)" copy and consumes inbox source.
+    let inbox_v2 = paths.inbox.join("DualVersion-Regular.ttf");
+    fs::write(&inbox_v2, &v2).unwrap();
+    let (rep2, issues2) = ingest_and_settle_source(
+        &inbox_v2,
+        &paths,
+        &db,
+        CollisionPolicy::KeepBoth,
+        "inbox",
+        true,
+    )
+    .unwrap();
+    assert!(issues2.is_empty(), "{issues2:?}");
+    assert!(rep2.collisions.is_empty());
+    assert!(!inbox_v2.exists());
+    let second = family_dir.join("DualVersion-Regular (2).ttf");
+    assert_eq!(rep2.installed_files, vec![second.clone()]);
+    assert!(rep2.touched_families.contains("dual-version"));
+    assert_eq!(rep2.installed_hashes.len(), 1);
+    assert_eq!(fs::read(&first).unwrap(), v1);
+    assert_eq!(fs::read(&second).unwrap(), v2);
+
+    // Third distinct version under KeepBoth writes "(3)" copy.
+    let inbox_v3 = paths.inbox.join("DualVersion-Regular.ttf");
+    fs::write(&inbox_v3, &v3).unwrap();
+    let (rep3, issues3) = ingest_and_settle_source(
+        &inbox_v3,
+        &paths,
+        &db,
+        CollisionPolicy::KeepBoth,
+        "inbox",
+        true,
+    )
+    .unwrap();
+    assert!(issues3.is_empty(), "{issues3:?}");
+    assert!(!inbox_v3.exists());
+    let third = family_dir.join("DualVersion-Regular (3).ttf");
+    assert_eq!(rep3.installed_files, vec![third.clone()]);
+    assert_eq!(fs::read(&first).unwrap(), v1);
+    assert_eq!(fs::read(&second).unwrap(), v2);
+    assert_eq!(fs::read(&third).unwrap(), v3);
+
+    // Re-ingesting exact copy of v2 is detected as a duplicate, not a "(4)" copy.
+    let dup_v2 = paths.inbox.join("DualVersion-Regular.ttf");
+    fs::write(&dup_v2, &v2).unwrap();
+    let (rep_dup, issues_dup) = ingest_and_settle_source(
+        &dup_v2,
+        &paths,
+        &db,
+        CollisionPolicy::KeepBoth,
+        "inbox",
+        true,
+    )
+    .unwrap();
+    assert!(issues_dup.is_empty(), "{issues_dup:?}");
+    assert_eq!(rep_dup.duplicates_skipped, 1);
+    assert!(rep_dup.installed_files.is_empty());
+    assert!(!family_dir.join("DualVersion-Regular (4).ttf").exists());
+}
+
+#[test]
+fn ingest_and_settle_source_never_deletes_or_moves_external_files() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+    let db = CacheDb::open(&paths.cache_db).unwrap();
+
+    let external_dir = tmp.path().join("Desktop");
+    fs::create_dir_all(&external_dir).unwrap();
+
+    let valid_bytes = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Drag Drop Sans")
+            .with_subfamily("Regular"),
+    );
+    let valid_path = external_dir.join("DragDrop.ttf");
+    fs::write(&valid_path, &valid_bytes).unwrap();
+
+    let webfont_path = external_dir.join("WebOnly.woff2");
+    fs::write(&webfont_path, b"wOF2fake").unwrap();
+
+    let corrupt_path = external_dir.join("Broken.ttf");
+    fs::write(&corrupt_path, b"not-a-valid-font").unwrap();
+
+    let notes_path = external_dir.join("readme.pdf");
+    fs::write(&notes_path, b"%PDF-1.7").unwrap();
+
+    let broken_zip_path = external_dir.join("damaged.zip");
+    fs::write(&broken_zip_path, b"PK\x03\x04corrupt").unwrap();
+
+    // 1. Valid font imported, external file untouched.
+    let (rep_valid, issues_valid) = ingest_and_settle_source(
+        &valid_path,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+        "drag-drop",
+        false,
+    )
+    .unwrap();
+    assert_eq!(rep_valid.installed_files.len(), 1);
+    assert!(issues_valid.is_empty(), "{issues_valid:?}");
+    assert_eq!(fs::read(&valid_path).unwrap(), valid_bytes);
+    assert!(
+        paths
+            .family_dir("drag-drop-sans")
+            .join("DragDrop.ttf")
+            .exists()
+    );
+
+    // 2. Webfont reported as warning issue, external file untouched and not moved to _skipped.
+    let (rep_web, issues_web) = ingest_and_settle_source(
+        &webfont_path,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+        "drag-drop",
+        false,
+    )
+    .unwrap();
+    assert!(rep_web.installed_files.is_empty());
+    assert_eq!(issues_web.len(), 1);
+    assert_eq!(issues_web[0].severity, IssueSeverity::Warning);
+    assert_eq!(issues_web[0].subject, "WebOnly.woff2");
+    assert!(issues_web[0].detail.contains(".woff2"));
+    assert_eq!(fs::read(&webfont_path).unwrap(), b"wOF2fake");
+    assert!(!paths.inbox.join("_skipped").exists());
+
+    // 3. Corrupt font reported as warning issue, external file untouched.
+    let (_, issues_corrupt) = ingest_and_settle_source(
+        &corrupt_path,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+        "drag-drop",
+        false,
+    )
+    .unwrap();
+    assert_eq!(issues_corrupt.len(), 1);
+    assert_eq!(issues_corrupt[0].severity, IssueSeverity::Warning);
+    assert_eq!(issues_corrupt[0].subject, "Broken.ttf");
+    assert_eq!(fs::read(&corrupt_path).unwrap(), b"not-a-valid-font");
+
+    // 4. Non-font file reported as warning issue, external file untouched.
+    let (_, issues_notes) = ingest_and_settle_source(
+        &notes_path,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+        "drag-drop",
+        false,
+    )
+    .unwrap();
+    assert_eq!(issues_notes.len(), 1);
+    assert_eq!(issues_notes[0].severity, IssueSeverity::Warning);
+    assert_eq!(issues_notes[0].subject, "readme.pdf");
+    assert_eq!(fs::read(&notes_path).unwrap(), b"%PDF-1.7");
+
+    // 5. Broken zip reported as warning issue, external file untouched.
+    let (_, issues_zip) = ingest_and_settle_source(
+        &broken_zip_path,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+        "drag-drop",
+        false,
+    )
+    .unwrap();
+    assert_eq!(issues_zip.len(), 1);
+    assert_eq!(issues_zip[0].severity, IssueSeverity::Warning);
+    assert_eq!(issues_zip[0].subject, "damaged.zip");
+    assert_eq!(fs::read(&broken_zip_path).unwrap(), b"PK\x03\x04corrupt");
+    assert!(!paths.inbox.join("_skipped").exists());
+}
+
+#[test]
+fn ingest_and_settle_source_in_place_handles_skip_prompt_and_overwrite() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+
+    let v1 = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Settle Sans")
+            .with_subfamily("Regular")
+            .with_designer("Designer v1"),
+    );
+    let v2 = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Settle Sans")
+            .with_subfamily("Regular")
+            .with_designer("Designer v2"),
+    );
+
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+
+    fs::write(paths.inbox.join("SettleSans-Regular.ttf"), &v1).unwrap();
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+
+    let installed = paths
+        .family_dir("settle-sans")
+        .join("SettleSans-Regular.ttf");
+    assert_eq!(fs::read(&installed).unwrap(), v1);
+
+    // 1. settle_in_place = true + Prompt: leaves inbox file in place and library untouched.
+    let inbox_v2 = paths.inbox.join("SettleSans-Regular.ttf");
+    fs::write(&inbox_v2, &v2).unwrap();
+    let (rep_prompt, issues_prompt) = ingest_and_settle_source(
+        &inbox_v2,
+        &paths,
+        &db,
+        CollisionPolicy::Prompt,
+        "inbox",
+        true,
+    )
+    .unwrap();
+    assert_eq!(rep_prompt.collisions.len(), 1);
+    assert_eq!(issues_prompt.len(), 1);
+    assert!(inbox_v2.exists());
+    assert_eq!(fs::read(&installed).unwrap(), v1);
+
+    // 2. settle_in_place = true + Skip: moves inbox file to inbox/_skipped/ without deleting it.
+    let (rep_skip, issues_skip) =
+        ingest_and_settle_source(&inbox_v2, &paths, &db, CollisionPolicy::Skip, "inbox", true)
+            .unwrap();
+    assert!(rep_skip.collisions.is_empty());
+    assert!(rep_skip.installed_files.is_empty());
+    assert_eq!(issues_skip.len(), 1);
+    assert!(!inbox_v2.exists());
+    let skipped = paths.inbox.join("_skipped").join("SettleSans-Regular.ttf");
+    assert_eq!(fs::read(&skipped).unwrap(), v2);
+    assert_eq!(fs::read(&installed).unwrap(), v1);
+
+    // 3. settle_in_place = true + Overwrite: updates library font and removes consumed inbox copy.
+    fs::write(&inbox_v2, &v2).unwrap();
+    let (rep_overwrite, issues_overwrite) = ingest_and_settle_source(
+        &inbox_v2,
+        &paths,
+        &db,
+        CollisionPolicy::Overwrite,
+        "inbox",
+        true,
+    )
+    .unwrap();
+    assert!(rep_overwrite.collisions.is_empty());
+    assert_eq!(rep_overwrite.installed_files, vec![installed.clone()]);
+    assert!(issues_overwrite.is_empty(), "{issues_overwrite:?}");
+    assert!(!inbox_v2.exists());
+    assert_eq!(fs::read(&installed).unwrap(), v2);
 }

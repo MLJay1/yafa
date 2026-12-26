@@ -14,7 +14,8 @@ pub mod reconcile;
 pub mod state_guard;
 
 pub use config::{
-    ActiveMode, ActiveSelection, AppConfig, FamilyManifest, UserPreferences, YafaState,
+    ActiveMode, ActiveSelection, AppConfig, FamilyManifest, UserPreferences, WindowGeometry,
+    YafaState,
 };
 pub use db::{
     CacheDb, CatalogCacheRow, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint,
@@ -33,7 +34,7 @@ pub use model::{
 pub use paths::{YafaPaths, default_cache_dir, default_config_file, default_library_root};
 pub use reconcile::{
     IssueSeverity, LibraryIssue, ReconcileOptions, ReconcileReport, SKIPPED_DIR_NAME,
-    reconcile_library, reconcile_startup,
+    ingest_and_settle_source, reconcile_library, reconcile_startup,
 };
 pub use state_guard::{
     LibraryProblem, StateBackup, latest_state_backup, open_library_state, record_state_backup,

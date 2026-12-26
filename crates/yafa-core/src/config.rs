@@ -13,18 +13,32 @@ use crate::paths::default_library_root;
 
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 
+/// Persisted desktop window dimensions and optional screen position in `config.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+}
+
 /// Machine-local pointer configuration stored at:
 /// - Windows: `%APPDATA%\yafa\config.toml`
 /// - Linux: `~/.config/yafa/config.toml`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub library_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowGeometry>,
 }
 
 impl AppConfig {
     pub fn default_with_os_paths() -> Result<Self> {
         Ok(Self {
             library_path: default_library_root()?,
+            window: None,
         })
     }
 
@@ -275,6 +289,59 @@ impl YafaState {
             .entry(collection.to_string())
             .or_default()
             .insert(slug.to_string());
+    }
+
+    pub fn rename_collection(&mut self, old_name: &str, new_name: &str) -> bool {
+        let new_name = new_name.trim();
+        if new_name.is_empty()
+            || old_name == new_name
+            || !self.collections.contains_key(old_name)
+            || self.collections.contains_key(new_name)
+        {
+            return false;
+        }
+        if let Some(members) = self.collections.remove(old_name) {
+            self.collections.insert(new_name.to_string(), members);
+            return true;
+        }
+        false
+    }
+
+    pub fn remove_family(&mut self, slug: &str) -> bool {
+        let mut removed = false;
+        removed |= self.active.remove(slug).is_some();
+        removed |= self.favorites.remove(slug);
+        removed |= self.custom_tags.remove(slug).is_some();
+        for members in self.collections.values_mut() {
+            removed |= members.remove(slug);
+        }
+        removed
+    }
+
+    pub fn set_collection_active(
+        &mut self,
+        collection: &str,
+        local_slugs: &HashSet<String>,
+        active: bool,
+    ) -> usize {
+        let Some(members) = self.collections.get(collection) else {
+            return 0;
+        };
+        let mut changed = 0;
+        for slug in members {
+            if !local_slugs.contains(slug) {
+                continue;
+            }
+            if active {
+                if self.active.get(slug) != Some(&ActiveSelection::all()) {
+                    self.active.insert(slug.clone(), ActiveSelection::all());
+                    changed += 1;
+                }
+            } else if self.active.remove(slug).is_some() {
+                changed += 1;
+            }
+        }
+        changed
     }
 
     pub fn add_custom_tag(&mut self, slug: &str, tag: &str) {

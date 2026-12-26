@@ -1,20 +1,21 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use iced::keyboard;
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{Id, image, operation};
-use iced::{Element, Subscription, Task, Theme};
+use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, time, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
     AppConfig, CacheDb, CollisionPolicy, FormatPreference, InstallFamily, NerdFontVariant,
-    YafaPaths, YafaState, default_config_file, default_library_root, open_library_state,
+    WindowGeometry, YafaPaths, YafaState, default_config_file, default_library_root,
+    open_library_state,
 };
 use yafa_os::{
-    OsFontManager, PlatformFontManager, open_web_url, scan_system_fonts, sync_active_fonts,
+    OsFontManager, PlatformFontManager, move_to_trash, open_web_url, reveal_in_file_manager,
+    scan_system_fonts, sync_active_fonts,
 };
 use yafa_render::{FontRenderer, RenderRequest};
 use yafa_sources::{
@@ -28,7 +29,8 @@ use yafa_sources::{
 use crate::edits::StateEdit;
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
-    LoadOptions, describe_problem, load_library, read_library, recover_library, save_edits,
+    LoadOptions, describe_problem, import_dropped_paths, load_library, read_library,
+    recover_library, resolve_collision, save_edits, uninstall_family,
 };
 use crate::state::{
     AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, PreviewFont, ProviderFailure,
@@ -36,6 +38,7 @@ use crate::state::{
 };
 use crate::theme::app_theme;
 use crate::view;
+use crate::watcher::{DebouncedWatcher, WatchFingerprint};
 
 /// Maximum concurrent background preview downloads / specimen renders.
 const MAX_CONCURRENT_PREVIEWS: usize = 12;
@@ -55,6 +58,9 @@ pub struct YafaApp {
     /// Cancels the download of a running install, keyed by slug.
     install_cancels: HashMap<String, Arc<Notify>>,
     library: Arc<LibraryAccess>,
+    watcher: Arc<Mutex<DebouncedWatcher>>,
+    watch_in_flight: Arc<AtomicBool>,
+    window_save_seq: Arc<AtomicU64>,
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
@@ -89,6 +95,7 @@ impl YafaApp {
         let (state, init_effects) = if let Some(cfg) = loaded_cfg {
             let paths = resolve_paths(&cfg);
             let mut state = AppState::workspace(paths.clone());
+            state.window_geometry = cfg.window;
             state.library_loading = true;
             (
                 state,
@@ -122,6 +129,9 @@ impl YafaApp {
             install_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_INSTALLS)),
             install_cancels: HashMap::new(),
             library: Arc::default(),
+            watcher: Arc::new(Mutex::new(DebouncedWatcher::default())),
+            watch_in_flight: Arc::new(AtomicBool::new(false)),
+            window_save_seq: Arc::new(AtomicU64::new(0)),
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
@@ -147,16 +157,72 @@ impl YafaApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        keyboard::listen().filter_map(|event| match event {
-            keyboard::Event::KeyPressed { key, modifiers, .. } => match key.as_ref() {
-                keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
-                keyboard::Key::Character("f" | "F") if modifiers.command() => {
-                    Some(Message::FocusSearchShortcut)
+        let events = event::listen_with(|evt, status, _window_id| match evt {
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                match key.as_ref() {
+                    keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                        Some(Message::EscapePressed)
+                    }
+                    keyboard::Key::Character("f" | "F") if modifiers.command() => {
+                        Some(Message::FocusSearchShortcut)
+                    }
+                    // Grid navigation only fires when no text input consumed the key.
+                    keyboard::Key::Named(keyboard::key::Named::ArrowLeft)
+                        if status == event::Status::Ignored =>
+                    {
+                        Some(Message::FocusMove { dx: -1, dy: 0 })
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::ArrowRight)
+                        if status == event::Status::Ignored =>
+                    {
+                        Some(Message::FocusMove { dx: 1, dy: 0 })
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::ArrowUp)
+                        if status == event::Status::Ignored =>
+                    {
+                        Some(Message::FocusMove { dx: 0, dy: -1 })
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::ArrowDown)
+                        if status == event::Status::Ignored =>
+                    {
+                        Some(Message::FocusMove { dx: 0, dy: 1 })
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::Enter)
+                        if status == event::Status::Ignored =>
+                    {
+                        Some(Message::FocusOpenSelected)
+                    }
+                    keyboard::Key::Named(keyboard::key::Named::Space)
+                        if status == event::Status::Ignored =>
+                    {
+                        Some(Message::FocusToggleActive)
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
+            Event::Window(window::Event::FileHovered(_)) => Some(Message::DragFileHovered(true)),
+            Event::Window(window::Event::FilesHoveredLeft) => Some(Message::DragFileHovered(false)),
+            Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+            Event::Window(window::Event::Resized(size)) => Some(Message::WindowResized {
+                width: size.width.round().max(1.0) as u32,
+                height: size.height.round().max(1.0) as u32,
+            }),
+            Event::Window(window::Event::Moved(point)) => Some(Message::WindowMoved {
+                x: point.x.round() as i32,
+                y: point.y.round() as i32,
+            }),
             _ => None,
-        })
+        });
+
+        if self.state.screen == Screen::Workspace
+            && self.state.library_problem.is_none()
+            && !self.state.library_loading
+        {
+            let watch_tick = time::every(Duration::from_millis(900)).map(|_| Message::WatchTick);
+            Subscription::batch([events, watch_tick])
+        } else {
+            events
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -245,8 +311,18 @@ impl YafaApp {
             Message::InstallFinished { slug, .. } => {
                 self.install_cancels.remove(slug);
             }
+            Message::WatchTick => {
+                return self.poll_inbox_watcher();
+            }
             _ => {}
         }
+
+        let should_reset_watcher = matches!(
+            &message,
+            Message::LibraryReloaded(_)
+                | Message::StateSaved { .. }
+                | Message::FamilyUninstalled { result: Ok(_), .. }
+        );
 
         let effects = apply_message(&mut self.state, message);
 
@@ -268,7 +344,11 @@ impl YafaApp {
             self.card_handles.remove(&evicted_id);
         }
 
-        self.dispatch_effects(effects)
+        let mut tasks = vec![self.dispatch_effects(effects)];
+        if should_reset_watcher {
+            tasks.push(self.reset_watcher_baseline());
+        }
+        Task::batch(tasks)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -567,21 +647,119 @@ impl YafaApp {
                     }
                 })
             }
-            AppEffect::RevealFolder(path) => {
-                let _ = open_in_file_manager(&path);
-                Task::none()
-            }
+            AppEffect::RevealFolder(path) => match reveal_in_file_manager(&path) {
+                Ok(()) => Task::none(),
+                Err(err) => {
+                    Task::done(Message::SyncFailed(format!("Could not open folder: {err}")))
+                }
+            },
             AppEffect::OpenExternalUrl(url) => match open_web_url(&url) {
                 Ok(()) => Task::none(),
                 Err(err) => Task::done(Message::SyncFailed(format!(
                     "Opening the link failed: {err}"
                 ))),
             },
+            AppEffect::UninstallFamily { slug, name } => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                let slug_run = slug.clone();
+                Task::future(async move {
+                    let result = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let snap = uninstall_family(paths, os, &slug_run, |dir| {
+                                move_to_trash(dir).map_err(|e| e.to_string())
+                            })?;
+                            Ok(Box::new(access.number(snap)))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    Message::FamilyUninstalled { slug, name, result }
+                })
+            }
+            AppEffect::ImportDroppedPaths(dropped) => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let loaded = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let snap = import_dropped_paths(paths, os, &dropped)?;
+                            Ok(access.number(snap))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    library_message(loaded)
+                })
+            }
+            AppEffect::ResolveCollisions { items, policy } => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let loaded = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let mut seen_sources: HashSet<PathBuf> = HashSet::new();
+                            let mut last_snap = None;
+                            let mut all_issues = Vec::new();
+                            for item in items {
+                                let src = item.collision.incoming_source;
+                                if !seen_sources.insert(src.clone()) {
+                                    continue;
+                                }
+                                let mut snap = resolve_collision(
+                                    paths.clone(),
+                                    os,
+                                    &src,
+                                    policy,
+                                    item.settle_in_place,
+                                )?;
+                                all_issues.append(&mut snap.issues);
+                                last_snap = Some(snap);
+                            }
+                            let mut snap = last_snap
+                                .unwrap_or_else(|| load_library(paths, os, LoadOptions::again()));
+                            snap.issues.extend(all_issues);
+                            Ok(access.number(snap))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    library_message(loaded)
+                })
+            }
+            AppEffect::SaveWindowGeometry(geom) => {
+                let seq = self.window_save_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                let latest = Arc::clone(&self.window_save_seq);
+                Task::future(async move {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if latest.load(Ordering::Relaxed) == seq {
+                        let _ =
+                            tokio::task::spawn_blocking(move || save_window_geometry(geom)).await;
+                    }
+                    Message::Noop
+                })
+            }
             AppEffect::ScrollToTop => operation::scroll_to(
                 self.scrollable_id.clone(),
                 AbsoluteOffset {
                     x: Some(0.0),
                     y: Some(0.0),
+                },
+            ),
+            AppEffect::ScrollToY(y) => operation::scroll_to(
+                self.scrollable_id.clone(),
+                AbsoluteOffset {
+                    x: Some(0.0),
+                    y: Some(y.max(0.0)),
                 },
             ),
             AppEffect::FocusSearchInput => operation::focus(self.search_input_id.clone()),
@@ -593,6 +771,62 @@ impl YafaApp {
 }
 
 impl YafaApp {
+    fn ignored_watch_sources(&self) -> HashSet<PathBuf> {
+        self.state
+            .pending_collisions
+            .iter()
+            .map(|c| c.collision.incoming_source.clone())
+            .collect()
+    }
+
+    fn poll_inbox_watcher(&self) -> Task<Message> {
+        let Some(paths) = self.state.paths.clone() else {
+            return Task::none();
+        };
+        if self.state.library_loading
+            || self.state.library_problem.is_some()
+            || self
+                .watch_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                .is_err()
+        {
+            return Task::none();
+        }
+        let ignored = self.ignored_watch_sources();
+        let watcher = Arc::clone(&self.watcher);
+        let in_flight = Arc::clone(&self.watch_in_flight);
+        Task::future(async move {
+            let changed = tokio::task::spawn_blocking(move || {
+                let fp = WatchFingerprint::scan(&paths, &ignored);
+                let result = watcher.lock().unwrap_or_else(|e| e.into_inner()).poll(fp);
+                in_flight.store(false, Ordering::Release);
+                result
+            })
+            .await
+            .unwrap_or(false);
+            if changed {
+                Message::LibraryFilesChanged
+            } else {
+                Message::Noop
+            }
+        })
+    }
+
+    fn reset_watcher_baseline(&self) -> Task<Message> {
+        let Some(paths) = self.state.paths.clone() else {
+            return Task::none();
+        };
+        let ignored = self.ignored_watch_sources();
+        let watcher = Arc::clone(&self.watcher);
+        Task::future(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                let fp = WatchFingerprint::scan(&paths, &ignored);
+                watcher.lock().unwrap_or_else(|e| e.into_inner()).reset(fp);
+            })
+            .await;
+            Message::Noop
+        })
+    }
     /// Opens the library again in the background and shows the result.
     fn library_task(
         &self,
@@ -1067,12 +1301,15 @@ impl InstallTask {
 /// Opens the library at `root` with the real OS layer. `index_read` receives what is known
 /// from last time, before the folder is checked for changes.
 fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> LibrarySnapshot {
-    let cfg = AppConfig { library_path: root };
     let cfg_path = default_config_file().ok();
-    let previously_used = cfg_path
-        .as_deref()
-        .and_then(|p| AppConfig::load(p).ok())
-        .is_some_and(|known| known == cfg);
+    let existing_cfg = cfg_path.as_deref().and_then(|p| AppConfig::load(p).ok());
+    let previously_used = existing_cfg
+        .as_ref()
+        .is_some_and(|known| known.library_path == root);
+    let cfg = AppConfig {
+        library_path: root,
+        window: existing_cfg.and_then(|c| c.window),
+    };
 
     let paths = resolve_paths(&cfg);
     if previously_used && let Some(snapshot) = read_library(paths.clone()) {
@@ -1098,30 +1335,23 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
     snapshot
 }
 
+fn save_window_geometry(geom: WindowGeometry) {
+    let Ok(cfg_path) = default_config_file() else {
+        return;
+    };
+    let Ok(mut cfg) = AppConfig::load(&cfg_path) else {
+        return;
+    };
+    if cfg.window != Some(geom) {
+        cfg.window = Some(geom);
+        let _ = cfg.save(&cfg_path);
+    }
+}
+
 fn resolve_paths(cfg: &AppConfig) -> YafaPaths {
     YafaPaths::from_app_config(cfg).unwrap_or_else(|_| {
         YafaPaths::from_roots(cfg.library_path.clone(), PathBuf::from(".yafa-cache"))
     })
-}
-
-fn open_in_file_manager(path: &PathBuf) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer.exe")
-            .arg(path)
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open").arg(path).spawn()?;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
-    {
-        let _ = path;
-        Ok(())
-    }
 }
 
 #[cfg(test)]

@@ -423,6 +423,73 @@ pub fn reconcile_library(
     Ok(report)
 }
 
+/// Ingests a single source path (file, archive, or directory) into the library and reports
+/// user-facing issues for anything that could not be imported.
+///
+/// When `settle_in_place` is `true` (for sources inside `inbox/` or loose files in `library/`),
+/// fully consumed sources are removed and leftovers/skipped items are moved to `inbox/_skipped/`.
+/// Sources with unresolved collisions or write failures are never removed.
+///
+/// When `settle_in_place` is `false` (e.g. external files dragged into the app), `source` is
+/// never moved or deleted.
+pub fn ingest_and_settle_source(
+    source: &Path,
+    paths: &YafaPaths,
+    db: &CacheDb,
+    policy: CollisionPolicy,
+    source_label: &str,
+    settle_in_place: bool,
+) -> Result<(IngestReport, Vec<LibraryIssue>)> {
+    let mut issues = Vec::new();
+    let subject = source
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| source.display().to_string());
+
+    if settle_in_place
+        && source
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        issues.push(LibraryIssue::warning(
+            subject,
+            "This is a link. Copy the actual files here to import them.",
+        ));
+        return Ok((IngestReport::default(), issues));
+    }
+
+    let known_fonts = db.known_font_paths(&paths.library)?;
+    let ingested = match ingest_path(source, paths, &known_fonts, policy, Some(source_label)) {
+        Ok(ingested) => ingested,
+        Err(YafaError::Zip(err)) => {
+            let reason = format!("The archive could not be opened: {err}");
+            if settle_in_place {
+                set_aside(
+                    source,
+                    IssueSeverity::Warning,
+                    subject,
+                    reason,
+                    paths,
+                    false,
+                    &mut issues,
+                );
+            } else {
+                issues.push(LibraryIssue::warning(subject, reason));
+            }
+            return Ok((IngestReport::default(), issues));
+        }
+        Err(err) => return Err(err),
+    };
+
+    if settle_in_place {
+        settle_source(source, subject, &ingested, paths, false, &mut issues);
+    } else {
+        report_unsettled_issues(source, subject, &ingested, &mut issues);
+    }
+
+    Ok((ingested, issues))
+}
+
 fn has_family_dirs(library: &Path) -> Result<bool> {
     let entries = fs::read_dir(library).map_err(|e| YafaError::io(library, e))?;
     Ok(entries
@@ -506,7 +573,8 @@ fn ingest_top_level_entries(
                     subject,
                     reason,
                     paths,
-                    report,
+                    true,
+                    &mut report.issues,
                 );
                 continue;
             }
@@ -522,7 +590,7 @@ fn ingest_top_level_entries(
         for (sha256, stored_at) in std::mem::take(&mut ingested.installed_hashes) {
             known_fonts.entry(sha256).or_default().extend(stored_at);
         }
-        settle_source(&path, subject, &ingested, paths, report);
+        settle_source(&path, subject, &ingested, paths, true, &mut report.issues);
 
         report.ingested_files.extend(ingested.installed_files);
         report.ingested_families.extend(ingested.touched_families);
@@ -541,7 +609,8 @@ fn settle_source(
     subject: String,
     ingested: &IngestReport,
     paths: &YafaPaths,
-    report: &mut ReconcileReport,
+    defer_recent: bool,
+    issues: &mut Vec<LibraryIssue>,
 ) {
     for notice in &ingested.notices {
         if let IngestNotice::ManifestUnreadable {
@@ -549,7 +618,7 @@ fn settle_source(
             reason,
         } = notice
         {
-            report.issues.push(LibraryIssue::warning(
+            issues.push(LibraryIssue::warning(
                 family_slug.clone(),
                 format!("family.toml could not be updated: {reason}"),
             ));
@@ -557,14 +626,14 @@ fn settle_source(
     }
 
     if let Some(reason) = ingested.write_failure() {
-        report.issues.push(LibraryIssue::warning(
+        issues.push(LibraryIssue::warning(
             subject,
             format!("Could not be saved to the library, so it stays where it is: {reason}"),
         ));
         return;
     }
     if !ingested.collisions.is_empty() {
-        report.issues.push(LibraryIssue::warning(
+        issues.push(LibraryIssue::warning(
             subject,
             format!(
                 "The library already has a different version of {}. Both are unchanged.",
@@ -586,7 +655,7 @@ fn settle_source(
         }
     } else if ingested.leftovers.is_empty() {
         if let Err(err) = fs::remove_file(path) {
-            report.issues.push(LibraryIssue::info(
+            issues.push(LibraryIssue::info(
                 subject,
                 format!("Imported, but the original could not be removed: {err}"),
             ));
@@ -600,7 +669,61 @@ fn settle_source(
         IssueSeverity::Info
     };
     let reason = leftover_reason(path, ingested);
-    set_aside(path, severity, subject, reason, paths, report);
+    set_aside(path, severity, subject, reason, paths, defer_recent, issues);
+}
+
+/// Reports user-facing issues for an external source that must never be moved or deleted.
+fn report_unsettled_issues(
+    path: &Path,
+    subject: String,
+    ingested: &IngestReport,
+    issues: &mut Vec<LibraryIssue>,
+) {
+    for notice in &ingested.notices {
+        if let IngestNotice::ManifestUnreadable {
+            family_slug,
+            reason,
+        } = notice
+        {
+            issues.push(LibraryIssue::warning(
+                family_slug.clone(),
+                format!("family.toml could not be updated: {reason}"),
+            ));
+        }
+    }
+
+    if let Some(reason) = ingested.write_failure() {
+        issues.push(LibraryIssue::warning(
+            subject,
+            format!("Could not be saved to the library: {reason}"),
+        ));
+        return;
+    }
+    if !ingested.collisions.is_empty() {
+        issues.push(LibraryIssue::warning(
+            subject,
+            format!(
+                "The library already has a different version of {}. Both are unchanged.",
+                summarize_names(ingested.collisions.iter().filter_map(|c| {
+                    Some(c.target_path.file_name()?.to_string_lossy().into_owned())
+                }))
+            ),
+        ));
+        return;
+    }
+
+    if !ingested.leftovers.is_empty() {
+        let severity = if ingested.consumed.is_empty() {
+            IssueSeverity::Warning
+        } else {
+            IssueSeverity::Info
+        };
+        issues.push(LibraryIssue {
+            severity,
+            subject,
+            detail: leftover_reason(path, ingested),
+        });
+    }
 }
 
 /// Moves a source yafa could not (fully) import to `inbox/_skipped/` and reports why.
@@ -610,10 +733,11 @@ fn set_aside(
     subject: String,
     reason: String,
     paths: &YafaPaths,
-    report: &mut ReconcileReport,
+    defer_recent: bool,
+    issues: &mut Vec<LibraryIssue>,
 ) {
-    if recently_modified(path) {
-        report.issues.push(LibraryIssue::info(
+    if defer_recent && recently_modified(path) {
+        issues.push(LibraryIssue::info(
             subject,
             format!(
                 "{reason} It was changed just now, so it stays in place until the next refresh."
@@ -626,7 +750,7 @@ fn set_aside(
         Ok(()) => format!("{reason} Moved to inbox/{SKIPPED_DIR_NAME}."),
         Err(err) => format!("{reason} It stays in place because moving it failed: {err}"),
     };
-    report.issues.push(LibraryIssue {
+    issues.push(LibraryIssue {
         severity,
         subject,
         detail,
@@ -660,6 +784,12 @@ fn leftover_reason(path: &Path, ingested: &IngestReport) -> String {
                 }
                 IngestNotice::CorruptFontSkipped { reason, .. } => {
                     return format!("Not a readable font: {reason}.");
+                }
+                IngestNotice::UnreadableSkipped { reason, .. } => {
+                    return format!("Could not be read: {reason}.");
+                }
+                IngestNotice::UnsafeArchivePathSkipped { .. } => {
+                    return "Contains an unsafe archive path and was skipped.".into();
                 }
                 _ => {}
             }

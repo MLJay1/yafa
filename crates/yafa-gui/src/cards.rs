@@ -365,6 +365,13 @@ impl AppState {
         {
             self.active_preview = None;
         }
+        if let Some(idx) = self.focused_card_idx {
+            if self.cached_cards.is_empty() {
+                self.focused_card_idx = None;
+            } else if idx >= self.cached_cards.len() {
+                self.focused_card_idx = Some(self.cached_cards.len() - 1);
+            }
+        }
     }
 
     fn tags_worth_showing(&self) -> Vec<(String, usize)> {

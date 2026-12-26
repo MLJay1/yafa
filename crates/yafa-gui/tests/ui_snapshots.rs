@@ -17,13 +17,14 @@ use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
-    AxisInfo, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LibraryIssue, LibraryProblem,
-    LicenseKind, NerdFontVariant, YafaPaths,
+    AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LibraryIssue,
+    LibraryProblem, LicenseKind, NerdFontVariant, YafaPaths,
 };
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
 use yafa_gui::{
-    AppState, InstallEnd, LoadStatus, Message, NavView, PreviewFont, ProviderFailure, apply_message,
+    AppState, InstallEnd, LoadStatus, Message, NavView, PendingCollision, PreviewFont,
+    ProviderFailure, ToastNotice, UndoAction, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest};
@@ -532,6 +533,74 @@ async fn render_headless_ui_snapshots() {
     state.system_fonts_status = LoadStatus::Loading;
     apply_message(&mut state, Message::SelectView(NavView::System));
     capture(&state, "17_loading.png");
+
+    // 18. Collection action bar (1-click Activate All, Rename, Delete), Undo toast, and keyboard focus ring
+    let mut state = build_demo_state();
+    state.yafa_state.add_to_collection("Brand Kit", "open-sans");
+    state
+        .yafa_state
+        .add_to_collection("Brand Kit", "jetbrains-mono");
+    apply_message(
+        &mut state,
+        Message::SelectCollection(Some("Brand Kit".into())),
+    );
+    apply_message(&mut state, Message::FocusMove { dx: 0, dy: 0 });
+    state.toast = Some(
+        ToastNotice::info("Deleted collection 'Old Pitch'.").with_undo(
+            UndoAction::RestoreCollection {
+                name: "Old Pitch".into(),
+                members: BTreeSet::new(),
+            },
+        ),
+    );
+    capture(&state, "18_collection_bar_and_toast.png");
+
+    // 19. Font Update / Collision dialog (Update, Keep both, Skip + Apply to all)
+    let mut state = build_demo_state();
+    state.pending_collisions = vec![
+        PendingCollision {
+            collision: FamilyCollision {
+                family_slug: "open-sans".into(),
+                incoming_source: PathBuf::from(r"C:\Users\Demo\YafaFonts\inbox\OpenSans-v3.zip"),
+                target_path: PathBuf::from(
+                    r"C:\Users\Demo\YafaFonts\library\open-sans\OpenSans-VF.ttf",
+                ),
+                incoming_sha256: "8f31c9a2e4017b54d2".into(),
+                existing_sha256: "1a90fe44c0b81203ab".into(),
+            },
+            settle_in_place: true,
+        },
+        PendingCollision {
+            collision: FamilyCollision {
+                family_slug: "jetbrains-mono".into(),
+                incoming_source: PathBuf::from(r"C:\Users\Demo\Downloads\JetBrainsMono.ttf"),
+                target_path: PathBuf::from(
+                    r"C:\Users\Demo\YafaFonts\library\jetbrains-mono\JetBrainsMono-Regular.ttf",
+                ),
+                incoming_sha256: "7bc104f9201a88de11".into(),
+                existing_sha256: "004e5ab12c9134fd90".into(),
+            },
+            settle_in_place: false,
+        },
+    ];
+    capture(&state, "19_collision_modal.png");
+
+    // 20. Uninstall confirmation modal over local Font Overview modal
+    let mut state = build_demo_state();
+    apply_message(&mut state, Message::OpenDrawer("local:open-sans".into()));
+    apply_message(
+        &mut state,
+        Message::AskUninstallFamily {
+            slug: "open-sans".into(),
+            name: "Open Sans".into(),
+        },
+    );
+    capture(&state, "20_uninstall_confirm.png");
+
+    // 21. Window drag-and-drop overlay
+    let mut state = build_demo_state();
+    apply_message(&mut state, Message::DragFileHovered(true));
+    capture(&state, "21_drag_drop_overlay.png");
 }
 
 fn online_family(

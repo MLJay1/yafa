@@ -1071,3 +1071,166 @@ fn search_and_tags_narrow_down_the_same_cards_as_a_full_rebuild() {
     }
     assert_eq!(slugs(&state).len(), all.len());
 }
+
+#[test]
+fn collections_support_activation_rename_safe_delete_and_undo() {
+    let mut state = sample_workspace();
+    apply_message(
+        &mut state,
+        Message::NewCollectionInputChanged("Client Kit".into()),
+    );
+    apply_message(&mut state, Message::CreateCollection);
+    apply_message(
+        &mut state,
+        Message::ToggleCollectionMembership {
+            collection: "Client Kit".into(),
+            slug: "inter".into(),
+        },
+    );
+    apply_message(
+        &mut state,
+        Message::ToggleCollectionMembership {
+            collection: "Client Kit".into(),
+            slug: "clash-display".into(),
+        },
+    );
+    assert_eq!(state.collection_local_stats("Client Kit"), (2, 1, 0));
+
+    // 1-click collection activation activates only locally installed members.
+    let act_eff = apply_message(
+        &mut state,
+        Message::SetCollectionActive {
+            collection: "Client Kit".into(),
+            active: true,
+        },
+    );
+    assert!(act_eff.contains(&AppEffect::SaveAndSyncActive));
+    assert!(state.yafa_state.active.contains_key("inter"));
+    assert!(!state.yafa_state.active.contains_key("clash-display"));
+    assert_eq!(state.collection_local_stats("Client Kit"), (2, 1, 1));
+
+    // Rename collection keeps selection and members intact.
+    apply_message(
+        &mut state,
+        Message::SelectCollection(Some("Client Kit".into())),
+    );
+    apply_message(
+        &mut state,
+        Message::StartRenameCollection("Client Kit".into()),
+    );
+    apply_message(
+        &mut state,
+        Message::RenameCollectionInputChanged("Brand System".into()),
+    );
+    let ren_eff = apply_message(&mut state, Message::ConfirmRenameCollection);
+    assert!(ren_eff.contains(&AppEffect::SaveStateOnly));
+    assert_eq!(state.selected_collection.as_deref(), Some("Brand System"));
+    assert!(state.yafa_state.collections["Brand System"].contains("inter"));
+
+    // Delete offers Undo toast and restores collection & members on TriggerUndo.
+    apply_message(&mut state, Message::DeleteCollection("Brand System".into()));
+    assert!(!state.yafa_state.collections.contains_key("Brand System"));
+    assert!(state.toast.as_ref().and_then(|t| t.undo.as_ref()).is_some());
+
+    let undo_eff = apply_message(&mut state, Message::TriggerUndo);
+    assert!(undo_eff.contains(&AppEffect::SaveStateOnly));
+    assert!(state.yafa_state.collections.contains_key("Brand System"));
+    assert!(state.yafa_state.collections["Brand System"].contains("inter"));
+}
+
+#[test]
+fn default_sort_per_view_hover_race_keyboard_nav_and_uninstall_flow() {
+    let mut state = sample_workspace();
+
+    // Local & System views default to Alphabetical; Browse Online defaults to Popular.
+    assert_eq!(state.sort_order, SortOrder::Alphabetical);
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    assert_eq!(state.sort_order, SortOrder::Popular);
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    assert_eq!(state.sort_order, SortOrder::Alphabetical);
+
+    // Manual sort sticks across views until ResetFilters.
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Recent));
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    assert_eq!(state.sort_order, SortOrder::Recent);
+    apply_message(&mut state, Message::ResetFilters);
+    assert_eq!(state.sort_order, SortOrder::Popular);
+
+    // Out-of-order hover exit from a previous card never clears the newly hovered card.
+    apply_message(&mut state, Message::CardHoverEnter("online:a".into()));
+    apply_message(&mut state, Message::CardHoverEnter("online:b".into()));
+    apply_message(&mut state, Message::CardHoverExit("online:a".into()));
+    assert_eq!(state.hovered_card.as_deref(), Some("online:b"));
+    apply_message(&mut state, Message::CardHoverExit("online:b".into()));
+    assert_eq!(state.hovered_card, None);
+
+    // Keyboard navigation moves across cards, opens drawer on Enter, toggles active on Space.
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    apply_message(&mut state, Message::FocusMove { dx: 0, dy: 0 });
+    assert_eq!(state.focused_card_idx, Some(0));
+    apply_message(&mut state, Message::FocusMove { dx: 1, dy: 0 });
+    assert_eq!(state.focused_card_idx, Some(1));
+
+    let focused_slug = state.filtered_cards()[1].slug.clone();
+    let toggle_eff = apply_message(&mut state, Message::FocusToggleActive);
+    assert!(toggle_eff.contains(&AppEffect::SaveAndSyncActive));
+    assert!(state.yafa_state.active.contains_key(&focused_slug));
+
+    apply_message(&mut state, Message::FocusOpenSelected);
+    assert_eq!(
+        state.drawer.as_ref().map(|d| d.slug.as_str()),
+        Some(focused_slug.as_str())
+    );
+
+    // Uninstall asks confirmation first, then emits UninstallFamily.
+    apply_message(
+        &mut state,
+        Message::AskUninstallFamily {
+            slug: focused_slug.clone(),
+            name: "Inter".into(),
+        },
+    );
+    assert!(state.confirm_uninstall.is_some());
+    apply_message(&mut state, Message::EscapePressed);
+    assert!(state.confirm_uninstall.is_none());
+    assert!(state.drawer.is_some(), "Esc closes confirm before drawer");
+
+    apply_message(
+        &mut state,
+        Message::AskUninstallFamily {
+            slug: focused_slug.clone(),
+            name: "Inter".into(),
+        },
+    );
+    let eff = apply_message(&mut state, Message::ConfirmUninstallFamily);
+    assert!(eff.contains(&AppEffect::UninstallFamily {
+        slug: focused_slug,
+        name: "Inter".into(),
+    }));
+
+    // Drag-and-drop and window geometry effects.
+    apply_message(&mut state, Message::DragFileHovered(true));
+    assert!(state.drag_hovered);
+    let drop_eff = apply_message(
+        &mut state,
+        Message::FileDropped(PathBuf::from(r"C:\Temp\Demo.ttf")),
+    );
+    assert!(!state.drag_hovered);
+    assert!(
+        drop_eff.contains(&AppEffect::ImportDroppedPaths(vec![PathBuf::from(
+            r"C:\Temp\Demo.ttf"
+        )]))
+    );
+
+    let resize_eff = apply_message(
+        &mut state,
+        Message::WindowResized {
+            width: 1440,
+            height: 920,
+        },
+    );
+    assert!(resize_eff.iter().any(|e| matches!(
+        e,
+        AppEffect::SaveWindowGeometry(g) if g.width == 1440 && g.height == 920
+    )));
+}

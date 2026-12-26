@@ -30,6 +30,8 @@ pub enum CollisionPolicy {
     Overwrite,
     /// Leave the existing file untouched without recording a collision prompt.
     Skip,
+    /// Keep the existing file and save the incoming file alongside it with a numeric suffix.
+    KeepBoth,
 }
 
 /// Non-fatal informational or warning notice produced during ingestion.
@@ -304,21 +306,20 @@ pub fn ingest_with_options(
                 continue;
             }
 
-            let target_path = family_dir.join(&candidate.filename);
+            let mut target_path = family_dir.join(&candidate.filename);
             if target_path.exists() {
-                let existing_sha256 = match fs::read(&target_path) {
-                    Ok(bytes) => sha256_hex(&bytes),
-                    Err(err) => {
-                        report.notices.push(IngestNotice::WriteFailed {
-                            path: candidate.display_path,
-                            reason: YafaError::io(&target_path, err).to_string(),
-                        });
-                        continue;
-                    }
-                };
-
                 match policy {
                     CollisionPolicy::Prompt => {
+                        let existing_sha256 = match fs::read(&target_path) {
+                            Ok(bytes) => sha256_hex(&bytes),
+                            Err(err) => {
+                                report.notices.push(IngestNotice::WriteFailed {
+                                    path: candidate.display_path,
+                                    reason: YafaError::io(&target_path, err).to_string(),
+                                });
+                                continue;
+                            }
+                        };
                         report.collisions.push(FamilyCollision {
                             family_slug: slug.clone(),
                             incoming_source: source.to_path_buf(),
@@ -330,6 +331,9 @@ pub fn ingest_with_options(
                     }
                     CollisionPolicy::Skip => continue,
                     CollisionPolicy::Overwrite => {}
+                    CollisionPolicy::KeepBoth => {
+                        target_path = next_unique_path(&family_dir, &candidate.filename);
+                    }
                 }
             }
 
@@ -879,4 +883,21 @@ fn path_extension(path: &Path) -> String {
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default()
+}
+
+fn next_unique_path(dir: &Path, filename: &str) -> PathBuf {
+    let path = Path::new(filename);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut n = 2usize;
+    loop {
+        let candidate = dir.join(format!("{stem} ({n}){ext}"));
+        if candidate.symlink_metadata().is_err() && !candidate.exists() {
+            return candidate;
+        }
+        n += 1;
+    }
 }

@@ -2,7 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use tempfile::TempDir;
 use yafa_core::{
-    ActiveSelection, AppConfig, FamilyManifest, FormatPreference, LicenseKind, YafaState,
+    ActiveSelection, AppConfig, FamilyManifest, FormatPreference, LicenseKind, WindowGeometry,
+    YafaState,
 };
 
 #[test]
@@ -12,6 +13,7 @@ fn app_config_round_trip() {
 
     let cfg = AppConfig {
         library_path: tmp.path().join("YafaFonts"),
+        window: None,
     };
     cfg.save(&cfg_path).expect("save config");
 
@@ -21,9 +23,69 @@ fn app_config_round_trip() {
     // Atomic rewrite should overwrite cleanly.
     let updated = AppConfig {
         library_path: tmp.path().join("CustomFonts"),
+        window: Some(WindowGeometry {
+            width: 1280,
+            height: 800,
+            x: Some(120),
+            y: Some(-40),
+        }),
     };
     updated.save(&cfg_path).expect("overwrite config");
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), updated);
+}
+
+#[test]
+fn app_config_backward_compat_and_window_geometry_round_trip() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+
+    // Legacy config.toml without `[window]` deserializes with `window: None`.
+    let legacy_root = tmp.path().join("LegacyFonts");
+    std::fs::write(
+        &cfg_path,
+        format!(
+            "library_path = {:?}\n",
+            legacy_root.to_string_lossy().as_ref()
+        ),
+    )
+    .unwrap();
+    let loaded_legacy = AppConfig::load(&cfg_path).expect("load legacy config");
+    assert_eq!(loaded_legacy.library_path, legacy_root);
+    assert_eq!(loaded_legacy.window, None);
+
+    // Saving with `window: None` omits the `[window]` table.
+    loaded_legacy.save(&cfg_path).unwrap();
+    let serialized_no_win = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(!serialized_no_win.contains("window"));
+
+    // WindowGeometry without x/y omits optional coordinates and round-trips.
+    let no_pos = AppConfig {
+        library_path: legacy_root.clone(),
+        window: Some(WindowGeometry {
+            width: 1024,
+            height: 700,
+            x: None,
+            y: None,
+        }),
+    };
+    no_pos.save(&cfg_path).unwrap();
+    let serialized_no_pos = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(!serialized_no_pos.contains("x ="));
+    assert!(!serialized_no_pos.contains("y ="));
+    assert_eq!(AppConfig::load(&cfg_path).unwrap(), no_pos);
+
+    // WindowGeometry with explicit position round-trips cleanly.
+    let with_pos = AppConfig {
+        library_path: legacy_root,
+        window: Some(WindowGeometry {
+            width: 1440,
+            height: 900,
+            x: Some(0),
+            y: Some(64),
+        }),
+    };
+    with_pos.save(&cfg_path).unwrap();
+    assert_eq!(AppConfig::load(&cfg_path).unwrap(), with_pos);
 }
 
 #[test]
@@ -218,4 +280,107 @@ fn an_edit_only_changes_what_the_user_changed() {
     let mut same = before.clone();
     same.apply_edit(&before, &after);
     assert_eq!(same, after);
+}
+
+#[test]
+fn collection_and_family_state_helpers_work_and_replay_via_apply_edit() {
+    let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    let hash_set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<HashSet<_>>();
+
+    let mut state = YafaState::default();
+    state.add_to_collection("Brand", "inter");
+    state.add_to_collection("Brand", "syne");
+    state.add_to_collection("Brand", "remote-only");
+    state.add_to_collection("Solo", "inter");
+    state.set_favorite("inter", true);
+    state.set_favorite("syne", true);
+    state.add_custom_tag("inter", "ui");
+    state.set_family_active("inter", true);
+    state.set_file_active("syne", "Syne-Bold.otf", true);
+
+    // 1. rename_collection validation & happy path
+    assert!(!state.rename_collection("Brand", ""));
+    assert!(!state.rename_collection("Brand", "   "));
+    assert!(!state.rename_collection("Brand", "Brand"));
+    assert!(!state.rename_collection("Brand", "  Brand "));
+    assert!(!state.rename_collection("Missing", "New"));
+    assert!(!state.rename_collection("Brand", "Solo"));
+    assert!(state.rename_collection("Brand", "  Identity  "));
+    assert!(!state.collections.contains_key("Brand"));
+    assert_eq!(
+        state.collections["Identity"],
+        set(&["inter", "remote-only", "syne"])
+    );
+
+    // 2. set_collection_active respects local_slugs and counts only actual changes
+    let local = hash_set(&["inter", "syne"]);
+    assert_eq!(state.set_collection_active("Missing", &local, true), 0);
+    // "inter" is already ActiveSelection::all(), "syne" upgrades from Files -> All,
+    // "remote-only" is ignored because it is not in `local`.
+    assert_eq!(state.set_collection_active("Identity", &local, true), 1);
+    assert_eq!(state.active.get("inter"), Some(&ActiveSelection::all()));
+    assert_eq!(state.active.get("syne"), Some(&ActiveSelection::all()));
+    assert!(!state.active.contains_key("remote-only"));
+    // Activating again changes nothing.
+    assert_eq!(state.set_collection_active("Identity", &local, true), 0);
+
+    // Deactivating clears both local members and reports 2 changes.
+    assert_eq!(state.set_collection_active("Identity", &local, false), 2);
+    assert!(!state.active.contains_key("inter"));
+    assert!(!state.active.contains_key("syne"));
+    assert_eq!(state.set_collection_active("Identity", &local, false), 0);
+
+    // 3. remove_family clears active, favorites, custom_tags, and all collections (keeping empty ones)
+    state.set_family_active("inter", true);
+    assert!(state.remove_family("inter"));
+    assert!(!state.active.contains_key("inter"));
+    assert!(!state.favorites.contains("inter"));
+    assert!(!state.custom_tags.contains_key("inter"));
+    assert_eq!(state.collections["Identity"], set(&["remote-only", "syne"]));
+    assert!(state.collections.contains_key("Solo"));
+    assert!(state.collections["Solo"].is_empty());
+    assert!(!state.remove_family("inter"));
+
+    // 4. apply_edit replays rename_collection, set_collection_active, and remove_family
+    //    without clobbering concurrent changes on disk.
+    let mut base = YafaState::default();
+    base.add_to_collection("OldName", "alpha");
+    base.add_to_collection("OldName", "beta");
+    base.add_to_collection("KeepEmpty", "gamma");
+    base.set_favorite("gamma", true);
+    base.add_custom_tag("gamma", "display");
+    base.set_family_active("gamma", true);
+
+    // User edits on `base`:
+    let mut edited = base.clone();
+    assert!(edited.rename_collection("OldName", "Renamed"));
+    assert_eq!(
+        edited.set_collection_active("Renamed", &hash_set(&["alpha", "beta"]), true),
+        2
+    );
+    assert!(edited.remove_family("gamma"));
+
+    // Concurrent changes saved on disk:
+    let mut disk = base.clone();
+    disk.set_favorite("synced-font", true);
+    disk.set_family_active("synced-font", true);
+    disk.add_to_collection("SyncedCol", "synced-font");
+
+    disk.apply_edit(&base, &edited);
+
+    assert!(!disk.collections.contains_key("OldName"));
+    assert_eq!(disk.collections["Renamed"], set(&["alpha", "beta"]));
+    assert!(disk.collections.contains_key("KeepEmpty"));
+    assert!(disk.collections["KeepEmpty"].is_empty());
+    assert_eq!(disk.collections["SyncedCol"], set(&["synced-font"]));
+    assert_eq!(disk.active.get("alpha"), Some(&ActiveSelection::all()));
+    assert_eq!(disk.active.get("beta"), Some(&ActiveSelection::all()));
+    assert_eq!(
+        disk.active.get("synced-font"),
+        Some(&ActiveSelection::all())
+    );
+    assert!(!disk.active.contains_key("gamma"));
+    assert!(!disk.favorites.contains("gamma"));
+    assert!(disk.favorites.contains("synced-font"));
+    assert!(!disk.custom_tags.contains_key("gamma"));
 }

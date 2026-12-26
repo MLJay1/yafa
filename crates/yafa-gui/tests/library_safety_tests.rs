@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tempfile::TempDir;
-use yafa_core::{LibraryProblem, LicenseKind, YafaPaths, YafaState};
+use yafa_core::{CollisionPolicy, LibraryProblem, LicenseKind, YafaPaths, YafaState};
 use yafa_gui::{
     AppEffect, AppState, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView, Recovery,
-    SyncScope, apply_message, load_library, read_library, recover_library, save_edits,
+    SyncScope, apply_message, import_dropped_paths, load_library, read_library, recover_library,
+    resolve_collision, save_edits, uninstall_family,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
@@ -445,4 +446,134 @@ fn an_empty_library_opens_with_the_online_fonts() {
     apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
     apply_message(&mut state, catalog());
     assert_eq!(state.active_view, NavView::MyLibrary);
+}
+
+#[test]
+fn uninstall_family_deactivates_trashes_and_allows_emptying_library() {
+    let lab = Lab::used();
+    let mut state = lab.saved_state();
+    state.add_to_collection("Work", "lato");
+    state.add_custom_tag("lato", "clean");
+    state.save(&lab.paths.state_file).unwrap();
+
+    // Uninstall Lato: OS deactivation runs BEFORE trash_fn is invoked.
+    let mut trashed = Vec::new();
+    let snap = uninstall_family(lab.paths.clone(), Some(&lab.os), "lato", |dir| {
+        assert_eq!(lab.os.active(), ["jetbrains-mono"]);
+        trashed.push(dir.to_path_buf());
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(trashed, [lab.paths.family_dir("lato")]);
+    assert_eq!(snap.problem, None);
+    assert_eq!(snap.local_families.len(), 1);
+    assert!(!lab.saved_state().favorites.contains("lato"));
+    assert!(!lab.saved_state().collections["Work"].contains("lato"));
+    assert!(!lab.saved_state().custom_tags.contains_key("lato"));
+
+    // Uninstalling the VERY LAST font must not trip the empty-library guard!
+    let snap = uninstall_family(lab.paths.clone(), Some(&lab.os), "jetbrains-mono", |dir| {
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(snap.problem, None);
+    assert!(snap.local_families.is_empty());
+    assert!(lab.os.active().is_empty());
+}
+
+#[test]
+fn drag_and_drop_import_and_collision_resolution_preserve_originals() {
+    let lab = Lab::used();
+    let external = TempDir::new().unwrap();
+
+    // Drop a brand-new font from outside YafaFonts: original stays untouched!
+    let source_sans =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/SourceSans3-Regular.otf");
+    let dropped_new = external.path().join("SourceSans3-Regular.otf");
+    fs::write(&dropped_new, fs::read(&source_sans).unwrap()).unwrap();
+
+    let snap = import_dropped_paths(
+        lab.paths.clone(),
+        Some(&lab.os),
+        std::slice::from_ref(&dropped_new),
+    )
+    .unwrap();
+    assert!(
+        dropped_new.exists(),
+        "external dropped file must remain untouched"
+    );
+    assert!(snap.collisions.is_empty());
+    assert!(
+        snap.local_families
+            .iter()
+            .any(|f| f.slug == "source-sans-3")
+    );
+
+    // Create a filename collision: same filename as existing Lato-Regular.ttf, different bytes
+    // (using OpenSans-VF bytes renamed to Lato-Regular.ttf? No, metadata slug is parsed from font
+    // bytes, so alter a safe non-table byte or drop OpenSans-VF then collide with same filename).
+    let open_sans_bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/OpenSans-VF.ttf"),
+    )
+    .unwrap();
+    let dropped_v1 = external.path().join("OpenSans-VF.ttf");
+    fs::write(&dropped_v1, &open_sans_bytes).unwrap();
+    import_dropped_paths(
+        lab.paths.clone(),
+        Some(&lab.os),
+        std::slice::from_ref(&dropped_v1),
+    )
+    .unwrap();
+
+    // Modify existing library copy slightly so hash differs while filename matches.
+    let lib_file = lab.paths.family_dir("open-sans").join("OpenSans-VF.ttf");
+    let mut modified = open_sans_bytes.clone();
+    modified.push(0);
+    fs::write(&lib_file, &modified).unwrap();
+
+    // Dropping original again triggers a collision without touching either file.
+    let snap = import_dropped_paths(
+        lab.paths.clone(),
+        Some(&lab.os),
+        std::slice::from_ref(&dropped_v1),
+    )
+    .unwrap();
+    assert_eq!(snap.collisions.len(), 1);
+    assert!(dropped_v1.exists());
+    assert_eq!(fs::read(&lib_file).unwrap(), modified);
+
+    // Resolve with KeepBoth -> creates "OpenSans-VF (2).ttf" alongside existing copy.
+    let snap = resolve_collision(
+        lab.paths.clone(),
+        Some(&lab.os),
+        &dropped_v1,
+        CollisionPolicy::KeepBoth,
+        false,
+    )
+    .unwrap();
+    assert!(dropped_v1.exists(), "external file still untouched");
+    assert!(
+        lab.paths
+            .family_dir("open-sans")
+            .join("OpenSans-VF (2).ttf")
+            .exists()
+    );
+    assert!(snap.notice.as_deref().unwrap_or("").contains("Kept both"));
+
+    // Resolve with Overwrite using a new v3 copy -> replaces lib_file with v3 bytes.
+    let mut v3_bytes = open_sans_bytes;
+    v3_bytes.extend_from_slice(&[0, 0]);
+    let inbox_copy = lab.paths.inbox.join("OpenSans-VF.ttf");
+    fs::write(&inbox_copy, &v3_bytes).unwrap();
+    let snap = resolve_collision(
+        lab.paths.clone(),
+        Some(&lab.os),
+        &inbox_copy,
+        CollisionPolicy::Overwrite,
+        true,
+    )
+    .unwrap();
+    assert!(!inbox_copy.exists(), "consumed inbox copy is removed");
+    assert_eq!(fs::read(&lib_file).unwrap(), v3_bytes);
+    assert!(snap.notice.as_deref().unwrap_or("").contains("Updated"));
 }
