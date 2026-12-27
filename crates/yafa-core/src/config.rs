@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, YafaError};
 use crate::fsutil::write_atomic;
 use crate::model::{
-    FormatPreference, LicenseKind, NerdFontVariant, ParsedFontMetadata, normalize_tag,
+    FormatPreference, LicenseKind, NerdFontVariant, ParsedFontMetadata, PreviewAlignment,
+    normalize_tag,
 };
 use crate::paths::default_library_root;
 
@@ -101,6 +102,13 @@ pub struct UserPreferences {
     pub commercial_safe_only: bool,
     #[serde(default = "default_true")]
     pub activate_on_install: bool,
+    #[serde(default)]
+    pub convert_woff2_on_import: bool,
+    /// A click on a preview lets the user type in it. Otherwise it selects the font.
+    #[serde(default = "default_true")]
+    pub edit_previews: bool,
+    #[serde(default)]
+    pub preview_alignment: PreviewAlignment,
     #[serde(default = "default_preview_cache_max_mb")]
     pub preview_cache_max_mb: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,6 +138,9 @@ impl Default for UserPreferences {
             format_preference: FormatPreference::default(),
             commercial_safe_only: true,
             activate_on_install: true,
+            convert_woff2_on_import: false,
+            edit_previews: true,
+            preview_alignment: PreviewAlignment::default(),
             preview_cache_max_mb: default_preview_cache_max_mb(),
             sample_text: None,
             disabled_providers: BTreeSet::new(),
@@ -237,6 +248,9 @@ impl YafaState {
             format_preference,
             commercial_safe_only,
             activate_on_install,
+            convert_woff2_on_import,
+            edit_previews,
+            preview_alignment,
             preview_cache_max_mb,
             sample_text,
             disabled_providers,
@@ -257,6 +271,17 @@ impl YafaState {
             &mut to.activate_on_install,
             &from.activate_on_install,
             activate_on_install,
+        );
+        merge_value(
+            &mut to.convert_woff2_on_import,
+            &from.convert_woff2_on_import,
+            convert_woff2_on_import,
+        );
+        merge_value(&mut to.edit_previews, &from.edit_previews, edit_previews);
+        merge_value(
+            &mut to.preview_alignment,
+            &from.preview_alignment,
+            preview_alignment,
         );
         merge_value(
             &mut to.preview_cache_max_mb,

@@ -384,3 +384,172 @@ fn small_axis_steps_are_different_images() {
     assert_ne!(key(0.51), key(0.52));
     assert_eq!(key(0.51), key(0.51));
 }
+
+#[test]
+fn letter_spacing_adjusts_advance_width_and_canvas_width() {
+    let renderer = FontRenderer::default();
+    let path = fixture_path("Lato-Regular.ttf");
+
+    let base_req = RenderRequest::new("lato", "Hamburgefonstiv", 40.0);
+    let tight_req = base_req.clone().with_letter_spacing(-0.06);
+    let wide_req = base_req.clone().with_letter_spacing(0.18);
+
+    assert_ne!(base_req.cache_key(), tight_req.cache_key());
+    assert_ne!(base_req.cache_key(), wide_req.cache_key());
+
+    let tight = renderer.render_from_path(&path, &tight_req).unwrap();
+    let base = renderer.render_from_path(&path, &base_req).unwrap();
+    let wide = renderer.render_from_path(&path, &wide_req).unwrap();
+
+    assert!(!tight.clipped && !base.clipped && !wide.clipped);
+    assert!(tight.ink_sum > 0 && base.ink_sum > 0 && wide.ink_sum > 0);
+    assert!(
+        tight.advance_width_px < base.advance_width_px
+            && base.advance_width_px < wide.advance_width_px,
+        "expected tight ({}) < base ({}) < wide ({})",
+        tight.advance_width_px,
+        base.advance_width_px,
+        wide.advance_width_px
+    );
+    assert!(
+        wide.width > base.width,
+        "expected positive tracking width ({}) > base width ({})",
+        wide.width,
+        base.width
+    );
+}
+
+#[test]
+fn multiline_newlines_and_paragraph_wrapping_scale_height_with_line_height() {
+    let renderer = FontRenderer::default();
+    let path = fixture_path("Lato-Regular.ttf");
+
+    let single = renderer
+        .render_from_path(&path, &RenderRequest::new("lato", "Hello World", 32.0))
+        .unwrap();
+
+    let explicit_compact_req =
+        RenderRequest::new("lato", "Hello\nWorld\nThird", 32.0).with_line_height(1.1);
+    let explicit_airy_req =
+        RenderRequest::new("lato", "Hello\nWorld\nThird", 32.0).with_line_height(2.0);
+    assert_ne!(
+        explicit_compact_req.cache_key(),
+        explicit_airy_req.cache_key()
+    );
+
+    let explicit_compact = renderer
+        .render_from_path(&path, &explicit_compact_req)
+        .unwrap();
+    let explicit_airy = renderer
+        .render_from_path(&path, &explicit_airy_req)
+        .unwrap();
+
+    assert!(!explicit_compact.clipped && !explicit_airy.clipped);
+    assert!(!explicit_compact.has_notdef && !explicit_airy.has_notdef);
+    assert!(explicit_compact.ink_sum > 0 && explicit_airy.ink_sum > 0);
+    assert!(
+        explicit_compact.height > single.height,
+        "expected 3-line height ({}) > single-line height ({})",
+        explicit_compact.height,
+        single.height
+    );
+    assert!(
+        explicit_airy.height > explicit_compact.height,
+        "expected line_height=2.0 ({}) > line_height=1.1 ({})",
+        explicit_airy.height,
+        explicit_compact.height
+    );
+
+    let paragraph = "Sphinx of black quartz judge my vow while testing multi-line wrapping";
+    let unwrapped = renderer
+        .render_from_path(&path, &RenderRequest::new("lato", paragraph, 28.0))
+        .unwrap();
+    let wrapped_req = RenderRequest::new("lato", paragraph, 28.0)
+        .with_wrap_width(Some(260))
+        .with_line_height(1.35);
+    let wrapped_tall_req = wrapped_req.clone().with_line_height(2.1);
+
+    assert_ne!(
+        RenderRequest::new("lato", paragraph, 28.0).cache_key(),
+        wrapped_req.cache_key()
+    );
+
+    let wrapped = renderer.render_from_path(&path, &wrapped_req).unwrap();
+    let wrapped_tall = renderer.render_from_path(&path, &wrapped_tall_req).unwrap();
+
+    assert!(!wrapped.clipped && !wrapped_tall.clipped);
+    assert!(!wrapped.has_notdef && !wrapped_tall.has_notdef);
+    assert!(wrapped.ink_sum > 0 && wrapped_tall.ink_sum > 0);
+    assert!(
+        wrapped.width < unwrapped.width,
+        "expected wrapped width ({}) < unwrapped width ({})",
+        wrapped.width,
+        unwrapped.width
+    );
+    assert!(
+        wrapped.height > unwrapped.height,
+        "expected wrapped height ({}) > unwrapped height ({})",
+        wrapped.height,
+        unwrapped.height
+    );
+    assert!(
+        wrapped_tall.height > wrapped.height,
+        "expected taller wrapped line_height ({}) > default wrapped ({})",
+        wrapped_tall.height,
+        wrapped.height
+    );
+}
+
+#[test]
+fn check_text_coverage_partitions_supported_and_missing_chars() {
+    let renderer = FontRenderer::default();
+    let path = fixture_path("Lato-Regular.ttf");
+
+    let latin = renderer
+        .check_coverage_from_path("lato", &path, 0, "Hello World 123!")
+        .expect("check Latin coverage");
+    assert!(latin.is_complete());
+    assert!(latin.missing.is_empty());
+    // Deduplicates and skips whitespace while preserving first-seen order.
+    assert_eq!(
+        latin.supported,
+        vec!['H', 'e', 'l', 'o', 'W', 'r', 'd', '1', '2', '3', '!']
+    );
+
+    let mixed = renderer
+        .check_coverage_from_path("lato", &path, 0, "Hi 你好 🚀 Hi")
+        .expect("check mixed coverage");
+    assert!(!mixed.is_complete());
+    assert_eq!(mixed.supported, vec!['H', 'i']);
+    assert_eq!(mixed.missing, vec!['你', '好', '🚀']);
+
+    // Direct byte-slice helper agrees with FontRenderer method.
+    let bytes = std::fs::read(&path).unwrap();
+    let direct = yafa_render::check_text_coverage(&bytes, 0, "Hi 你好 🚀 Hi").unwrap();
+    assert_eq!(direct, mixed);
+}
+
+#[test]
+fn caret_stops_follow_the_letters() {
+    let path = fixture_path("JetBrainsMono-Regular.ttf");
+    let renderer = FontRenderer::default();
+    let render = |text: &str| {
+        let request = RenderRequest::new("mono", text, 40.0).with_padding(6);
+        renderer.render_from_path(&path, &request).unwrap()
+    };
+
+    // One stop per gap, evenly spaced in a monospaced font and inside the image.
+    let spec = render("aéb");
+    assert_eq!(spec.caret_stops.len(), 4);
+    let widths: Vec<f32> = spec.caret_stops.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(widths.iter().all(|w| (w - 24.0).abs() < 0.1), "{widths:?}");
+    assert!(spec.caret_stops[0] >= 6.0 && *spec.caret_stops.last().unwrap() <= spec.width as f32);
+
+    // The parts of a ligature can be reached separately.
+    let spec = render("a->b");
+    assert_eq!(spec.caret_stops.len(), 5);
+    assert!(spec.caret_stops.windows(2).all(|w| w[1] > w[0]));
+
+    assert_eq!(render("").caret_stops.len(), 1);
+    assert!(render("a\nb").caret_stops.is_empty());
+}

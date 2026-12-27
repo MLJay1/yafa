@@ -254,6 +254,7 @@ impl AppState {
     /// Builds the cards of the current view again and applies search, tags and sort order.
     /// Needed whenever fonts, favorites, collections or the view have changed.
     pub fn rebuild_filtered_cards(&mut self) {
+        self.system_counts = self.count_system_families();
         self.card_pool = self.build_card_pool();
         self.refilter_cards();
     }
@@ -354,23 +355,17 @@ impl AppState {
                 .cmp(score_a)
                 .then_with(|| compare(self.sort_order, self.random_seed, a, b))
         });
-        self.cached_cards = scored
+        let cards = scored
             .into_iter()
             .map(|(_, entry)| Arc::clone(&entry.card))
             .collect();
+        self.show_cards(cards);
 
         // Dismiss inline preview if its card is no longer visible in the filtered list.
         if let Some(active) = &self.active_preview
             && !self.cached_cards.iter().any(|c| c.id == active.card_id)
         {
             self.active_preview = None;
-        }
-        if let Some(idx) = self.focused_card_idx {
-            if self.cached_cards.is_empty() {
-                self.focused_card_idx = None;
-            } else if idx >= self.cached_cards.len() {
-                self.focused_card_idx = Some(self.cached_cards.len() - 1);
-            }
         }
     }
 

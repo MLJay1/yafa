@@ -17,8 +17,7 @@ fn main() -> iced::Result {
         let h = (geom.height as f32).clamp(600.0, 2160.0);
         settings.size = Size::new(w, h);
         if let (Some(x), Some(y)) = (geom.x, geom.y)
-            && (-3840..=7680).contains(&x)
-            && (-2160..=4320).contains(&y)
+            && yafa_os::is_on_a_screen(x, y, geom.width)
         {
             settings.position = window::Position::Specific(Point::new(x as f32, y as f32));
         }

@@ -301,7 +301,7 @@ fn stale_while_revalidate_resize_and_dynamic_grid_virtualization() {
             bitmap: SpecimenBitmap {
                 width: 40,
                 height: 20,
-                rgba: vec![255; 40 * 20 * 4],
+                rgba: vec![255; 40 * 20 * 4].into(),
             },
         },
     );
@@ -664,6 +664,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             origin: SystemFontOrigin::UserInstalled,
         },
     ];
+    state.rebuild_filtered_cards();
 
     assert_eq!(state.system_family_counts(), (2, 1, 1));
 
@@ -996,7 +997,7 @@ fn only_the_variable_style_gets_sliders_and_counts_exclude_it() {
     let preview = state.active_preview.as_ref().unwrap();
     assert_eq!(preview.active_style_label(), "Variable");
     assert!(preview.weight_slider().is_some());
-    apply_message(&mut state, Message::CardPreviewCycleStyle);
+    apply_message(&mut state, Message::CardPreviewSelectStyle(0));
     let preview = state.active_preview.as_ref().unwrap();
     assert_eq!(preview.active_style_label(), "Regular");
     assert!(preview.weight_slider().is_none());
@@ -1016,7 +1017,7 @@ fn only_the_variable_style_gets_sliders_and_counts_exclude_it() {
             bitmap: SpecimenBitmap {
                 width: 1,
                 height: 1,
-                rgba: vec![9; 4],
+                rgba: vec![9; 4].into(),
             },
         },
     );
@@ -1182,7 +1183,7 @@ fn default_sort_per_view_hover_race_keyboard_nav_and_uninstall_flow() {
         Some(focused_slug.as_str())
     );
 
-    // Uninstall asks confirmation first, then emits UninstallFamily.
+    // Uninstall asks for confirmation first.
     apply_message(
         &mut state,
         Message::AskUninstallFamily {
@@ -1190,9 +1191,9 @@ fn default_sort_per_view_hover_race_keyboard_nav_and_uninstall_flow() {
             name: "Inter".into(),
         },
     );
-    assert!(state.confirm_uninstall.is_some());
+    assert!(state.confirm.is_some());
     apply_message(&mut state, Message::EscapePressed);
-    assert!(state.confirm_uninstall.is_none());
+    assert!(state.confirm.is_none());
     assert!(state.drawer.is_some(), "Esc closes confirm before drawer");
 
     apply_message(
@@ -1202,25 +1203,25 @@ fn default_sort_per_view_hover_race_keyboard_nav_and_uninstall_flow() {
             name: "Inter".into(),
         },
     );
-    let eff = apply_message(&mut state, Message::ConfirmUninstallFamily);
-    assert!(eff.contains(&AppEffect::UninstallFamily {
-        slug: focused_slug,
-        name: "Inter".into(),
-    }));
+    let eff = apply_message(&mut state, Message::AcceptConfirm);
+    assert_eq!(eff, [AppEffect::UninstallFamilies(vec![focused_slug])]);
 
     // Drag-and-drop and window geometry effects.
     apply_message(&mut state, Message::DragFileHovered(true));
     assert!(state.drag_hovered);
-    let drop_eff = apply_message(
-        &mut state,
-        Message::FileDropped(PathBuf::from(r"C:\Temp\Demo.ttf")),
-    );
+    // Files dropped together are reported one by one, but imported at once.
+    let dropped = [r"C:\Temp\Demo.ttf", r"C:\Temp\Other.ttf"].map(PathBuf::from);
+    let mut effects = Vec::new();
+    for path in &dropped {
+        effects.extend(apply_message(
+            &mut state,
+            Message::FileDropped(path.clone()),
+        ));
+    }
     assert!(!state.drag_hovered);
-    assert!(
-        drop_eff.contains(&AppEffect::ImportDroppedPaths(vec![PathBuf::from(
-            r"C:\Temp\Demo.ttf"
-        )]))
-    );
+    assert_eq!(effects, [AppEffect::CollectDroppedFiles]);
+    let effects = apply_message(&mut state, Message::ImportDropped);
+    assert_eq!(effects, [AppEffect::ImportDroppedPaths(dropped.to_vec())]);
 
     let resize_eff = apply_message(
         &mut state,
@@ -1233,4 +1234,147 @@ fn default_sort_per_view_hover_race_keyboard_nav_and_uninstall_flow() {
         e,
         AppEffect::SaveWindowGeometry(g) if g.width == 1440 && g.height == 920
     )));
+}
+
+#[test]
+fn phase_5_paragraph_mode_compare_export_and_settings_diagnostics() {
+    use yafa_core::ExportReport;
+    use yafa_render::TextCoverage;
+    use yafa_sources::CacheStats;
+
+    let mut state = sample_workspace();
+
+    // Paragraph preview mode, tracking, line-height, and character coverage check.
+    apply_message(&mut state, Message::OpenDrawer("local:inter".into()));
+    let para_eff = apply_message(&mut state, Message::SetModalParagraphMode(true));
+    assert!(state.drawer.as_ref().unwrap().paragraph_mode);
+    assert!(para_eff.iter().any(|e| matches!(
+        e,
+        AppEffect::RenderDrawerSpecimen {
+            wrap_width_px: Some(760),
+            ..
+        }
+    )));
+
+    let track_eff = apply_message(&mut state, Message::ModalLetterSpacingChanged(0.05));
+    assert!(track_eff.iter().any(|e| matches!(
+        e,
+        AppEffect::RenderDrawerSpecimen {
+            letter_spacing_em,
+            ..
+        } if (*letter_spacing_em - 0.05).abs() < 0.001
+    )));
+
+    let cov_eff = apply_message(
+        &mut state,
+        Message::ModalCoverageInputChanged("äöüß€".into()),
+    );
+    assert!(cov_eff.iter().any(|e| matches!(
+        e,
+        AppEffect::CheckTextCoverage { text, .. } if text == "äöüß€"
+    )));
+    let font = state.drawer.as_ref().unwrap().font().unwrap();
+    apply_message(
+        &mut state,
+        Message::TextCoverageChecked {
+            font,
+            text: "äöüß€".into(),
+            coverage: TextCoverage {
+                supported: vec!['ä', 'ö', 'ü', 'ß'],
+                missing: vec!['€'],
+            },
+        },
+    );
+    assert_eq!(
+        state
+            .drawer
+            .as_ref()
+            .unwrap()
+            .coverage_result
+            .as_ref()
+            .unwrap()
+            .missing,
+        vec!['€']
+    );
+    apply_message(&mut state, Message::CloseDrawer);
+
+    // Side-by-side comparison & Heading+Body pairing modal.
+    apply_message(&mut state, Message::ToggleCompareFont("local:inter".into()));
+    assert_eq!(state.compare_items.len(), 1);
+    let open_cmp = apply_message(&mut state, Message::OpenCompareModal);
+    assert!(state.show_compare);
+    assert!(open_cmp.iter().any(|e| matches!(
+        e,
+        AppEffect::RenderCompareSpecimen { card_id, .. } if card_id == "local:inter"
+    )));
+    apply_message(&mut state, Message::SetComparePairingMode(true));
+    assert!(state.compare_pairing_mode);
+    apply_message(&mut state, Message::EscapePressed);
+    assert!(!state.show_compare);
+
+    // Export collection zip triggers file dialog and reports summary toast.
+    state.yafa_state.add_to_collection("Brand Kit", "inter");
+    let exp_eff = apply_message(&mut state, Message::ExportCollection("Brand Kit".into()));
+    assert!(exp_eff.contains(&AppEffect::ExportFamiliesDialog {
+        title: "Brand Kit".into(),
+        families: BTreeSet::from(["inter".into()]),
+        default_filename: "brand-kit-fonts.zip".into(),
+    }));
+    apply_message(
+        &mut state,
+        Message::FamiliesExported {
+            title: "Brand Kit".into(),
+            path: PathBuf::from(r"C:\Temp\brand-kit-fonts.zip"),
+            result: Ok(ExportReport {
+                families_exported: 2,
+                files_exported: 5,
+                missing_families: vec!["clash-display".into()],
+            }),
+        },
+    );
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Exported 'Brand Kit' (2 families, 5 files)")
+    );
+
+    // Settings: WOFF2 toggle, cache cap, clear cache, diagnostics, and change folder.
+    let woff_eff = apply_message(&mut state, Message::ToggleConvertWoff2);
+    assert!(state.yafa_state.preferences.convert_woff2_on_import);
+    assert!(woff_eff.contains(&AppEffect::SaveStateOnly));
+
+    let cap_eff = apply_message(&mut state, Message::SetPreviewCacheCapMb(500));
+    assert_eq!(state.yafa_state.preferences.preview_cache_max_mb, 500);
+    assert!(cap_eff.contains(&AppEffect::SaveStateOnly));
+
+    let clear_eff = apply_message(&mut state, Message::ClearPreviewCache);
+    assert!(clear_eff.contains(&AppEffect::ClearPreviewCache));
+    apply_message(
+        &mut state,
+        Message::PreviewCacheCleared(Ok(CacheStats {
+            file_count: 10,
+            total_bytes: 10 * 1024 * 1024,
+        })),
+    );
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Cleared 10.0 MB")
+    );
+
+    let folder_eff = apply_message(
+        &mut state,
+        Message::NewLibraryFolderPicked(Some(PathBuf::from(r"D:\Fonts\YafaFonts"))),
+    );
+    assert!(
+        folder_eff.contains(&AppEffect::BootstrapLibrary(PathBuf::from(
+            r"D:\Fonts\YafaFonts"
+        )))
+    );
 }

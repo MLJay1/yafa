@@ -133,6 +133,16 @@ impl LicenseKind {
     }
 }
 
+/// Where the sample text sits in a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewAlignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
 /// User preference when both variable and static builds of a family are available.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

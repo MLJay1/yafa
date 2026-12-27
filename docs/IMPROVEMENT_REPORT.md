@@ -2,7 +2,7 @@
 
 Date: 2026-12-26. Base: commit `a79aa79` plus the uncommitted compact-list and snapshot work. No source code was changed for this report.
 
-**Status: phases 1 to 4 are implemented (2026-12-26), see sections [10](#10-phase-1-what-changed), [11](#11-phase-2-what-changed), [12](#12-phase-3-what-changed) and [13](#13-phase-4-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
+**Status: phases 1 to 5 and a final check are implemented (2026-12-27), see sections [10](#10-phase-1-what-changed), [11](#11-phase-2-what-changed), [12](#12-phase-3-what-changed), [13](#13-phase-4-what-changed), [14](#14-phase-5-what-changed) and [15](#15-final-check-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
 
 ## Summary
 
@@ -201,7 +201,7 @@ Most are already on the roadmap in `PLAN.md`. Suggested order by everyday value:
 | **2. Online sources** (done) | 2.1–2.8, preview failures, provider errors in the UI | All 6 providers load live; a 134 MB install works with progress |
 | **3. Speed and correctness** (done) | Staged startup, search, render order, 2.14, 2.15 | Library visible before the system scan ends; search update under 8 ms |
 | **4. Everyday workflow** (done) | Uninstall, 2.13, drag and drop, inbox watcher, collection activation, section 5, sliders | Each works end to end, with snapshots reviewed |
-| **5. Extras** | Rest of section 6, CI, packaging | Per feature |
+| **5. Extras** (done) | Rest of section 6, CI, packaging | Per feature |
 
 CI can start with phase 1, since it protects everything after it.
 
@@ -307,3 +307,57 @@ Measured with a release build, 2,937 online families and 591 system font faces. 
 | Navigation & polish | Local and System views default to `A–Z` (Browse Online stays `Popular`). Hover exit events only clear the card that was actually exited, eliminating hover flicker. Arrow keys, `Enter`, and `Space` navigate and toggle fonts with a visible cream focus ring (ignored while typing in inputs). Window size and position are remembered in `config.toml`. |
 
 **Not covered:** the Linux trash and `FileManager1` paths compile cleanly and have unit tests for their FreeDesktop format, but were not run on Linux. The Windows Recycle Bin path was unit-tested for path normalization, UTF-16 double-NUL encoding, and missing-path errors rather than polluting the real Recycle Bin. All 21 interface screens were visually verified via off-screen `tiny-skia` snapshots.
+
+## 14. Phase 5: what changed
+
+| Area | Now |
+|---|---|
+| Paragraph preview, tracking & line-height | `yafa-render` supports inter-cluster tracking (`letter_spacing_em`), `line_height`, explicit `\n` breaks, and greedy word-wrapping (`wrap_width_px`). The Font Overview modal toggles between `Headline` and `Paragraph` modes with live warm-cream sliders for Size, Tracking (`-0.08em` to `+0.25em`), and Line Height (`1.0×` to `2.2×`). |
+| Character coverage & scripts | `yafa-render` exposes `check_text_coverage` and detects Cyrillic and Greek charset groups alongside Extended Latin. The Font Overview modal includes a live `"Check characters"` box (e.g. `äöüß€ Привет`) that reports `✓ All N supported` or lists exact missing characters from the font's `cmap` table. |
+| Side-by-side comparison & pairing | Designers can pin up to 3 fonts via `⇄` on cards/rows or `⇄ Add to Compare` in the overview modal, then open `⇄ Compare (N)` from the meta bar to compare them **Side by Side** or stacked in **Heading + Body** pairing mode with independent size/line-height sliders and 1-click **Swap**. |
+| Export collection bundle | Selecting a collection offers `Export .zip`, packaging all locally installed font files, preserved `LICENSE*` files, and a `README.txt` summary atomically into a `.zip` archive via `yafa_core::export_families_zip`. |
+| Optional WOFF2 import | `Settings` includes an opt-in **Convert .woff2 webfonts on import** switch (`UserPreferences::convert_woff2_on_import`, off by default to preserve safety expectations) that decompresses `.woff2` files via `wuff` into desktop `.ttf`/`.otf` during inbox reconciliation and drag-and-drop imports. |
+| Settings: folder switch, cache & sync diagnostics | Settings now includes **Change Folder…** (switches `library_path` cleanly while preserving window geometry), **Preview disk cache** usage readout + cap selector (`100 MB`–`1 GB`) + **Clear Cache** button, and per-provider **Synced X ago** timestamps. |
+| CI & release packaging | Added `.github/workflows/ci.yml` (Windows & Linux `fmt`, `clippy`, `test`, plus headless UI snapshot artifact upload on Windows) and release packaging scripts (`scripts/package-windows.ps1`, `scripts/package-linux.sh`) with SHA-256 checksums. |
+
+**Not covered:** GitHub Actions CI and `scripts/package-linux.sh` have not been executed on a Linux runner yet. All 25 interface screens were visually verified via off-screen `tiny-skia` snapshots, and `scripts/package-windows.ps1` was verified end to end on Windows.
+
+## 15. Final check: what changed
+
+**New:**
+
+| Area | Now |
+|---|---|
+| Selecting cards | A click on a card highlights it. `Ctrl`+click adds or removes a card, `Shift`+click selects a range, `Ctrl+A` selects everything, `Esc` or a click beside the cards clears the selection. Arrow keys move it, with `Shift` they extend it. A double click opens the overview. |
+| Acting on many fonts | With two or more cards selected, a bar at the bottom offers what makes sense for them: install, activate, deactivate, favorite, add to or remove from a collection, compare, export and uninstall. Uninstalling always asks first, installing more than 10 fonts does too. `Del` uninstalls and `Space` switches the selected fonts on or off. |
+| Editing in previews | A click into a preview edits the text right there, in the font itself, with cursor, selection, clipboard and input methods. The extra text box is gone. Settings can turn this off, then the preview is part of the clickable card. |
+| Styles | The style of a family is chosen from a dropdown instead of being stepped through. |
+| Alignment | Sample text is left-aligned. Settings offers left, center and right. |
+| Toggle switches | They have their full height again and line up with their label. The cards reserved too little space for them. |
+
+**Fixed:**
+
+| Problem | Now |
+|---|---|
+| Changing the library folder carried favorites and collections of the old library over to the new one | The new library starts with its own data. Switching is refused while fonts are being installed. |
+| "Later" in the conflict dialog brought the same question back at once | Files in the inbox are left alone until the next refresh or start. |
+| Failed uninstalls removed the font from favorites and collections anyway | Only fonts that reached the recycle bin are forgotten. The others stay as they were, and yafa says why. |
+| Several dropped files started one import each | They are imported together. |
+| A minimized window was reopened off-screen | Such positions are ignored, and a saved position is only used if it is on a screen. |
+| Cream text, star and border were invisible on the light canvas | Card colors follow the canvas. |
+| Replacing a font file kept showing the old one | The render caches notice a changed file. |
+| The folder watcher ran on the interface side, also while yafa itself worked in the folder | It runs in the background, waits its turn, and never makes the interface wait for the disk. |
+| Every card was rendered again after each reload | Only if fonts or the sample text changed. |
+| Toasts stayed until dismissed | Messages go away after 6 seconds, those with "Undo" after 12. Warnings stay. |
+| Side by side, compared fonts started at 42 and 20 px | They start at the same size. |
+
+The view code was one file of 3,600 lines and is now split by area (`view`, `grid`, `overview`, `settings`, `dialogs`, `compare`, `selection`, `specimen_input`, `widgets`).
+
+**Known gaps:**
+
+- Previews are rendered at 100 % and scaled up by the system, so they look slightly soft on displays with higher scaling.
+- Paragraphs only break at spaces. Very long words and Chinese, Japanese or Thai text run out of the box.
+- Files changed by hand inside the folder of an installed font show up at the next refresh, not at once.
+- `state.rs` still has 3,800 lines and could be split like the view.
+
+**Not covered:** the new version was not started against the real library, and nothing was moved to the real recycle bin. All 40 interface screenshots were looked at. Mouse and keyboard were tested with simulated events inside the app, without a window. Only `yafa-core` and `yafa-os` were checked for Linux, and only by the compiler. The CI workflow has not run yet.

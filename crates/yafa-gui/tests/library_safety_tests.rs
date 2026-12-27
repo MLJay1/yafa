@@ -10,7 +10,7 @@ use yafa_core::{CollisionPolicy, LibraryProblem, LicenseKind, YafaPaths, YafaSta
 use yafa_gui::{
     AppEffect, AppState, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView, Recovery,
     SyncScope, apply_message, import_dropped_paths, load_library, read_library, recover_library,
-    resolve_collision, save_edits, uninstall_family,
+    resolve_collision, save_edits, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
@@ -449,7 +449,7 @@ fn an_empty_library_opens_with_the_online_fonts() {
 }
 
 #[test]
-fn uninstall_family_deactivates_trashes_and_allows_emptying_library() {
+fn uninstall_deactivates_trashes_and_allows_emptying_library() {
     let lab = Lab::used();
     let mut state = lab.saved_state();
     state.add_to_collection("Work", "lato");
@@ -458,12 +458,15 @@ fn uninstall_family_deactivates_trashes_and_allows_emptying_library() {
 
     // Uninstall Lato: OS deactivation runs BEFORE trash_fn is invoked.
     let mut trashed = Vec::new();
-    let snap = uninstall_family(lab.paths.clone(), Some(&lab.os), "lato", |dir| {
+    let lato = ["lato".to_string()];
+    let (report, snap) = uninstall_families(lab.paths.clone(), Some(&lab.os), &lato, |dir| {
         assert_eq!(lab.os.active(), ["jetbrains-mono"]);
         trashed.push(dir.to_path_buf());
         fs::remove_dir_all(dir).map_err(|e| e.to_string())
     })
     .unwrap();
+    assert_eq!(report.removed.keys().collect::<Vec<_>>(), ["lato"]);
+    assert!(report.failed.is_empty());
     assert_eq!(trashed, [lab.paths.family_dir("lato")]);
     assert_eq!(snap.problem, None);
     assert_eq!(snap.local_families.len(), 1);
@@ -472,13 +475,47 @@ fn uninstall_family_deactivates_trashes_and_allows_emptying_library() {
     assert!(!lab.saved_state().custom_tags.contains_key("lato"));
 
     // Uninstalling the VERY LAST font must not trip the empty-library guard!
-    let snap = uninstall_family(lab.paths.clone(), Some(&lab.os), "jetbrains-mono", |dir| {
+    let last = ["jetbrains-mono".to_string()];
+    let (_, snap) = uninstall_families(lab.paths.clone(), Some(&lab.os), &last, |dir| {
         fs::remove_dir_all(dir).map_err(|e| e.to_string())
     })
     .unwrap();
     assert_eq!(snap.problem, None);
     assert!(snap.local_families.is_empty());
     assert!(lab.os.active().is_empty());
+}
+
+#[test]
+fn a_font_that_cannot_be_moved_to_the_trash_keeps_everything() {
+    let lab = Lab::used();
+    let mut state = lab.saved_state();
+    state.add_to_collection("Work", "lato");
+    state.add_to_collection("Work", "jetbrains-mono");
+    state.save(&lab.paths.state_file).unwrap();
+    let was_active = lab.os.active();
+    assert!(was_active.contains(&"lato".to_string()));
+
+    let both = ["lato".to_string(), "jetbrains-mono".to_string()];
+    let (report, snap) = uninstall_families(lab.paths.clone(), Some(&lab.os), &both, |dir| {
+        if dir.ends_with("lato") {
+            return Err("file is in use".to_string());
+        }
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())
+    })
+    .unwrap();
+
+    assert_eq!(
+        report.removed.keys().collect::<Vec<_>>(),
+        ["jetbrains-mono"]
+    );
+    assert_eq!(report.failed.len(), 1);
+    let toast = report.toast();
+    assert!(toast.is_warning && toast.message.contains("file is in use"));
+    let left: Vec<_> = snap.local_families.iter().map(|f| &f.slug).collect();
+    assert_eq!(left, ["lato"]);
+    assert_eq!(lab.os.active(), ["lato"]);
+    let members = lab.saved_state().collections["Work"].clone();
+    assert_eq!(members.into_iter().collect::<Vec<_>>(), ["lato"]);
 }
 
 #[test]

@@ -4,7 +4,9 @@ use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use yafa_sources::{BoxFuture, HttpClient, HttpRequestHeaders, HttpResponse, PreviewCache, Result};
+use yafa_sources::{
+    BoxFuture, CacheStats, HttpClient, HttpRequestHeaders, HttpResponse, PreviewCache, Result,
+};
 
 /// Ten bytes that start like a TrueType font.
 const FONT: &[u8] = b"\x00\x01\x00\x00font-a";
@@ -181,4 +183,41 @@ async fn a_preview_wanted_twice_at_once_is_downloaded_once() {
     );
     assert_eq!(first.unwrap(), second.unwrap());
     assert_eq!(hits.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn preview_cache_stats_and_clear_report_and_empty_cache() {
+    let tmp = TempDir::new().unwrap();
+    let cache_dir = tmp.path().join("preview-cache");
+    let cache = PreviewCache::new(cache_dir.clone(), 1024 * 1024);
+
+    // Missing directory reports empty stats and clears cleanly without error.
+    assert_eq!(cache.stats(), CacheStats::default());
+    assert_eq!(cache.clear().unwrap(), CacheStats::default());
+    assert!(!cache_dir.exists());
+
+    // Populate with two cached previews.
+    cache.put("font-a", &[1u8; 120]).unwrap();
+    cache.put("font-b", &[2u8; 345]).unwrap();
+    assert_eq!(
+        cache.stats(),
+        CacheStats {
+            file_count: 2,
+            total_bytes: 465,
+        }
+    );
+    assert_eq!(cache.total_bytes(), 465);
+
+    // Clearing removes all files, leaves the cache directory intact, and returns removed totals.
+    let cleared = cache.clear().unwrap();
+    assert_eq!(
+        cleared,
+        CacheStats {
+            file_count: 2,
+            total_bytes: 465,
+        }
+    );
+    assert!(cache_dir.is_dir());
+    assert_eq!(cache.stats(), CacheStats::default());
+    assert_eq!(cache.clear().unwrap(), CacheStats::default());
 }

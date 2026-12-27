@@ -1,171 +1,68 @@
-//! Phase 4 UI components: dismissible toasts, collection management bar, toggle switches,
-//! font conflict resolution modal, uninstall confirmation modal, and drag-and-drop overlay.
+//! Toasts, the bar of the open collection, dialogs for font conflicts and confirmations, and
+//! what is shown while files are dragged over the window.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, opaque, row, space, text, text_input};
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::widget::{
+    Id, button, column, container, mouse_area, opaque, row, space, text, text_input,
+};
+use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
 use yafa_core::CollisionPolicy;
 
+use crate::selection::ConfirmAction;
 use crate::state::{AppState, Message};
 use crate::theme::{
     ACTIVE_GREEN, BG_BASE, BG_ELEVATED, BG_SURFACE, CREAM, DANGER_RED, HAIRLINE, HAIRLINE_HOVER,
-    INK_DARK, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, hairline_border, subtle_border,
+    INK_DARK, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, cream_btn_style, danger_btn_style,
+    ghost_btn_style, hairline_border, minimal_input_style,
 };
+use crate::widgets::{label_btn, modal, small_btn};
 
-/// Unambiguous sliding toggle switch with an explicit label, replacing state-ambiguous buttons.
-pub fn view_toggle_switch<'a>(
-    is_on: bool,
-    on_label: &'static str,
-    off_label: &'static str,
-    accent: Color,
-    message: Message,
-) -> Element<'a, Message> {
-    let track_bg = if is_on {
-        accent.scale_alpha(0.24)
-    } else {
-        BG_BASE
-    };
-    let track_border = if is_on { accent } else { HAIRLINE };
-    let knob_color = if is_on { accent } else { TEXT_MUTED };
-
-    let knob = container(space::horizontal())
-        .width(Length::Fixed(12.0))
-        .height(Length::Fixed(12.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(knob_color)),
-            border: Border {
-                radius: 6.0.into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-
-    let track_row = if is_on {
-        row![space::horizontal(), knob]
-    } else {
-        row![knob, space::horizontal()]
-    }
-    .align_y(Alignment::Center)
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    let track = container(track_row)
-        .width(Length::Fixed(30.0))
-        .height(Length::Fixed(16.0))
-        .padding([2, 2])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(track_bg)),
-            border: Border {
-                color: track_border,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        });
-
-    let label_text = if is_on { on_label } else { off_label };
-    let label_color = if is_on { accent } else { TEXT_MUTED };
-    let label_width = (on_label.len().max(off_label.len()) as f32 * 6.5).max(20.0);
-
-    button(
-        row![
-            track,
-            text(label_text)
-                .size(11)
-                .color(label_color)
-                .wrapping(Wrapping::None)
-                .width(Length::Fixed(label_width)),
-        ]
-        .spacing(7)
-        .align_y(Alignment::Center),
-    )
-    .height(Length::Fixed(26.0))
-    .padding([3, 8])
-    .on_press(message)
-    .style(move |_, status| button::Style {
-        background: Some(Background::Color(
-            if matches!(status, button::Status::Hovered) {
-                BG_ELEVATED
-            } else {
-                Color::TRANSPARENT
-            },
-        )),
-        text_color: label_color,
-        border: Border {
-            color: if matches!(status, button::Status::Hovered) {
-                HAIRLINE
-            } else {
-                Color::TRANSPARENT
-            },
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        ..Default::default()
-    })
-    .into()
-}
-
-/// Dismissible notification banner with optional Undo button shown above the grid.
-pub fn view_toast_banner(state: &AppState) -> Option<Element<'_, Message>> {
+/// A short message that disappears after a while, with an optional Undo button.
+pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
     let toast = state.toast.as_ref()?;
     let accent = if toast.is_warning {
         WARN_AMBER
     } else {
-        HAIRLINE_HOVER
+        TEXT_MUTED
     };
-    let text_color = if toast.is_warning {
+    let message = text(&toast.message).size(12).color(if toast.is_warning {
         WARN_AMBER
     } else {
         TEXT_PRIMARY
-    };
-
-    let mut content = row![
-        text(&toast.message)
-            .size(12)
-            .color(text_color)
-            .width(Length::Fill),
-    ]
-    .spacing(10)
+    });
+    // Long messages wrap instead of pushing the buttons out.
+    let is_long = toast.message.chars().count() > 70;
+    let mut content = row![message.width(if is_long {
+        Length::Fill
+    } else {
+        Length::Shrink
+    })]
+    .spacing(12)
     .align_y(Alignment::Center);
-
     if toast.undo.is_some() {
-        content = content.push(
-            button(
-                text("Undo")
-                    .size(12)
-                    .color(INK_DARK)
-                    .wrapping(Wrapping::None),
-            )
-            .padding([4, 12])
-            .on_press(Message::TriggerUndo)
-            .style(cream_btn_style()),
-        );
+        content = content.push(small_btn("Undo", Message::TriggerUndo, true));
     }
+    content = content.push(small_btn("Dismiss", Message::DismissToast, false));
 
-    content = content.push(
-        button(
-            text("Dismiss")
-                .size(11)
-                .color(TEXT_MUTED)
-                .wrapping(Wrapping::None),
-        )
-        .padding([4, 10])
-        .on_press(Message::DismissToast)
-        .style(ghost_btn_style()),
-    );
-
-    Some(
+    Some(opaque(
         container(content)
-            .width(Length::Fill)
-            .padding([8, 16])
+            .max_width(640)
+            .padding([8, 14])
             .style(move |_| container::Style {
-                background: Some(Background::Color(BG_SURFACE)),
+                background: Some(Background::Color(BG_ELEVATED)),
                 border: hairline_border(accent),
+                shadow: Shadow {
+                    color: Color::BLACK.scale_alpha(0.6),
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 18.0,
+                },
                 ..Default::default()
-            })
-            .into(),
-    )
+            }),
+    ))
 }
+
+/// The field a collection is renamed in. It has the focus as soon as it appears.
+pub(crate) const RENAME_INPUT_ID: Id = Id::new("rename-collection");
 
 /// Collection action header shown when a collection is selected in the sidebar:
 /// 1-click Activate/Deactivate All, Rename, and Safe Delete.
@@ -187,32 +84,39 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
             .unwrap_or(col_name.as_str());
         row![
             text_input("Collection name…", draft)
+                .id(RENAME_INPUT_ID)
                 .on_input(Message::RenameCollectionInputChanged)
                 .on_submit(Message::ConfirmRenameCollection)
                 .size(13)
                 .padding([5, 10])
                 .width(Length::Fixed(220.0))
-                .style(rename_input_style),
+                .style(minimal_input_style),
             button(
-                text("Save")
-                    .size(11)
-                    .color(INK_DARK)
-                    .wrapping(Wrapping::None),
+                container(
+                    text("Save")
+                        .size(11)
+                        .color(INK_DARK)
+                        .wrapping(Wrapping::None)
+                )
+                .center_y(Length::Fill)
             )
             .height(Length::Fixed(28.0))
-            .padding([4, 12])
+            .padding([0, 12])
             .on_press(Message::ConfirmRenameCollection)
             .style(cream_btn_style()),
             button(
-                text("Cancel")
-                    .size(11)
-                    .color(TEXT_MUTED)
-                    .wrapping(Wrapping::None),
+                container(
+                    text("Cancel")
+                        .size(11)
+                        .color(TEXT_MUTED)
+                        .wrapping(Wrapping::None)
+                )
+                .center_y(Length::Fill)
             )
             .height(Length::Fixed(28.0))
-            .padding([4, 10])
+            .padding([0, 10])
             .on_press(Message::CancelRenameCollection)
-            .style(ghost_btn_style()),
+            .style(ghost_btn_style(false)),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -241,116 +145,50 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
         .into()
     };
 
+    let action = |label: &'static str, color| {
+        label_btn(label, 11.0, color, 28.0).style(ghost_btn_style(false))
+    };
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
-
     if local > 0 {
-        let target_active = !all_local_active;
-        let label = if all_local_active {
-            "Deactivate All"
-        } else {
-            "Activate All"
+        let set_active = Message::SetCollectionActive {
+            collection: col_name.clone(),
+            active: !all_local_active,
         };
-        actions = actions.push(
-            button(
-                text(label)
-                    .size(11)
-                    .color(if all_local_active {
-                        ACTIVE_GREEN
-                    } else {
-                        INK_DARK
-                    })
-                    .wrapping(Wrapping::None),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([4, 12])
-            .on_press(Message::SetCollectionActive {
-                collection: col_name.clone(),
-                active: target_active,
+        actions = actions
+            .push(if all_local_active {
+                action("Deactivate All", ACTIVE_GREEN).on_press(set_active)
+            } else {
+                label_btn("Activate All", 11.0, INK_DARK, 28.0)
+                    .on_press(set_active)
+                    .style(cream_btn_style())
             })
-            .style(move |_, status| button::Style {
-                background: Some(Background::Color(if all_local_active {
-                    if matches!(status, button::Status::Hovered) {
-                        BG_ELEVATED
-                    } else {
-                        BG_BASE
-                    }
-                } else if matches!(status, button::Status::Hovered) {
-                    TEXT_PRIMARY
-                } else {
-                    CREAM
-                })),
-                text_color: if all_local_active {
-                    ACTIVE_GREEN
-                } else {
-                    INK_DARK
-                },
-                border: subtle_border(if all_local_active {
-                    ACTIVE_GREEN
-                } else {
-                    CREAM
-                }),
-                ..Default::default()
-            }),
-        );
+            .push(
+                action("Export .zip", TEXT_PRIMARY)
+                    .on_press(Message::ExportCollection(col_name.clone())),
+            );
     }
-
     if !is_renaming {
         actions = actions.push(
-            button(
-                text("Rename")
-                    .size(11)
-                    .color(TEXT_PRIMARY)
-                    .wrapping(Wrapping::None),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([4, 10])
-            .on_press(Message::StartRenameCollection(col_name.clone()))
-            .style(ghost_btn_style()),
+            action("Rename", TEXT_PRIMARY)
+                .on_press(Message::StartRenameCollection(col_name.clone())),
         );
     }
-
     let is_confirming_delete =
         state.confirm_delete_collection.as_deref() == Some(col_name.as_str());
-    if is_confirming_delete {
-        actions = actions
+    actions = if is_confirming_delete {
+        actions
             .push(
-                button(
-                    text("Delete?")
-                        .size(11)
-                        .color(DANGER_RED)
-                        .wrapping(Wrapping::None),
-                )
-                .height(Length::Fixed(28.0))
-                .padding([4, 10])
-                .on_press(Message::DeleteCollection(col_name.clone()))
-                .style(danger_btn_style()),
+                action("Delete?", DANGER_RED)
+                    .on_press(Message::DeleteCollection(col_name.clone()))
+                    .style(danger_btn_style()),
             )
-            .push(
-                button(
-                    text("Cancel")
-                        .size(11)
-                        .color(TEXT_MUTED)
-                        .wrapping(Wrapping::None),
-                )
-                .height(Length::Fixed(28.0))
-                .padding([4, 10])
-                .on_press(Message::AskDeleteCollection(None))
-                .style(ghost_btn_style()),
-            );
+            .push(action("Cancel", TEXT_MUTED).on_press(Message::AskDeleteCollection(None)))
     } else {
-        actions = actions.push(
-            button(
-                text("Delete")
-                    .size(11)
-                    .color(TEXT_MUTED)
-                    .wrapping(Wrapping::None),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([4, 10])
-            .on_press(Message::AskDeleteCollection(Some(col_name.clone())))
-            .style(ghost_btn_style()),
-        );
-    }
+        actions.push(
+            action("Delete", TEXT_MUTED)
+                .on_press(Message::AskDeleteCollection(Some(col_name.clone()))),
+        )
+    };
 
     Some(
         container(
@@ -451,55 +289,67 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
 
     let primary_actions = row![
         button(
-            text("Update (Replace)")
-                .size(12)
-                .color(INK_DARK)
-                .wrapping(Wrapping::None),
+            container(
+                text("Update (Replace)")
+                    .size(12)
+                    .color(INK_DARK)
+                    .wrapping(Wrapping::None)
+            )
+            .center_y(Length::Fill)
         )
         .height(Length::Fixed(34.0))
-        .padding([8, 16])
+        .padding([0, 16])
         .on_press(Message::ResolveCollision {
             policy: CollisionPolicy::Overwrite,
             apply_to_all: false,
         })
         .style(cream_btn_style()),
         button(
-            text("Keep both")
-                .size(12)
-                .color(TEXT_PRIMARY)
-                .wrapping(Wrapping::None),
+            container(
+                text("Keep both")
+                    .size(12)
+                    .color(TEXT_PRIMARY)
+                    .wrapping(Wrapping::None)
+            )
+            .center_y(Length::Fill)
         )
         .height(Length::Fixed(34.0))
-        .padding([8, 14])
+        .padding([0, 14])
         .on_press(Message::ResolveCollision {
             policy: CollisionPolicy::KeepBoth,
             apply_to_all: false,
         })
-        .style(ghost_btn_style()),
+        .style(ghost_btn_style(false)),
         button(
-            text("Skip")
-                .size(12)
-                .color(TEXT_MUTED)
-                .wrapping(Wrapping::None),
+            container(
+                text("Skip")
+                    .size(12)
+                    .color(TEXT_MUTED)
+                    .wrapping(Wrapping::None)
+            )
+            .center_y(Length::Fill)
         )
         .height(Length::Fixed(34.0))
-        .padding([8, 14])
+        .padding([0, 14])
         .on_press(Message::ResolveCollision {
             policy: CollisionPolicy::Skip,
             apply_to_all: false,
         })
-        .style(ghost_btn_style()),
+        .style(ghost_btn_style(false)),
         space::horizontal(),
         button(
-            text("Later")
-                .size(11)
-                .color(TEXT_MUTED)
-                .wrapping(Wrapping::None),
+            container(
+                text("Later")
+                    .size(11)
+                    .color(TEXT_MUTED)
+                    .wrapping(Wrapping::None)
+            )
+            .center_y(Length::Fill)
         )
         .height(Length::Fixed(34.0))
-        .padding([8, 12])
+        .padding([0, 12])
         .on_press(Message::DismissCollisions)
-        .style(ghost_btn_style()),
+        .style(ghost_btn_style(false)),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -532,7 +382,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                     policy: CollisionPolicy::Overwrite,
                     apply_to_all: true,
                 })
-                .style(ghost_btn_style()),
+                .style(ghost_btn_style(false)),
                 button(
                     text("Keep all")
                         .size(11)
@@ -544,7 +394,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                     policy: CollisionPolicy::KeepBoth,
                     apply_to_all: true,
                 })
-                .style(ghost_btn_style()),
+                .style(ghost_btn_style(false)),
                 button(
                     text("Skip all")
                         .size(11)
@@ -556,7 +406,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                     policy: CollisionPolicy::Skip,
                     apply_to_all: true,
                 })
-                .style(ghost_btn_style()),
+                .style(ghost_btn_style(false)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -577,92 +427,104 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
         .on_press(Message::Noop),
     );
 
-    Some(opaque(
-        mouse_area(
-            container(card)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .padding(24)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.78))),
-                    ..Default::default()
-                }),
-        )
-        .on_press(Message::Noop),
-    ))
+    Some(modal(card, Message::Noop))
 }
 
-/// Confirmation dialog before moving a locally installed font family to the Recycle Bin.
-pub fn view_uninstall_confirm_modal<'a>(name: &'a str) -> Element<'a, Message> {
-    let body = column![
-        text(format!("Uninstall {name}?"))
-            .size(20)
-            .color(TEXT_PRIMARY),
-        text(
-            "This font family will be deactivated in your OS, removed from favorites and \
-             collections, and its folder will be moved to the Recycle Bin."
+/// Asks before fonts are uninstalled, or before a lot of them are installed.
+pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
+    let names: Vec<&str> = match action {
+        ConfirmAction::Uninstall(fonts) => fonts.iter().map(|(_, name)| name.as_str()).collect(),
+        ConfirmAction::Install(fonts) => fonts.iter().map(|(_, name, _)| name.as_str()).collect(),
+    };
+    let what = match &names[..] {
+        [name] => name.to_string(),
+        _ => format!("{} fonts", names.len()),
+    };
+    let (title, detail, button_label, accent) = match action {
+        ConfirmAction::Uninstall(_) => (
+            format!("Uninstall {what}?"),
+            if names.len() == 1 {
+                "This font family will be deactivated in your OS, removed from favorites and \
+                 collections, and its folder will be moved to the Recycle Bin."
+            } else {
+                "These font families will be deactivated in your OS, removed from favorites and \
+                 collections, and their folders will be moved to the Recycle Bin."
+            },
+            "Move to Recycle Bin",
+            DANGER_RED,
+        ),
+        ConfirmAction::Install(_) => (
+            format!("Install {what}?"),
+            "They are downloaded one after another. You can go on working and cancel at any time.",
+            "Install",
+            HAIRLINE_HOVER,
+        ),
+    };
+
+    const MAX_LISTED: usize = 8;
+    let mut body = column![text(title).size(20).color(TEXT_PRIMARY)].spacing(16);
+    if names.len() > 1 {
+        let mut list = names[..names.len().min(MAX_LISTED)].join(", ");
+        if names.len() > MAX_LISTED {
+            list.push_str(&format!(" and {} more", names.len() - MAX_LISTED));
+        }
+        body = body.push(text(list).size(13).color(TEXT_PRIMARY));
+    }
+    let accept = button(
+        container(
+            text(button_label)
+                .size(12)
+                .color(match action {
+                    ConfirmAction::Uninstall(_) => DANGER_RED,
+                    ConfirmAction::Install(_) => INK_DARK,
+                })
+                .wrapping(Wrapping::None),
         )
-        .size(13)
-        .color(TEXT_MUTED),
+        .center_y(Length::Fill),
+    )
+    .height(Length::Fixed(34.0))
+    .padding([0, 16])
+    .on_press(Message::AcceptConfirm);
+    body = body.push(text(detail).size(13).color(TEXT_MUTED)).push(
         row![
             space::horizontal(),
             button(
-                text("Cancel")
-                    .size(12)
-                    .color(TEXT_PRIMARY)
-                    .wrapping(Wrapping::None),
+                container(
+                    text("Cancel")
+                        .size(12)
+                        .color(TEXT_PRIMARY)
+                        .wrapping(Wrapping::None)
+                )
+                .center_y(Length::Fill)
             )
             .height(Length::Fixed(34.0))
-            .padding([8, 16])
-            .on_press(Message::CancelUninstallFamily)
-            .style(ghost_btn_style()),
-            button(
-                text("Move to Recycle Bin")
-                    .size(12)
-                    .color(DANGER_RED)
-                    .wrapping(Wrapping::None),
-            )
-            .height(Length::Fixed(34.0))
-            .padding([8, 16])
-            .on_press(Message::ConfirmUninstallFamily)
-            .style(danger_btn_style()),
+            .padding([0, 16])
+            .on_press(Message::CancelConfirm)
+            .style(ghost_btn_style(false)),
+            match action {
+                ConfirmAction::Uninstall(_) => accept.style(danger_btn_style()),
+                ConfirmAction::Install(_) => accept.style(cream_btn_style()),
+            },
         ]
         .spacing(10)
         .align_y(Alignment::Center),
-    ]
-    .spacing(16);
+    );
 
     let card = opaque(
         mouse_area(
             container(body)
                 .width(Length::Fixed(480.0))
                 .padding(26)
-                .style(|_| container::Style {
+                .style(move |_| container::Style {
                     background: Some(Background::Color(BG_SURFACE)),
-                    border: hairline_border(DANGER_RED),
+                    border: hairline_border(accent),
                     ..Default::default()
                 }),
         )
         .on_press(Message::Noop),
     );
 
-    opaque(
-        mouse_area(
-            container(card)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .padding(24)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.80))),
-                    ..Default::default()
-                }),
-        )
-        .on_press(Message::CancelUninstallFamily),
-    )
+    modal(card, Message::CancelConfirm)
 }
 
 /// Full-window visual overlay displayed while dragging files over the yafa window.
@@ -701,64 +563,4 @@ pub fn view_drag_drop_overlay<'a>() -> Element<'a, Message> {
             ..Default::default()
         })
         .into()
-}
-
-fn cream_btn_style() -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    |_, status| button::Style {
-        background: Some(Background::Color(
-            if matches!(status, button::Status::Hovered) {
-                TEXT_PRIMARY
-            } else {
-                CREAM
-            },
-        )),
-        text_color: INK_DARK,
-        border: hairline_border(CREAM),
-        ..Default::default()
-    }
-}
-
-fn ghost_btn_style() -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    |_, status| button::Style {
-        background: Some(Background::Color(
-            if matches!(status, button::Status::Hovered) {
-                BG_ELEVATED
-            } else {
-                BG_BASE
-            },
-        )),
-        text_color: TEXT_PRIMARY,
-        border: hairline_border(HAIRLINE),
-        ..Default::default()
-    }
-}
-
-fn danger_btn_style() -> impl Fn(&iced::Theme, button::Status) -> button::Style {
-    |_, status| button::Style {
-        background: Some(Background::Color(
-            if matches!(status, button::Status::Hovered) {
-                DANGER_RED.scale_alpha(0.22)
-            } else {
-                DANGER_RED.scale_alpha(0.10)
-            },
-        )),
-        text_color: DANGER_RED,
-        border: hairline_border(DANGER_RED),
-        ..Default::default()
-    }
-}
-
-fn rename_input_style(_: &iced::Theme, status: text_input::Status) -> text_input::Style {
-    let border_color = match status {
-        text_input::Status::Focused { .. } => CREAM,
-        _ => HAIRLINE_HOVER,
-    };
-    text_input::Style {
-        background: Background::Color(BG_BASE),
-        border: hairline_border(border_color),
-        icon: TEXT_MUTED,
-        placeholder: TEXT_MUTED,
-        value: TEXT_PRIMARY,
-        selection: Color::from_rgba8(0xFA, 0xF8, 0xDF, 0.25),
-    }
 }

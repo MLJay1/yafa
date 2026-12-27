@@ -1,3 +1,5 @@
+use bytes::Bytes;
+
 /// Parameters for shaping and rasterizing a single font specimen strip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderRequest {
@@ -13,6 +15,9 @@ pub struct RenderRequest {
     pub max_width_px: Option<u32>,
     pub padding_px: u32,
     pub face_index: u32,
+    pub letter_spacing_em: f32,
+    pub line_height: f32,
+    pub wrap_width_px: Option<u32>,
 }
 
 impl RenderRequest {
@@ -28,6 +33,9 @@ impl RenderRequest {
             max_width_px: None,
             padding_px: 12,
             face_index: 0,
+            letter_spacing_em: 0.0,
+            line_height: 1.35,
+            wrap_width_px: None,
         }
     }
 
@@ -57,6 +65,21 @@ impl RenderRequest {
         self
     }
 
+    pub fn with_letter_spacing(mut self, em: f32) -> Self {
+        self.letter_spacing_em = em;
+        self
+    }
+
+    pub fn with_line_height(mut self, line_height: f32) -> Self {
+        self.line_height = line_height;
+        self
+    }
+
+    pub fn with_wrap_width(mut self, wrap_width_px: Option<u32>) -> Self {
+        self.wrap_width_px = wrap_width_px;
+        self
+    }
+
     pub fn cache_key(&self) -> SpecimenCacheKey {
         // Exact values: some axes only go from 0 to 1.
         let mut sorted_vars: Vec<(String, u32)> = self
@@ -69,6 +92,17 @@ impl RenderRequest {
         let mut sorted_feats: Vec<(String, bool)> = self.features.clone();
         sorted_feats.sort();
 
+        let letter_spacing_bits = if self.letter_spacing_em == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            self.letter_spacing_em.to_bits()
+        };
+        let line_height_bits = if self.line_height == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            self.line_height.to_bits()
+        };
+
         SpecimenCacheKey {
             font_key: self.font_key.clone(),
             face_index: self.face_index,
@@ -80,6 +114,9 @@ impl RenderRequest {
             background: self.background,
             max_width_px: self.max_width_px,
             padding_px: self.padding_px,
+            letter_spacing_bits,
+            line_height_bits,
+            wrap_width_px: self.wrap_width_px,
         }
     }
 }
@@ -97,6 +134,9 @@ pub struct SpecimenCacheKey {
     pub background: [u8; 4],
     pub max_width_px: Option<u32>,
     pub padding_px: u32,
+    pub letter_spacing_bits: u32,
+    pub line_height_bits: u32,
+    pub wrap_width_px: Option<u32>,
 }
 
 /// OpenType typographic feature discovered in a font's GSUB/GPOS tables.
@@ -124,6 +164,19 @@ pub struct CharsetGroup {
     pub sample: String,
 }
 
+/// Result of checking whether a font's `cmap` supports all non-whitespace characters in a text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextCoverage {
+    pub supported: Vec<char>,
+    pub missing: Vec<char>,
+}
+
+impl TextCoverage {
+    pub fn is_complete(&self) -> bool {
+        self.missing.is_empty()
+    }
+}
+
 /// Structural typographic details extracted from a font binary for the overview modal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontInspection {
@@ -138,8 +191,12 @@ pub struct FontInspection {
 pub struct RenderedSpecimen {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// Shared, so that passing the image on doesn't copy it.
+    pub rgba: Bytes,
     pub advance_width_px: f32,
+    /// Where a text cursor goes in the image: before each character and after the last one.
+    /// Empty if the text has several lines.
+    pub caret_stops: Vec<f32>,
     pub glyph_ids: Vec<u32>,
     pub has_notdef: bool,
     pub ink_sum: u64,

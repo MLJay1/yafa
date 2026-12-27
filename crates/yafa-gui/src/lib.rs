@@ -1,27 +1,36 @@
 //! Pure-Rust `iced` desktop application for `yafa`.
 
 mod cards;
+mod compare;
 mod dialogs;
 pub mod edits;
+mod grid;
 pub mod installs;
 pub mod library;
+mod overview;
 pub mod runtime;
 pub mod search;
+mod selection;
+mod settings;
+mod specimen_input;
 pub mod state;
 pub mod theme;
 pub mod view;
 pub mod watcher;
+mod widgets;
 
 pub use installs::{InstallEnd, InstallJob, InstallOutcome, InstallStatus};
 pub use library::{
-    LoadOptions, Recovery, import_dropped_paths, load_library, read_library, recover_library,
-    resolve_collision, save_edits, uninstall_family,
+    LoadOptions, Recovery, UninstallReport, import_dropped_paths, load_library, read_library,
+    recover_library, resolve_collision, save_edits, uninstall_families,
 };
 pub use runtime::YafaApp;
 pub use search::score_card;
+pub use selection::{BatchAction, ConfirmAction};
 pub use state::{
     AppEffect, AppState, CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult,
-    DrawerState, FontCardItem, LibrarySnapshot, LoadStatus, Message, NavView, PendingCollision,
-    PreviewFont, PreviewStyleOption, ProviderFailure, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction, apply_message,
+    CompareFontItem, DrawerState, FontCardItem, LibrarySnapshot, LoadStatus, Message, NavView,
+    PendingCollision, PreviewFont, PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset,
+    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction,
+    apply_message,
 };

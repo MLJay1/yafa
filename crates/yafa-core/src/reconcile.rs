@@ -8,8 +8,8 @@ use crate::config::{FamilyManifest, YafaState};
 use crate::db::{CacheDb, FamilyRecord, FileStamp, IndexedFontFile};
 use crate::error::{Result, YafaError};
 use crate::ingest::{
-    CollisionPolicy, FamilyCollision, IngestNotice, IngestReport, KnownFonts, ingest_path,
-    is_junk_path, is_os_junk, sha256_hex,
+    CollisionPolicy, FamilyCollision, IngestNotice, IngestOptions, IngestReport, KnownFonts,
+    ingest_with_options, is_junk_path, is_os_junk, sha256_hex,
 };
 use crate::metadata::parse_font_bytes;
 use crate::model::{AxisInfo, FontFormat, LicenseKind, ParsedFontMetadata};
@@ -126,6 +126,8 @@ pub fn reconcile_library(
 
     let mut known_fonts = db.known_font_paths(&paths.library)?;
 
+    let convert_woff2 = state.preferences.convert_woff2_on_import;
+
     // 1. Auto-ingest `inbox/`.
     ingest_top_level_entries(
         &paths.inbox,
@@ -133,6 +135,7 @@ pub fn reconcile_library(
         paths,
         &mut known_fonts,
         options.collision_policy,
+        convert_woff2,
         &mut report,
     )?;
 
@@ -143,6 +146,7 @@ pub fn reconcile_library(
         paths,
         &mut known_fonts,
         options.collision_policy,
+        convert_woff2,
         &mut report,
     )?;
 
@@ -440,6 +444,27 @@ pub fn ingest_and_settle_source(
     source_label: &str,
     settle_in_place: bool,
 ) -> Result<(IngestReport, Vec<LibraryIssue>)> {
+    ingest_and_settle_source_with_woff2(
+        source,
+        paths,
+        db,
+        policy,
+        source_label,
+        settle_in_place,
+        false,
+    )
+}
+
+/// Like [`ingest_and_settle_source`], with optional `.woff2` auto-decompression on import.
+pub fn ingest_and_settle_source_with_woff2(
+    source: &Path,
+    paths: &YafaPaths,
+    db: &CacheDb,
+    policy: CollisionPolicy,
+    source_label: &str,
+    settle_in_place: bool,
+    convert_woff2: bool,
+) -> Result<(IngestReport, Vec<LibraryIssue>)> {
     let mut issues = Vec::new();
     let subject = source
         .file_name()
@@ -459,7 +484,17 @@ pub fn ingest_and_settle_source(
     }
 
     let known_fonts = db.known_font_paths(&paths.library)?;
-    let ingested = match ingest_path(source, paths, &known_fonts, policy, Some(source_label)) {
+    let ingested = match ingest_with_options(
+        source,
+        paths,
+        &known_fonts,
+        &IngestOptions {
+            policy,
+            source_label: Some(source_label),
+            convert_woff2,
+            ..Default::default()
+        },
+    ) {
         Ok(ingested) => ingested,
         Err(YafaError::Zip(err)) => {
             let reason = format!("The archive could not be opened: {err}");
@@ -503,6 +538,7 @@ fn ingest_top_level_entries(
     paths: &YafaPaths,
     known_fonts: &mut KnownFonts,
     collision_policy: CollisionPolicy,
+    convert_woff2: bool,
     report: &mut ReconcileReport,
 ) -> Result<()> {
     let mut entries = Vec::new();
@@ -557,12 +593,16 @@ fn ingest_top_level_entries(
         }
 
         let source_label = if files_only { "local-drop" } else { "inbox" };
-        let mut ingested = match ingest_path(
+        let mut ingested = match ingest_with_options(
             &path,
             paths,
             known_fonts,
-            collision_policy,
-            Some(source_label),
+            &IngestOptions {
+                policy: collision_policy,
+                source_label: Some(source_label),
+                convert_woff2,
+                ..Default::default()
+            },
         ) {
             Ok(ingested) => ingested,
             Err(YafaError::Zip(err)) => {

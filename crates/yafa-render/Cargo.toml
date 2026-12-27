@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes.workspace = true
 rustybuzz.workspace = true
 skrifa.workspace = true
 thiserror.workspace = true

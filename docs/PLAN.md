@@ -25,9 +25,10 @@
 | **Phase 2 (`yafa-os`, `yafa-sources`)** | Windows (`%LOCALAPPDATA%\Microsoft\Windows\Fonts\yafa` + HKCU + `AddFontResourceW` / `WM_FONTCHANGE` + deferred locked-file cleanup) & Linux (`~/.local/share/fonts/yafa` symlinks + debounced `fc-cache`) activation, read-only system font discovery, 6 client-side online providers, cross-source deduplicator, bounded atomic preview disk cache. | **Complete (in working tree)** |
 | **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete (in working tree)** |
 | **Phase 4 (Everyday Workflow & Live Watcher)** | Handle-free debounced live inbox/library watcher, interactive collision/update dialog (`Update` / `Keep both` / `Skip`), window drag-and-drop import, Recycle Bin / Trash uninstall with confirmation, 1-click collection activation, collection rename + safe delete with Undo, Reveal-in-Folder file selection, warm-cream sliders, aligned toggle switches, keyboard navigation, and remembered window geometry. | **Complete (in working tree)** |
-| **Phase 5 (Extras, CI & Packaging)** | Paragraph preview (tracking/line-height), script/language coverage filter, export collection bundle, `yafa-cli` companion, CI workflow, portable `.zip` / installer / AppImage / Flatpak packaging. | **Not Started** |
+| **Phase 5 (Extras, CI & Packaging)** | Paragraph preview with tracking & line-height, live character coverage & Cyrillic/Greek detection, Side-by-Side / Heading+Body comparison modal, collection `.zip` bundle export, opt-in `.woff2` import conversion, library folder switching, preview cache management & provider sync timestamps in Settings, GitHub Actions CI, and Windows/Linux release packaging scripts. | **Complete (in working tree)** |
+| **Final check** | Multi-selection with batch actions, text editing inside the preview (can be turned off), style dropdown, preview alignment, and the fixes listed in section 15 of the improvement report. | **Complete (in working tree)** |
 
-**Automated Test Coverage (Current):** `142+` offline workspace tests (`yafa-core`: 51, `yafa-sources`: 22 + 3 ignored live tests, `yafa-render`: 8 + 1 ignored contact-sheet test, `yafa-gui`: 39 + 1 ignored 21-scene snapshot run, `yafa-os`: 13 unit + 9 Windows integration tests), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `174` offline workspace tests (`yafa-core`: 54, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 12 + 1 ignored contact-sheet test, `yafa-gui`: 62 + 7 ignored snapshot runs with 40 scenes, `yafa-os`: 23), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -172,22 +173,12 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 
 ## 10. Remaining Roadmap & Identified Feature Gaps
 
-### Phase 5 — Extras, CI & Packaging (Next Milestone)
-- Cross-platform Windows/Linux QA pass & GitHub Actions CI (tests, clippy, UI snapshots).
-- Release packaging targets (Windows portable `.zip` / installer; Linux binary / AppImage / Flatpak).
-
-### Remaining Post-MVP Backlog (v1.1)
-1. **Cache Management & Provider Diagnostics in Settings:** "Clear Preview Cache" action, live cache disk-usage readout, configurable cache size cap, and per-provider last-synced timestamp.
-2. **Batch Multi-Select:** Multi-select fonts for batch tagging, collecting, or installing.
-3. **Tracking (`letter-spacing`), Line-Height & Paragraph Preview:** Add tracking/leading sliders and multi-line paragraph preview mode in the Overview modal for evaluating body copy.
-4. **Script / Language Coverage Filter:** Filter fonts by supported scripts/character ranges (Latin Extended, Cyrillic, Greek, Arabic, CJK) or verify support for a custom string (`äöüß€`).
-5. **Export Collection Bundle:** Package a collection's desktop font files + preserved `LICENSE*` files into a clean `.zip` for client/printer handoff.
-
-*Previously planned v1.1 items:*
+### Future Ideas (Post-v1.1)
 - **`yafa-cli` companion:** `search`, `install`, `activate`, `deactivate`, `sync`, `refresh`, `status` powered directly by `yafa-core`.
-- Side-by-side font comparison & Heading/Body pairing view.
-- Optional `.woff` / `.woff2` auto-decompression on import.
-- Expanded curated indie foundries (Open Foundry, Collletttivo, additional Velvetyne & LOMT releases) and community provider manifests.
+- **Sharp previews on scaled displays:** Render specimens at the scale factor of the window.
+- **Batch tagging:** Add custom tags to all selected fonts.
+- **Expanded Indie Foundries & Community Manifests:** Open Foundry, Collletttivo, additional Velvetyne & LOMT releases, and user-supplied JSON provider manifests.
+- **Native Installers / AppImage / Flatpak:** Wrap the portable archives built by `scripts/package-windows.ps1` and `scripts/package-linux.sh` into MSI/Inno Setup and AppImage/Flatpak bundles.
 
 ---
 

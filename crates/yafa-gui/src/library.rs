@@ -1,7 +1,7 @@
 //! Loads the library from disk into a [`LibrarySnapshot`] and recovers it when `yafa.toml`
 //! or the folder is unavailable. Takes the OS layer as a parameter so it can be tested.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,13 +9,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yafa_core::{
     CacheDb, CollisionPolicy, FamilyCollision, FontStyle, IndexedFontFile, LibraryIssue,
     LibraryProblem, ReconcileOptions, ReconcileReport, YafaPaths, YafaState,
-    ingest_and_settle_source, latest_state_backup, open_library_state, reconcile_library,
-    record_state_backup, replace_library_state,
+    ingest_and_settle_source_with_woff2, latest_state_backup, open_library_state,
+    reconcile_library, record_state_backup, replace_library_state,
 };
 use yafa_os::{OsFontManager, sync_active_fonts};
 
 use crate::edits::StateEdit;
-use crate::state::LibrarySnapshot;
+use crate::installs::plural;
+use crate::state::{LibrarySnapshot, ToastNotice};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LoadOptions {
@@ -165,47 +166,100 @@ pub fn recover_library(
     snap
 }
 
-/// Deactivates a locally installed font family, removes it from `yafa.toml`, moves its
-/// folder to the recycle bin / trash via `trash_fn`, and reloads the library.
-pub fn uninstall_family(
+/// What became of the fonts that were to be uninstalled.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UninstallReport {
+    /// Names by slug.
+    pub removed: BTreeMap<String, String>,
+    /// Names of fonts that are still there, and why.
+    pub failed: Vec<(String, String)>,
+}
+
+impl UninstallReport {
+    pub fn toast(&self) -> ToastNotice {
+        let mut message = match self.removed.values().next() {
+            None => String::new(),
+            Some(name) if self.removed.len() == 1 => format!("Moved '{name}' to Recycle Bin."),
+            _ => format!("Moved {} fonts to Recycle Bin.", self.removed.len()),
+        };
+        let Some((name, reason)) = self.failed.first() else {
+            return ToastNotice::info(message);
+        };
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        message.push_str(&format!("'{name}' could not be removed: {reason}"));
+        if self.failed.len() > 1 {
+            message.push_str(&format!(
+                " The same goes for {} more.",
+                self.failed.len() - 1
+            ));
+        }
+        ToastNotice::warning(message)
+    }
+}
+
+/// Deactivates installed families, moves their folders to the recycle bin with `trash` and
+/// forgets the user data of those that are gone. Fonts that can't be moved stay as they were.
+pub fn uninstall_families(
     paths: YafaPaths,
     os: Option<&dyn OsFontManager>,
-    slug: &str,
-    trash_fn: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<LibrarySnapshot, String> {
+    slugs: &[String],
+    mut trash: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(UninstallReport, LibrarySnapshot), String> {
     let mut state =
         open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
-    let family_dir = paths.family_dir(slug);
-    let was_active = state.active.contains_key(slug);
-
-    state.remove_family(slug);
-    state
-        .save(&paths.state_file)
-        .map_err(|err| format!("Could not update yafa.toml: {err}"))?;
-
-    // Deactivate in the OS before trashing so font handles/registry entries are released first.
-    if was_active
-        && let Some(os_mgr) = os
-        && let Ok(db) = CacheDb::open(&paths.cache_db)
-    {
-        let _ = sync_active_fonts(os_mgr, &paths, &db, &state);
+    let mut names = HashMap::new();
+    if let Ok(db) = CacheDb::open(&paths.cache_db) {
+        for family in db.list_all_families().unwrap_or_default() {
+            names.insert(family.slug, family.name);
+        }
+        // The OS keeps the files of active fonts open, and open files can't be moved.
+        let mut deactivated = state.clone();
+        for slug in slugs {
+            deactivated.active.remove(slug);
+        }
+        if deactivated.active != state.active
+            && let Some(os) = os
+        {
+            let _ = sync_active_fonts(os, &paths, &db, &deactivated);
+        }
     }
 
-    if family_dir.exists() {
-        trash_fn(&family_dir)
-            .map_err(|err| format!("Could not move '{slug}' to Recycle Bin: {err}"))?;
+    let mut report = UninstallReport::default();
+    for slug in slugs {
+        let name = names.remove(slug).unwrap_or_else(|| slug.clone());
+        let dir = paths.family_dir(slug);
+        match if dir.exists() { trash(&dir) } else { Ok(()) } {
+            Ok(()) => {
+                state.remove_family(slug);
+                report.removed.insert(slug.clone(), name);
+            }
+            Err(reason) => report.failed.push((name, reason)),
+        }
     }
+    let saved = if report.removed.is_empty() {
+        Ok(())
+    } else {
+        state.save(&paths.state_file)
+    };
 
-    // Allow the library to become empty when uninstalling the last font.
-    let snap = load_library(
+    // Activates the fonts again that could not be moved. The last font may be gone now.
+    let mut snap = load_library(
         paths,
         os,
         LoadOptions {
             previously_used: true,
-            allow_empty_library: true,
+            allow_empty_library: !report.removed.is_empty(),
         },
     );
-    Ok(snap)
+    if let Err(err) = saved {
+        snap.issues.push(LibraryIssue::warning(
+            "yafa.toml",
+            format!("Uninstalled fonts are still listed in it: {err}"),
+        ));
+    }
+    Ok((report, snap))
 }
 
 /// Imports files or folders dropped onto the app window without ever deleting or moving
@@ -226,13 +280,14 @@ pub fn import_dropped_paths(
     let mut issues: Vec<LibraryIssue> = Vec::new();
 
     for source in dropped {
-        match ingest_and_settle_source(
+        match ingest_and_settle_source_with_woff2(
             source,
             &paths,
             &db,
             CollisionPolicy::Prompt,
             "local-drop",
             false,
+            state.preferences.convert_woff2_on_import,
         ) {
             Ok((report, item_issues)) => {
                 installed_count += report.installed_files.len();
@@ -274,23 +329,17 @@ pub fn import_dropped_paths(
 
     let collision_count = snap.collisions.len();
     snap.notice = if installed_count > 0 {
-        let noun = if installed_count == 1 {
-            "file"
-        } else {
-            "files"
-        };
-        if collision_count > 0 {
-            Some(format!(
-                "Imported {installed_count} font {noun}; {collision_count} conflict(s) need attention."
-            ))
-        } else {
-            Some(format!("Imported {installed_count} font {noun}."))
-        }
+        let imported = plural(installed_count, "font file");
+        Some(match collision_count {
+            0 => format!("Imported {imported}."),
+            1 => format!("Imported {imported}. One conflict needs your choice."),
+            n => format!("Imported {imported}. {n} conflicts need your choice."),
+        })
     } else if collision_count > 0 {
-        Some(format!(
-            "{collision_count} font conflict{} need your choice.",
-            if collision_count == 1 { "s" } else { "" }
-        ))
+        Some(match collision_count {
+            1 => "One font conflict needs your choice.".to_string(),
+            n => format!("{n} font conflicts need your choice."),
+        })
     } else if duplicates_skipped > 0 {
         Some("Already in your library — no new font files added.".to_string())
     } else if !snap.issues.is_empty() {
@@ -321,9 +370,16 @@ pub fn resolve_collision(
     } else {
         "local-drop"
     };
-    let (report, issues) =
-        ingest_and_settle_source(source, &paths, &db, policy, source_label, settle_in_place)
-            .map_err(|e| format!("Could not resolve conflict: {e}"))?;
+    let (report, issues) = ingest_and_settle_source_with_woff2(
+        source,
+        &paths,
+        &db,
+        policy,
+        source_label,
+        settle_in_place,
+        state.preferences.convert_woff2_on_import,
+    )
+    .map_err(|e| format!("Could not resolve conflict: {e}"))?;
     drop(db);
 
     if state.preferences.activate_on_install && !report.touched_families.is_empty() {
@@ -459,7 +515,7 @@ fn preview_file(files: &[IndexedFontFile]) -> Option<&IndexedFontFile> {
         .or_else(|| files.first())
 }
 
-fn describe_age(saved_at_secs: i64) -> String {
+pub(crate) fn describe_age(saved_at_secs: i64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

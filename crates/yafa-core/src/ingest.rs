@@ -174,6 +174,8 @@ pub struct IngestOptions<'a> {
     pub format_preference: Option<FormatPreference>,
     /// Used when neither a license file nor the font itself names a license.
     pub fallback_license: LicenseKind,
+    /// When `true`, `.woff2` inputs are decompressed to `.ttf`/`.otf` during import.
+    pub convert_woff2: bool,
 }
 
 /// Ingests a `.zip` archive, font file (`.ttf`/`.otf`/`.ttc`), or directory into
@@ -208,6 +210,7 @@ pub fn ingest_with_options(
         policy,
         source_label,
         source_url,
+        convert_woff2,
         ..
     } = *options;
     let mut report = IngestReport::default();
@@ -224,10 +227,13 @@ pub fn ingest_with_options(
 
         let ext = path_extension(source);
         if ext == "zip" {
-            collect_from_zip(source, &mut found, &mut report)?;
+            collect_from_zip(source, convert_woff2, &mut found, &mut report)?;
         } else {
             found.files.push(name.clone());
-            if FontFormat::is_webfont_extension(&ext) {
+            if ext == "woff2" && convert_woff2 {
+                let bytes = fs::read(source).map_err(|e| YafaError::io(source, e))?;
+                add_woff2_candidate(&name, &name, &bytes, &mut found.fonts, &mut report);
+            } else if FontFormat::is_webfont_extension(&ext) {
                 report.notices.push(IngestNotice::WebfontSkipped {
                     path: source.display().to_string(),
                 });
@@ -237,7 +243,7 @@ pub fn ingest_with_options(
             }
         }
     } else if source.is_dir() {
-        collect_from_dir(source, &mut found, &mut report);
+        collect_from_dir(source, convert_woff2, &mut found, &mut report);
     }
 
     let Collected {
@@ -528,6 +534,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 fn collect_from_zip(
     zip_path: &Path,
+    convert_woff2: bool,
     found: &mut Collected,
     report: &mut IngestReport,
 ) -> Result<()> {
@@ -578,7 +585,8 @@ fn collect_from_zip(
         };
 
         let ext = path_extension(&safe_path);
-        if FontFormat::is_webfont_extension(&ext) {
+        let is_woff2_convert = ext == "woff2" && convert_woff2;
+        if !is_woff2_convert && FontFormat::is_webfont_extension(&ext) {
             report
                 .notices
                 .push(IngestNotice::WebfontSkipped { path: raw_name });
@@ -586,7 +594,7 @@ fn collect_from_zip(
         }
 
         let is_font = FontFormat::is_supported_font_extension(&ext);
-        if !is_font && !is_license_filename(&filename) {
+        if !is_font && !is_woff2_convert && !is_license_filename(&filename) {
             continue;
         }
         let bytes = match read_limited(entry, MAX_ZIP_ENTRY_BYTES, &raw_name) {
@@ -599,7 +607,9 @@ fn collect_from_zip(
                 continue;
             }
         };
-        if is_font {
+        if is_woff2_convert {
+            add_woff2_candidate(&raw_name, &filename, &bytes, &mut found.fonts, report);
+        } else if is_font {
             add_font_candidate(&raw_name, &filename, bytes, None, &mut found.fonts, report);
         } else {
             add_license_candidate(raw_name, filename, bytes, &mut found.licenses);
@@ -609,7 +619,12 @@ fn collect_from_zip(
     Ok(())
 }
 
-fn collect_from_dir(dir: &Path, found: &mut Collected, report: &mut IngestReport) {
+fn collect_from_dir(
+    dir: &Path,
+    convert_woff2: bool,
+    found: &mut Collected,
+    report: &mut IngestReport,
+) {
     for entry in WalkDir::new(dir).follow_links(false).sort_by_file_name() {
         let entry = match entry {
             Ok(e) => e,
@@ -647,14 +662,15 @@ fn collect_from_dir(dir: &Path, found: &mut Collected, report: &mut IngestReport
         };
         let ext = path_extension(path);
 
-        if FontFormat::is_webfont_extension(&ext) {
+        let is_woff2_convert = ext == "woff2" && convert_woff2;
+        if !is_woff2_convert && FontFormat::is_webfont_extension(&ext) {
             report
                 .notices
                 .push(IngestNotice::WebfontSkipped { path: display_path });
             continue;
         }
         let is_font = FontFormat::is_supported_font_extension(&ext);
-        if !is_font && !is_license_filename(&filename) {
+        if !is_font && !is_woff2_convert && !is_license_filename(&filename) {
             continue;
         }
         let bytes = match fs::read(path) {
@@ -667,7 +683,9 @@ fn collect_from_dir(dir: &Path, found: &mut Collected, report: &mut IngestReport
                 continue;
             }
         };
-        if is_font {
+        if is_woff2_convert {
+            add_woff2_candidate(&display_path, &filename, &bytes, &mut found.fonts, report);
+        } else if is_font {
             add_font_candidate(
                 &display_path,
                 &filename,
@@ -695,6 +713,57 @@ fn add_license_candidate(
         bytes,
         license_kind,
     });
+}
+
+fn add_woff2_candidate(
+    display_path: &str,
+    filename: &str,
+    compressed_bytes: &[u8],
+    fonts: &mut Vec<CandidateFont>,
+    report: &mut IngestReport,
+) {
+    let decompressed = match wuff::decompress_woff2(compressed_bytes) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            report.notices.push(IngestNotice::CorruptFontSkipped {
+                path: display_path.to_string(),
+                reason: format!("WOFF2 decompression failed: {err}"),
+            });
+            return;
+        }
+    };
+
+    let faces = match parse_font_bytes(&decompressed) {
+        Ok(f) => f,
+        Err(err) => {
+            report.notices.push(IngestNotice::CorruptFontSkipped {
+                path: display_path.to_string(),
+                reason: err.to_string(),
+            });
+            return;
+        }
+    };
+
+    let metadata = faces[0].clone();
+    let dedupe_key = metadata.style_dedupe_key();
+    let sha256 = sha256_hex(&decompressed);
+    let desktop_filename = replace_extension(filename, metadata.format.extension());
+
+    fonts.push(CandidateFont {
+        display_path: display_path.to_string(),
+        filename: desktop_filename,
+        data: FontData::Memory(decompressed),
+        sha256,
+        metadata,
+        dedupe_key,
+    });
+}
+
+fn replace_extension(filename: &str, new_ext: &str) -> String {
+    match filename.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => format!("{stem}.{new_ext}"),
+        _ => format!("{filename}.{new_ext}"),
+    }
 }
 
 fn add_font_candidate(

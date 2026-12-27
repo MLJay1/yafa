@@ -104,10 +104,15 @@ pub struct DebouncedWatcher {
 }
 
 impl DebouncedWatcher {
-    /// Sets the baseline after a reload or save performed by yafa itself.
-    pub fn reset(&mut self, baseline: WatchFingerprint) {
-        self.baseline = Some(baseline);
-        self.pending = None;
+    /// Accepts what yafa itself changed. New files waiting to be imported still count as a
+    /// change: they may have arrived just now.
+    pub fn accept(&mut self, mut current: WatchFingerprint) {
+        let known = self.baseline.take().unwrap_or_default();
+        current.inbox.retain(|entry| known.inbox.contains(entry));
+        current
+            .loose_library
+            .retain(|entry| known.loose_library.contains(entry));
+        self.baseline = Some(current);
     }
 
     /// Feeds a fresh scan result. Returns `true` only once a change has remained stable
@@ -200,6 +205,31 @@ mod tests {
         assert!(watcher.poll(WatchFingerprint::scan(&paths, &ignored)));
         // Steady state does not fire again.
         assert!(!watcher.poll(WatchFingerprint::scan(&paths, &ignored)));
+    }
+
+    #[test]
+    fn files_that_arrive_while_yafa_saves_are_not_missed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = YafaPaths::from_roots(tmp.path().join("YafaFonts"), tmp.path().join("cache"));
+        paths.ensure_dirs().unwrap();
+        let scan = || WatchFingerprint::scan(&paths, &HashSet::new());
+        let mut watcher = DebouncedWatcher::default();
+        assert!(!watcher.poll(scan()));
+
+        // yafa saves its state and adds a family while the user copies a file to the inbox.
+        fs::write(&paths.state_file, b"version = 1").unwrap();
+        fs::create_dir_all(paths.family_dir("inter")).unwrap();
+        watcher.accept(scan());
+        assert!(!watcher.poll(scan()) && !watcher.poll(scan()));
+
+        fs::write(paths.inbox.join("New.ttf"), b"font").unwrap();
+        watcher.accept(scan());
+        assert!(!watcher.poll(scan()));
+        assert!(watcher.poll(scan()));
+
+        // A file that stays there, for example because it is locked, is not reported forever.
+        watcher.accept(scan());
+        assert!(!watcher.poll(scan()) && !watcher.poll(scan()));
     }
 
     #[test]

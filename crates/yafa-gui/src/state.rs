@@ -3,26 +3,45 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bytes::Bytes;
+use iced::keyboard;
 use yafa_core::{
-    ActiveMode, ActiveSelection, AxisInfo, CollisionPolicy, FamilyCollision, FamilySummary,
-    FormatPreference, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind, NerdFontVariant,
-    WindowGeometry, YafaPaths, YafaState, normalize_tag, slugify_family,
+    ActiveMode, ActiveSelection, AxisInfo, CollisionPolicy, ExportReport, FamilyCollision,
+    FamilySummary, FormatPreference, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind,
+    NerdFontVariant, PreviewAlignment, WindowGeometry, YafaPaths, YafaState, normalize_tag,
+    slugify_family,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
-use yafa_render::FontInspection;
-use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily};
+use yafa_render::{FontInspection, TextCoverage};
+use yafa_sources::{
+    CacheStats, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily,
+};
 
 use crate::cards::CardPool;
 use crate::edits::EditLog;
-use crate::installs::{InstallEnd, InstallJob, InstallStatus};
-use crate::library::Recovery;
+use crate::installs::{InstallEnd, InstallJob, InstallStatus, plural};
+use crate::library::{Recovery, UninstallReport};
+use crate::selection::{BatchAction, ConfirmAction};
 use crate::watcher::is_managed_drop_source;
 
 pub const DEFAULT_HEADLINE_TEXT: &str = "The Quick Brown Fox";
 pub const DEFAULT_PANGRAM_TEXT: &str = "Sphinx of black quartz, judge my vow";
+pub const DEFAULT_PARAGRAPH_TEXT: &str = "Typography exists to honor content. Good letterforms balance proportion, rhythm, and contrast across sizes—from crisp interface labels to long editorial copy. 0123456789 · äöüß€";
 pub const MIN_FONT_SIZE_PX: f32 = 14.0;
 pub const MAX_FONT_SIZE_PX: f32 = 140.0;
 pub const DEFAULT_FONT_SIZE_PX: f32 = 52.0;
+
+/// Maximum number of fonts pinned simultaneously in the side-by-side comparison modal.
+pub const MAX_COMPARE_FONTS: usize = 3;
+
+/// The parts of a font card from top to bottom, in pixels. Card height and layout both use them.
+pub(crate) const CARD_PADDING: f32 = 14.0;
+pub(crate) const CARD_HEADER_HEIGHT: f32 = 22.0;
+pub(crate) const CARD_FOOTER_HEIGHT: f32 = 24.0;
+pub(crate) const CARD_SPACING: f32 = 6.0;
+
+/// Text being typed into a card is rendered up to this width; the editor scrolls through it.
+const MAX_EDITED_WIDTH_PX: u32 = 4000;
 
 /// Maximum cached card specimen bitmaps retained in memory before LRU eviction.
 pub const MAX_CACHED_CARD_SPECIMENS: usize = 256;
@@ -108,6 +127,12 @@ impl CanvasTheme {
         }
     }
 
+    /// Like [`Self::colors`] for text on font cards, where the card shows through.
+    pub fn card_colors(self) -> ([u8; 4], [u8; 4]) {
+        let (foreground, [r, g, b, _]) = self.colors();
+        (foreground, [r, g, b, 0])
+    }
+
     pub fn toggled(self) -> Self {
         match self {
             Self::Dark => Self::Light,
@@ -167,7 +192,7 @@ pub enum SamplePreset {
 pub struct SpecimenBitmap {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Bytes,
 }
 
 /// Cached card specimen retained across resizes (stale-while-revalidate) to avoid flashing.
@@ -222,11 +247,7 @@ fn local_style_options(files: &[IndexedFontFile], paths: &YafaPaths) -> Vec<Prev
                 .filter(|_| is_ambiguous)
                 .unwrap_or(&f.subfamily);
             PreviewStyleOption {
-                label: if f.is_variable {
-                    format!("{name} (Variable)")
-                } else {
-                    name.clone()
-                },
+                label: style_label(name, f.is_variable),
                 weight: f.weight,
                 is_italic: f.style == yafa_core::FontStyle::Italic,
                 is_variable: f.is_variable,
@@ -268,7 +289,17 @@ pub struct CardPreviewState {
     pub weight_default: f32,
     pub default_local_path: Option<PathBuf>,
     pub default_online_url: Option<String>,
-    pub bitmap: Option<SpecimenBitmap>,
+    pub rendered: Option<RenderedText>,
+}
+
+/// One line of text as an image, with the places a text cursor can go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedText {
+    /// The text it was made for. If that is empty, the image shows a placeholder.
+    pub text: String,
+    pub bitmap: SpecimenBitmap,
+    /// See [`yafa_render::RenderedSpecimen::caret_stops`].
+    pub caret_stops: Vec<f32>,
 }
 
 impl CardPreviewState {
@@ -346,6 +377,54 @@ impl FontCardItem {
     }
 }
 
+/// A font pinned into the side-by-side / heading-body comparison tray.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CompareFontItem {
+    pub card_id: String,
+    pub slug: String,
+    pub name: String,
+    pub source_name: String,
+    pub font: PreviewFont,
+    pub size_px: f32,
+    pub letter_spacing_em: f32,
+    pub line_height: f32,
+    pub bitmap: Option<SpecimenBitmap>,
+}
+
+fn style_label(name: &str, is_variable: bool) -> String {
+    if is_variable && !name.contains("Variable") {
+        format!("{name} (Variable)")
+    } else {
+        name.to_string()
+    }
+}
+
+impl CompareFontItem {
+    /// `None` if there is nothing to preview the font with.
+    pub(crate) fn of(card: &FontCardItem, size_px: f32) -> Option<Self> {
+        card.font().map(|font| Self {
+            card_id: card.id.clone(),
+            slug: card.slug.clone(),
+            name: card.name.clone(),
+            source_name: card.source_name.clone(),
+            font,
+            size_px,
+            letter_spacing_em: 0.0,
+            line_height: 1.45,
+            bitmap: None,
+        })
+    }
+
+    /// Side by side, all fonts have the same size. As a pair, the first is for headings.
+    pub(crate) fn initial_size(is_pair: bool, idx: usize) -> f32 {
+        match (is_pair, idx) {
+            (false, _) => 34.0,
+            (true, 0) => 42.0,
+            (true, _) => 18.0,
+        }
+    }
+}
+
 /// Floating Font Overview modal state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawerState {
@@ -361,6 +440,11 @@ pub struct DrawerState {
     pub is_installed: bool,
     pub modal_text: String,
     pub modal_size_px: f32,
+    pub paragraph_mode: bool,
+    pub letter_spacing_em: f32,
+    pub line_height: f32,
+    pub coverage_input: String,
+    pub coverage_result: Option<TextCoverage>,
     pub axes: Vec<AxisInfo>,
     pub axis_values: BTreeMap<String, f32>,
     pub files: Vec<IndexedFontFile>,
@@ -548,6 +632,11 @@ pub struct AppState {
     pub hovered_card: Option<String>,
     /// Index of the keyboard-focused card in `cached_cards`.
     pub focused_card_idx: Option<usize>,
+    /// Ids of the highlighted cards. All of them are in `cached_cards`.
+    pub selected_cards: HashSet<String>,
+    /// The card a range selected with Shift starts from.
+    pub(crate) selection_anchor: Option<String>,
+    pub modifiers: keyboard::Modifiers,
     pub active_preview: Option<CardPreviewState>,
     /// Running and failed installs, oldest first.
     pub installs: Vec<InstallJob>,
@@ -563,10 +652,26 @@ pub struct AppState {
     pub pending_collisions: Vec<PendingCollision>,
     /// True while a user drags files over the app window.
     pub drag_hovered: bool,
-    /// Confirmation prompt `(slug, display_name)` before moving a font family to Recycle Bin.
-    pub confirm_uninstall: Option<(String, String)>,
+    /// Dropped files that have not been imported yet. Several files arrive one by one.
+    pub dropped_paths: Vec<PathBuf>,
+    /// Files whose conflict the user wants to decide later.
+    pub snoozed_collisions: HashSet<PathBuf>,
+    /// Something that needs a second click before it happens.
+    pub confirm: Option<ConfirmAction>,
+    /// Fonts pinned for side-by-side or Heading/Body comparison (up to [`MAX_COMPARE_FONTS`]).
+    pub compare_items: Vec<CompareFontItem>,
+    pub show_compare: bool,
+    pub compare_pairing_mode: bool,
+    pub compare_heading_text: String,
+    pub compare_body_text: String,
+    /// Preview disk cache statistics shown in Settings.
+    pub preview_cache_stats: Option<CacheStats>,
+    /// Last successful sync UNIX timestamps per provider ID shown in Settings.
+    pub provider_last_synced: HashMap<String, i64>,
     /// Latest remembered window size and position.
     pub window_geometry: Option<WindowGeometry>,
+    /// Root of the library that is being opened instead of the current one.
+    pub switching_to: Option<PathBuf>,
     /// The library has not been read yet, so `yafa_state` is a placeholder.
     pub library_loading: bool,
     pub library_problem: Option<LibraryProblem>,
@@ -586,6 +691,7 @@ pub struct AppState {
     pub license_texts: HashMap<String, String>,
     pub online_families: Vec<MergedCatalogFamily>,
     pub system_fonts: Vec<SystemFontEntry>,
+    pub(crate) system_counts: (usize, usize, usize),
     pub(crate) card_pool: CardPool,
     /// The cards on display after search and tags, in order.
     pub cached_cards: Vec<Arc<FontCardItem>>,
@@ -633,6 +739,9 @@ impl AppState {
             show_settings: false,
             hovered_card: None,
             focused_card_idx: None,
+            selected_cards: HashSet::new(),
+            selection_anchor: None,
+            modifiers: keyboard::Modifiers::empty(),
             active_preview: None,
             installs: Vec::new(),
             new_collection_input: String::new(),
@@ -642,8 +751,18 @@ impl AppState {
             toast: None,
             pending_collisions: Vec::new(),
             drag_hovered: false,
-            confirm_uninstall: None,
+            dropped_paths: Vec::new(),
+            snoozed_collisions: HashSet::new(),
+            confirm: None,
+            compare_items: Vec::new(),
+            show_compare: false,
+            compare_pairing_mode: false,
+            compare_heading_text: "Designing With Expressive Type".to_string(),
+            compare_body_text: DEFAULT_PARAGRAPH_TEXT.to_string(),
+            preview_cache_stats: None,
+            provider_last_synced: HashMap::new(),
             window_geometry: None,
+            switching_to: None,
             library_loading: false,
             library_problem: None,
             backup_age: None,
@@ -662,6 +781,7 @@ impl AppState {
             license_texts: HashMap::new(),
             online_families: Vec::new(),
             system_fonts: Vec::new(),
+            system_counts: (0, 0, 0),
             card_pool: CardPool::default(),
             cached_cards: Vec::new(),
             scroll_offset_y: 0.0,
@@ -708,8 +828,10 @@ impl AppState {
         if self.compact_list {
             (self.effective_render_font_size() * 1.55).clamp(46.0, 64.0)
         } else {
-            let preview_h = self.preview_area_height();
-            preview_h + 76.0
+            self.preview_area_height()
+                + CARD_HEADER_HEIGHT
+                + CARD_FOOTER_HEIGHT
+                + 2.0 * (CARD_PADDING + CARD_SPACING)
         }
     }
 
@@ -897,33 +1019,32 @@ impl AppState {
     /// Whether a blocking overlay modal is open (used to guard keyboard grid navigation).
     pub fn has_modal_open(&self) -> bool {
         self.show_settings
+            || self.show_compare
             || self.drawer.is_some()
-            || self.confirm_uninstall.is_some()
+            || self.confirm.is_some()
             || !self.pending_collisions.is_empty()
     }
 
-    /// Returns `(total_families, user_installed_families, os_bundled_families)` grouped by
-    /// canonical family slug so sidebar badges and filter pills stay 100% consistent.
+    pub fn is_in_compare(&self, slug: &str) -> bool {
+        self.compare_items.iter().any(|item| item.slug == slug)
+    }
+
+    /// `(total_families, user_installed_families, os_bundled_families)`, counted when the cards
+    /// are built.
     pub fn system_family_counts(&self) -> (usize, usize, usize) {
-        let mut by_slug: HashMap<String, SystemFontOrigin> = HashMap::new();
+        self.system_counts
+    }
+
+    pub(crate) fn count_system_families(&self) -> (usize, usize, usize) {
+        let mut user_installed: HashMap<String, bool> = HashMap::new();
         for entry in &self.system_fonts {
-            let slug = slugify_family(&entry.family_name);
-            by_slug
-                .entry(slug)
-                .and_modify(|origin| {
-                    if entry.origin == SystemFontOrigin::UserInstalled {
-                        *origin = SystemFontOrigin::UserInstalled;
-                    }
-                })
-                .or_insert(entry.origin);
+            *user_installed
+                .entry(slugify_family(&entry.family_name))
+                .or_default() |= entry.origin == SystemFontOrigin::UserInstalled;
         }
-        let total = by_slug.len();
-        let user_installed = by_slug
-            .values()
-            .filter(|&&o| o == SystemFontOrigin::UserInstalled)
-            .count();
-        let os_bundled = total.saturating_sub(user_installed);
-        (total, user_installed, os_bundled)
+        let total = user_installed.len();
+        let by_user = user_installed.values().filter(|by_user| **by_user).count();
+        (total, by_user, total - by_user)
     }
 
     /// Returns true when the user has narrowed the current view via search, tags, or origin filter.
@@ -965,7 +1086,7 @@ impl AppState {
         let start_idx = (row_range.start * cols).min(total);
         let end_idx = (row_range.end * cols).min(total);
 
-        let (fg, bg) = self.canvas_theme.colors();
+        let (fg, bg) = self.canvas_theme.card_colors();
         let max_width = self.max_render_width_px();
         let render_size_px = self.effective_render_font_size();
         let epoch = self.render_epoch;
@@ -1043,11 +1164,7 @@ impl AppState {
                 return sys_entries
                     .into_iter()
                     .map(|e| PreviewStyleOption {
-                        label: if e.is_variable {
-                            format!("{} (Variable)", e.subfamily_name)
-                        } else {
-                            e.subfamily_name.clone()
-                        },
+                        label: style_label(&e.subfamily_name, e.is_variable),
                         weight: e.weight,
                         is_italic: e.style == yafa_core::FontStyle::Italic,
                         is_variable: e.is_variable,
@@ -1100,18 +1217,14 @@ impl AppState {
         let font = preview
             .font()
             .filter(|font| !self.failed_previews.contains(font))?;
-        let (fg, bg) = self.canvas_theme.colors();
-        let text = if preview.text.trim().is_empty() {
-            preview.font_name.clone()
-        } else {
-            preview.text.clone()
-        };
+        let (fg, bg) = self.canvas_theme.card_colors();
         Some(AppEffect::RenderCardPreviewSpecimen {
             card_id: preview.card_id.clone(),
             font,
-            text,
+            text: preview.text.clone(),
+            placeholder: preview.font_name.clone(),
             font_size_px: self.effective_render_font_size(),
-            max_width_px: self.max_render_width_px(),
+            max_width_px: MAX_EDITED_WIDTH_PX,
             variations: preview.variations(),
             foreground: fg,
             background: bg,
@@ -1133,12 +1246,142 @@ impl AppState {
             slug: drawer.slug.clone(),
             font,
             text,
-            font_size_px: drawer.modal_size_px.clamp(18.0, 120.0),
+            font_size_px: drawer.modal_size_px.clamp(12.0, 120.0),
+            letter_spacing_em: drawer.letter_spacing_em,
+            line_height: drawer.line_height,
+            wrap_width_px: drawer.paragraph_mode.then_some(760),
             variations: drawer.variations(),
             features: drawer.features(),
             foreground: fg,
             background: bg,
         })
+    }
+
+    fn drawer_coverage_effect(&self) -> Option<AppEffect> {
+        let drawer = self.drawer.as_ref()?;
+        if drawer.coverage_input.trim().is_empty() {
+            return None;
+        }
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
+        Some(AppEffect::CheckTextCoverage {
+            font,
+            text: drawer.coverage_input.clone(),
+        })
+    }
+
+    fn compare_render_effects(&self) -> Vec<AppEffect> {
+        if !self.show_compare || self.compare_items.is_empty() {
+            return Vec::new();
+        }
+        (0..self.compare_items.len())
+            .filter_map(|idx| self.compare_render_effect(idx))
+            .collect()
+    }
+
+    fn compare_render_effect(&self, idx: usize) -> Option<AppEffect> {
+        if !self.show_compare {
+            return None;
+        }
+        let (fg, bg) = self.canvas_theme.colors();
+        let count = self.compare_items.len();
+        self.compare_items
+            .get(idx)
+            .filter(|item| !self.failed_previews.contains(&item.font))
+            .map(|item| {
+                let (text, font_size_px, wrap_width_px, max_width_px) = if self.compare_pairing_mode
+                {
+                    if idx == 0 {
+                        let txt = if self.compare_heading_text.trim().is_empty() {
+                            item.name.clone()
+                        } else {
+                            self.compare_heading_text.clone()
+                        };
+                        (txt, item.size_px.clamp(14.0, 96.0), Some(820), 840)
+                    } else {
+                        let txt = if self.compare_body_text.trim().is_empty() {
+                            DEFAULT_PARAGRAPH_TEXT.to_string()
+                        } else {
+                            self.compare_body_text.clone()
+                        };
+                        (txt, item.size_px.clamp(12.0, 48.0), Some(820), 840)
+                    }
+                } else {
+                    let col_w = match count {
+                        1 => 820,
+                        2 => 410,
+                        _ => 270,
+                    };
+                    let txt = if self.compare_heading_text.trim().is_empty() {
+                        item.name.clone()
+                    } else {
+                        self.compare_heading_text.clone()
+                    };
+                    (txt, item.size_px.clamp(14.0, 96.0), Some(col_w), col_w + 20)
+                };
+                AppEffect::RenderCompareSpecimen {
+                    card_id: item.card_id.clone(),
+                    font: item.font.clone(),
+                    text,
+                    font_size_px,
+                    letter_spacing_em: item.letter_spacing_em,
+                    line_height: item.line_height,
+                    wrap_width_px,
+                    max_width_px,
+                    foreground: fg,
+                    background: bg,
+                }
+            })
+    }
+
+    /// Rebuilds the cards after something they show has changed.
+    pub(crate) fn update_cards(&mut self, effects: &mut Vec<AppEffect>) {
+        self.rebuild_filtered_cards();
+        effects.extend(self.schedule_visible_renders());
+    }
+
+    /// Shows a message in the sidebar and as a toast.
+    pub(crate) fn notify(&mut self, toast: ToastNotice) {
+        self.status_banner = Some(toast.message.clone());
+        self.toast = Some(toast);
+    }
+
+    /// Whether `snapshot` is of the library that is open or being opened.
+    fn is_current_library(&self, snapshot: &LibrarySnapshot) -> bool {
+        self.switching_to
+            .as_ref()
+            .or(self.paths.as_ref().map(|paths| &paths.root))
+            .is_none_or(|root| *root == snapshot.paths.root)
+    }
+
+    /// Lets go of everything that belongs to the current library before another one is opened.
+    fn leave_library(&mut self) {
+        self.yafa_state = YafaState::default();
+        self.edits.discard(&self.yafa_state);
+        self.drawer = None;
+        self.active_preview = None;
+        self.compare_items.clear();
+        self.show_compare = false;
+        self.confirm = None;
+        self.toast = None;
+        self.selected_collection = None;
+        self.renaming_collection = None;
+        self.confirm_delete_collection = None;
+        self.favorites_only = false;
+        self.clear_selection();
+        self.pending_collisions.clear();
+        self.snoozed_collisions.clear();
+        self.library_problem = None;
+        self.library_issues.clear();
+        self.missing_active.clear();
+        self.local_families.clear();
+        self.local_preview_files.clear();
+        self.local_files_by_family.clear();
+        self.license_texts.clear();
+        self.library_loading = true;
+        self.refresh_local_statuses();
+        self.rebuild_filtered_cards();
     }
 
     fn drawer_glyph_render_effect(&self) -> Option<AppEffect> {
@@ -1173,7 +1416,7 @@ impl AppState {
     }
 
     /// Lists the install and starts it, unless it is running already.
-    fn start_install(
+    pub(crate) fn start_install(
         &mut self,
         slug: String,
         name: String,
@@ -1204,6 +1447,9 @@ impl AppState {
         self.confirm_start_fresh = false;
         self.library_issues = snap.issues;
         for collision in snap.collisions {
+            if self.snoozed_collisions.contains(&collision.incoming_source) {
+                continue;
+            }
             let already = self.pending_collisions.iter().any(|existing| {
                 existing.collision.incoming_source == collision.incoming_source
                     && existing.collision.target_path == collision.target_path
@@ -1218,12 +1464,15 @@ impl AppState {
             }
         }
         self.missing_active = snap.missing_active;
+        self.switching_to = None;
         self.paths = Some(snap.paths);
         self.yafa_state = self
             .edits
             .rebase(snap.state, snap.saved_revision, &self.yafa_state);
         self.commercial_safe_only = self.yafa_state.preferences.commercial_safe_only;
+        let mut needs_render = self.local_files_by_family != snap.local_files_by_family;
         if let Some(sample) = &self.yafa_state.preferences.sample_text {
+            needs_render |= self.sample_text != *sample;
             self.sample_text = sample.clone();
             self.sample_preset = SamplePreset::Custom;
         }
@@ -1234,8 +1483,7 @@ impl AppState {
         self.refresh_local_statuses();
         self.refresh_drawer_files(effects);
         if let Some(notice) = snap.notice {
-            self.status_banner = Some(notice.clone());
-            self.toast = Some(ToastNotice::info(notice));
+            self.notify(ToastNotice::info(notice));
         }
 
         // With the library on screen, the rest can follow.
@@ -1248,9 +1496,10 @@ impl AppState {
             effects.push(AppEffect::ScanSystemFonts);
         }
         self.pick_start_view();
-        self.rebuild_filtered_cards();
-        self.bump_render_epoch();
-        effects.extend(self.schedule_visible_renders());
+        if needs_render {
+            self.bump_render_epoch();
+        }
+        self.update_cards(effects);
     }
 
     /// Refreshes the overview of a font whose files were just installed or changed.
@@ -1319,7 +1568,7 @@ impl AppState {
         Some(AppEffect::SyncCatalog(SyncScope::Outdated))
     }
 
-    fn refresh_local_statuses(&mut self) {
+    pub(crate) fn refresh_local_statuses(&mut self) {
         let local_slugs: HashSet<&str> = self
             .local_families
             .iter()
@@ -1394,23 +1643,30 @@ pub enum Message {
     FocusOpenSelected,
     FocusToggleActive,
     DismissToast,
+    ToastExpired(ToastNotice),
     TriggerUndo,
+
+    // Selecting several fonts and doing something with all of them
+    CardPressed(String),
+    CardDoubleClicked(String),
+    SelectAllCards,
+    ClearSelection,
+    ModifiersChanged(keyboard::Modifiers),
+    Batch(BatchAction),
+    DeletePressed,
 
     // Uninstall, drag-and-drop, live inbox watcher & collision resolution
     AskUninstallFamily {
         slug: String,
         name: String,
     },
-    CancelUninstallFamily,
-    ConfirmUninstallFamily,
-    FamilyUninstalled {
-        slug: String,
-        name: String,
-        result: Result<Box<LibrarySnapshot>, String>,
-    },
+    CancelConfirm,
+    AcceptConfirm,
+    FamiliesUninstalled(Result<(UninstallReport, Box<LibrarySnapshot>), String>),
     DragFileHovered(bool),
     FileDropped(PathBuf),
-    WatchTick,
+    /// All files dropped together have arrived.
+    ImportDropped,
     LibraryFilesChanged,
     ResolveCollision {
         policy: CollisionPolicy,
@@ -1431,13 +1687,13 @@ pub enum Message {
     CloseCardPreview,
     CardPreviewTextChanged(String),
     CardPreviewWeightChanged(f32),
-    CardPreviewCycleStyle,
+    CardPreviewSelectStyle(usize),
     CardPreviewApplyToAll,
     CardPreviewReset,
     CardPreviewRendered {
         card_id: String,
         font: PreviewFont,
-        bitmap: SpecimenBitmap,
+        rendered: RenderedText,
     },
 
     // Virtualization & render callbacks
@@ -1487,6 +1743,7 @@ pub enum Message {
         end: InstallEnd,
     },
     CancelInstall(String),
+    CancelAllInstalls,
     RetryInstall(String),
     DismissInstall(String),
     ToggleFamilyActive(String),
@@ -1526,6 +1783,15 @@ pub enum Message {
     CloseDrawer,
     ModalTextChanged(String),
     ModalFontSizeChanged(f32),
+    SetModalParagraphMode(bool),
+    ModalLetterSpacingChanged(f32),
+    ModalLineHeightChanged(f32),
+    ModalCoverageInputChanged(String),
+    TextCoverageChecked {
+        font: PreviewFont,
+        text: String,
+        coverage: TextCoverage,
+    },
     SelectModalStyle(usize),
     ToggleOpenTypeFeature(String),
     SelectCharsetGroup(usize),
@@ -1548,6 +1814,47 @@ pub enum Message {
     RevealInFolder(String),
     RevealPath(PathBuf),
     OpenExternalUrl(String),
+
+    // Phase 5: Side-by-side comparison / pairing, collection export & settings diagnostics
+    ToggleCompareFont(String),
+    OpenCompareModal,
+    CloseCompareModal,
+    ClearCompareFonts,
+    SetComparePairingMode(bool),
+    SwapCompareOrder,
+    CompareHeadingTextChanged(String),
+    CompareBodyTextChanged(String),
+    CompareItemSizeChanged {
+        card_id: String,
+        size_px: f32,
+    },
+    CompareItemLineHeightChanged {
+        card_id: String,
+        line_height: f32,
+    },
+    CompareSpecimenRendered {
+        card_id: String,
+        font: PreviewFont,
+        bitmap: SpecimenBitmap,
+    },
+    ExportCollection(String),
+    FamiliesExported {
+        title: String,
+        path: PathBuf,
+        result: Result<ExportReport, String>,
+    },
+    ToggleConvertWoff2,
+    ToggleEditPreviews,
+    SetPreviewAlignment(PreviewAlignment),
+    SetPreviewCacheCapMb(u64),
+    ClearPreviewCache,
+    PreviewCacheCleared(Result<CacheStats, String>),
+    DiagnosticsLoaded {
+        cache_stats: CacheStats,
+        provider_sync_times: HashMap<String, i64>,
+    },
+    PickNewLibraryFolder,
+    NewLibraryFolderPicked(Option<PathBuf>),
     Noop,
 }
 
@@ -1566,18 +1873,24 @@ impl Message {
                 | Self::RetryInstall(_)
                 | Self::ToggleFamilyActive(_)
                 | Self::ToggleFileActive { .. }
+                | Self::FocusToggleActive
+                | Self::DeletePressed
                 | Self::AddCustomTag
                 | Self::RemoveCustomTag { .. }
                 | Self::ToggleActivateOnInstall
                 | Self::SetFormatPreference(_)
                 | Self::ToggleNerdFontExtra(_)
                 | Self::ToggleProvider(_)
+                | Self::ToggleConvertWoff2
+                | Self::ToggleEditPreviews
+                | Self::SetPreviewAlignment(_)
+                | Self::SetPreviewCacheCapMb(_)
                 | Self::ForgetMissingFonts
-                | Self::ConfirmUninstallFamily
+                | Self::AcceptConfirm
                 | Self::FileDropped(_)
                 | Self::ResolveCollision { .. }
                 | Self::TriggerUndo
-        )
+        ) || matches!(self, Self::Batch(action) if action.changes_library())
     }
 }
 
@@ -1618,6 +1931,8 @@ pub enum AppEffect {
         card_id: String,
         font: PreviewFont,
         text: String,
+        /// Rendered instead of an empty text.
+        placeholder: String,
         font_size_px: f32,
         max_width_px: u32,
         variations: Vec<(String, f32)>,
@@ -1629,8 +1944,27 @@ pub enum AppEffect {
         font: PreviewFont,
         text: String,
         font_size_px: f32,
+        letter_spacing_em: f32,
+        line_height: f32,
+        wrap_width_px: Option<u32>,
         variations: Vec<(String, f32)>,
         features: Vec<(String, bool)>,
+        foreground: [u8; 4],
+        background: [u8; 4],
+    },
+    CheckTextCoverage {
+        font: PreviewFont,
+        text: String,
+    },
+    RenderCompareSpecimen {
+        card_id: String,
+        font: PreviewFont,
+        text: String,
+        font_size_px: f32,
+        letter_spacing_em: f32,
+        line_height: f32,
+        wrap_width_px: Option<u32>,
+        max_width_px: u32,
         foreground: [u8; 4],
         background: [u8; 4],
     },
@@ -1650,10 +1984,17 @@ pub enum AppEffect {
     },
     RevealFolder(PathBuf),
     OpenExternalUrl(String),
-    UninstallFamily {
-        slug: String,
-        name: String,
+    ExportFamiliesDialog {
+        title: String,
+        families: BTreeSet<String>,
+        default_filename: String,
     },
+    ClearPreviewCache,
+    LoadDiagnostics,
+    PickNewLibraryFolderDialog,
+    UninstallFamilies(Vec<String>),
+    /// Wait a moment for the other files that were dropped together with the first one.
+    CollectDroppedFiles,
     ImportDroppedPaths(Vec<PathBuf>),
     ResolveCollisions {
         items: Vec<PendingCollision>,
@@ -1664,6 +2005,7 @@ pub enum AppEffect {
     ScrollToY(f32),
     FocusSearchInput,
     FocusCardPreviewInput,
+    FocusRenameInput,
 }
 
 pub fn default_sort_for_view(view: NavView) -> SortOrder {
@@ -1692,7 +2034,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 AppEffect::SaveAndSyncActive
                     | AppEffect::SaveStateOnly
                     | AppEffect::InstallOffer { .. }
-                    | AppEffect::UninstallFamily { .. }
+                    | AppEffect::UninstallFamilies(_)
                     | AppEffect::ImportDroppedPaths(_)
                     | AppEffect::ResolveCollisions { .. }
             )
@@ -1766,7 +2108,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.selected_collection = None;
             state.renaming_collection = None;
             state.active_preview = None;
-            state.focused_card_idx = None;
+            state.clear_selection();
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
@@ -1784,6 +2126,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if state.favorites_only {
                 state.selected_collection = None;
             }
+            state.clear_selection();
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
@@ -1796,7 +2139,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if state.selected_collection.is_some() {
                 state.favorites_only = false;
             }
-            state.focused_card_idx = None;
+            state.clear_selection();
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             effects.push(AppEffect::ScrollToTop);
@@ -1820,8 +2163,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 } else {
                     format!("Created collection '{name}'.")
                 };
-                state.status_banner = Some(msg.clone());
-                state.toast = Some(ToastNotice::info(msg));
+                state.notify(ToastNotice::info(msg));
                 effects.push(AppEffect::SaveStateOnly);
             }
         }
@@ -1844,8 +2186,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     state.renaming_collection = None;
                 }
                 let msg = format!("Deleted collection '{name}'.");
-                state.status_banner = Some(msg.clone());
-                state.toast = Some(
+                state.notify(
                     ToastNotice::info(msg)
                         .with_undo(UndoAction::RestoreCollection { name, members }),
                 );
@@ -1857,6 +2198,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::StartRenameCollection(name) => {
             if state.yafa_state.collections.contains_key(&name) {
                 state.renaming_collection = Some((name.clone(), name));
+                effects.push(AppEffect::FocusRenameInput);
             }
         }
         Message::RenameCollectionInputChanged(val) => {
@@ -1878,13 +2220,11 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                         state.selected_collection = Some(trimmed.clone());
                     }
                     let msg = format!("Renamed collection '{old_name}' to '{trimmed}'.");
-                    state.status_banner = Some(msg.clone());
-                    state.toast = Some(ToastNotice::info(msg));
+                    state.notify(ToastNotice::info(msg));
                     effects.push(AppEffect::SaveStateOnly);
                 } else {
                     let msg = format!("Collection '{trimmed}' already exists.");
-                    state.status_banner = Some(msg.clone());
-                    state.toast = Some(ToastNotice::warning(msg));
+                    state.notify(ToastNotice::warning(msg));
                 }
             }
         }
@@ -1899,12 +2239,11 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 .set_collection_active(&collection, &local_slugs, active);
             if changed > 0 {
                 state.refresh_local_statuses();
-                state.rebuild_filtered_cards();
+                state.update_cards(&mut effects);
                 let verb = if active { "Activated" } else { "Deactivated" };
                 let noun = if changed == 1 { "font" } else { "fonts" };
                 let msg = format!("{verb} {changed} {noun} in '{collection}'.");
-                state.status_banner = Some(msg.clone());
-                state.toast = Some(ToastNotice::info(msg));
+                state.notify(ToastNotice::info(msg));
                 effects.push(AppEffect::SaveAndSyncActive);
             }
         }
@@ -1990,26 +2329,17 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.font_size_px = size.clamp(MIN_FONT_SIZE_PX, MAX_FONT_SIZE_PX);
             state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
-            if let Some(eff) = state.active_preview_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.active_preview_render_effect());
+            effects.extend(state.drawer_render_effect());
         }
         Message::ToggleCanvasTheme => {
             state.canvas_theme = state.canvas_theme.toggled();
             state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
-            if let Some(eff) = state.active_preview_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_glyph_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.active_preview_render_effect());
+            effects.extend(state.drawer_render_effect());
+            effects.extend(state.drawer_glyph_render_effect());
+            effects.extend(state.compare_render_effects());
         }
         Message::SetSortOrder(order) => {
             let effective = if order == SortOrder::Alphabetical
@@ -2037,9 +2367,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.grid_columns = cols.clamp(1, 3);
             state.bump_render_epoch();
             effects.extend(state.schedule_visible_renders());
-            if let Some(eff) = state.active_preview_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.active_preview_render_effect());
         }
         Message::SetCompactList(enabled) => {
             if state.compact_list != enabled {
@@ -2048,9 +2376,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 state.bump_render_epoch();
                 effects.push(AppEffect::ScrollToTop);
                 effects.extend(state.schedule_visible_renders());
-                if let Some(eff) = state.active_preview_render_effect() {
-                    effects.push(eff);
-                }
+                effects.extend(state.active_preview_render_effect());
             }
         }
         Message::ResetFilters => {
@@ -2068,7 +2394,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.sort_order_custom = false;
             state.sort_order = default_sort_for_view(state.active_view);
             state.active_preview = None;
-            state.focused_card_idx = None;
+            state.clear_selection();
             state.scroll_offset_y = 0.0;
             state.rebuild_filtered_cards();
             state.bump_render_epoch();
@@ -2085,6 +2411,9 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::ToggleSettings => {
             state.show_settings = !state.show_settings;
+            if state.show_settings {
+                effects.push(AppEffect::LoadDiagnostics);
+            }
         }
         Message::ToggleActivateOnInstall => {
             state.yafa_state.preferences.activate_on_install =
@@ -2141,20 +2470,22 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
         }
         Message::EscapePressed => {
-            if state.confirm_uninstall.is_some() {
-                state.confirm_uninstall = None;
+            if state.confirm.is_some() {
+                state.confirm = None;
             } else if state.renaming_collection.is_some() {
                 state.renaming_collection = None;
             } else if state.confirm_delete_collection.is_some() {
                 state.confirm_delete_collection = None;
             } else if state.show_settings {
                 state.show_settings = false;
+            } else if state.show_compare {
+                state.show_compare = false;
             } else if state.drawer.is_some() {
                 state.drawer = None;
             } else if state.active_preview.is_some() {
                 state.active_preview = None;
-            } else if state.focused_card_idx.is_some() {
-                state.focused_card_idx = None;
+            } else {
+                state.clear_selection();
             }
         }
         Message::FocusSearchShortcut => {
@@ -2183,7 +2514,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     (first_row * cols).min(len - 1)
                 }
             };
-            state.focused_card_idx = Some(next);
+            state.focus_card(next);
             let row_top = (next / cols) as f32 * card_h;
             let row_bottom = row_top + card_h;
             if row_top < state.scroll_offset_y {
@@ -2213,6 +2544,17 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if state.screen == Screen::Workspace
                 && !state.has_modal_open()
                 && state.active_preview.is_none()
+                && state.selected_cards.len() > 1
+            {
+                let action = if state.selection_summary().inactive > 0 {
+                    BatchAction::Activate
+                } else {
+                    BatchAction::Deactivate
+                };
+                effects.extend(state.run_batch(action));
+            } else if state.screen == Screen::Workspace
+                && !state.has_modal_open()
+                && state.active_preview.is_none()
                 && let Some(card) = state
                     .focused_card_idx
                     .and_then(|idx| state.cached_cards.get(idx))
@@ -2229,6 +2571,39 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::DismissToast => {
             state.toast = None;
         }
+        Message::ToastExpired(toast) => {
+            if state.toast.as_ref() == Some(&toast) {
+                state.toast = None;
+            }
+        }
+
+        // --- Selecting several fonts ---
+        Message::CardPressed(id) => state.press_card(&id),
+        Message::CardDoubleClicked(id) => {
+            // With Ctrl or Shift, two quick clicks are still two separate choices.
+            if state.modifiers.is_empty() {
+                effects.extend(reduce(state, Message::OpenDrawer(id)));
+            }
+        }
+        Message::SelectAllCards => {
+            if state.screen == Screen::Workspace && !state.has_modal_open() {
+                state.select_all_cards();
+            }
+        }
+        Message::ClearSelection => {
+            state.active_preview = None;
+            state.clear_selection();
+        }
+        Message::ModifiersChanged(modifiers) => state.modifiers = modifiers,
+        Message::Batch(action) => effects.extend(state.run_batch(action)),
+        Message::DeletePressed => {
+            if state.screen == Screen::Workspace
+                && !state.has_modal_open()
+                && state.active_preview.is_none()
+            {
+                effects.extend(state.run_batch(BatchAction::Uninstall));
+            }
+        }
         Message::TriggerUndo => {
             if let Some(toast) = state.toast.take()
                 && let Some(UndoAction::RestoreCollection { name, members }) = toast.undo
@@ -2240,8 +2615,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     .or_default()
                     .extend(members);
                 let msg = format!("Restored collection '{name}'.");
-                state.status_banner = Some(msg.clone());
-                state.toast = Some(ToastNotice::info(msg));
+                state.notify(ToastNotice::info(msg));
                 state.rebuild_filtered_cards();
                 effects.push(AppEffect::SaveStateOnly);
                 effects.extend(state.schedule_visible_renders());
@@ -2250,41 +2624,48 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
 
         // --- Uninstall, drag-and-drop, live watcher & collision dialog ---
         Message::AskUninstallFamily { slug, name } => {
-            state.confirm_uninstall = Some((slug, name));
+            state.confirm = Some(ConfirmAction::Uninstall(vec![(slug, name)]));
         }
-        Message::CancelUninstallFamily => {
-            state.confirm_uninstall = None;
+        Message::CancelConfirm => {
+            state.confirm = None;
         }
-        Message::ConfirmUninstallFamily => {
-            if let Some((slug, name)) = state.confirm_uninstall.take() {
-                state.status_banner = Some(format!("Moving '{name}' to Recycle Bin…"));
-                effects.push(AppEffect::UninstallFamily { slug, name });
+        Message::AcceptConfirm => match state.confirm.take() {
+            Some(ConfirmAction::Uninstall(families)) => {
+                state.status_banner = Some(match &families[..] {
+                    [(_, name)] => format!("Moving '{name}' to Recycle Bin…"),
+                    _ => format!("Moving {} fonts to Recycle Bin…", families.len()),
+                });
+                let slugs = families.into_iter().map(|(slug, _)| slug).collect();
+                effects.push(AppEffect::UninstallFamilies(slugs));
             }
-        }
-        Message::FamilyUninstalled { slug, name, result } => match result {
-            Ok(snapshot) => {
-                if state.drawer.as_ref().is_some_and(|d| d.slug == slug) {
-                    state.drawer = None;
+            Some(ConfirmAction::Install(fonts)) => {
+                for (slug, name, offer) in fonts {
+                    effects.extend(state.start_install(slug, name, offer));
                 }
-                if state
-                    .active_preview
-                    .as_ref()
-                    .is_some_and(|p| p.slug == slug)
-                {
-                    state.active_preview = None;
-                }
-                state.library_sequence = state.library_sequence.max(snapshot.sequence);
-                state.library_loading = false;
-                state.show_library(*snapshot, &mut effects);
-                let msg = format!("Moved '{name}' to Recycle Bin.");
-                state.status_banner = Some(msg.clone());
-                state.toast = Some(ToastNotice::info(msg));
             }
-            Err(err) => {
-                state.status_banner = Some(err.clone());
-                state.toast = Some(ToastNotice::warning(err));
-            }
+            None => {}
         },
+        Message::FamiliesUninstalled(Ok((report, snapshot))) => {
+            if !state.is_current_library(&snapshot) {
+                return effects;
+            }
+            let is_gone = |slug: &str| report.removed.contains_key(slug);
+            if state.drawer.as_ref().is_some_and(|d| is_gone(&d.slug)) {
+                state.drawer = None;
+            }
+            if state
+                .active_preview
+                .as_ref()
+                .is_some_and(|p| is_gone(&p.slug))
+            {
+                state.active_preview = None;
+            }
+            state.library_sequence = state.library_sequence.max(snapshot.sequence);
+            state.library_loading = false;
+            state.show_library(*snapshot, &mut effects);
+            state.notify(report.toast());
+        }
+        Message::FamiliesUninstalled(Err(err)) => state.notify(ToastNotice::warning(err)),
         Message::DragFileHovered(hovered) => {
             if state.screen == Screen::Workspace {
                 state.drag_hovered = hovered;
@@ -2294,10 +2675,18 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.drag_hovered = false;
             if state.screen == Screen::Workspace {
                 state.status_banner = Some("Importing dropped font files…".to_string());
-                effects.push(AppEffect::ImportDroppedPaths(vec![path]));
+                if state.dropped_paths.is_empty() {
+                    effects.push(AppEffect::CollectDroppedFiles);
+                }
+                state.dropped_paths.push(path);
             }
         }
-        Message::WatchTick => {}
+        Message::ImportDropped => {
+            let paths = std::mem::take(&mut state.dropped_paths);
+            if !paths.is_empty() {
+                effects.push(AppEffect::ImportDroppedPaths(paths));
+            }
+        }
         Message::LibraryFilesChanged => {
             if state.screen == Screen::Workspace
                 && !state.library_loading
@@ -2327,7 +2716,14 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             effects.push(AppEffect::ResolveCollisions { items, policy });
         }
         Message::DismissCollisions => {
-            state.pending_collisions.clear();
+            // Files in the inbox would be found again at once.
+            state.snoozed_collisions.extend(
+                state
+                    .pending_collisions
+                    .drain(..)
+                    .filter(|pending| pending.settle_in_place)
+                    .map(|pending| pending.collision.incoming_source),
+            );
         }
         Message::WindowResized { width, height } => {
             if width >= 640 && height >= 480 {
@@ -2343,6 +2739,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 effects.push(AppEffect::SaveWindowGeometry(geom));
             }
         }
+        // Windows reports a far away position while the window is minimized.
+        Message::WindowMoved { x, y } if x < -10_000 || y < -10_000 => {}
         Message::WindowMoved { x, y } => {
             if let Some(mut geom) = state.window_geometry {
                 geom.x = Some(x);
@@ -2363,6 +2761,11 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
 
         // --- Fontshare-style inline live preview on card ---
         Message::ActivateCardPreview(card_id) => {
+            let is_selecting = state.modifiers.command() || state.modifiers.shift();
+            if is_selecting || !state.yafa_state.preferences.edit_previews {
+                state.press_card(&card_id);
+                return effects;
+            }
             if state
                 .active_preview
                 .as_ref()
@@ -2371,6 +2774,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 effects.push(AppEffect::FocusCardPreviewInput);
                 return effects;
             }
+            state.press_card(&card_id);
             if let Some(card) = state.cached_cards.iter().find(|c| c.id == card_id) {
                 let card = FontCardItem::clone(card);
                 let styles = state.build_style_options(&card);
@@ -2389,21 +2793,26 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 } else {
                     (None, 400.0)
                 };
-                let initial_text = state.display_text_for_card(&card.name);
-                let initial_bmp = state.specimens.get(&card.id).map(|s| s.bitmap.clone());
+                let text = state.display_text_for_card(&card.name);
+                // The image at hand is shown until there is one with cursor positions.
+                let rendered = state.specimens.get(&card.id).map(|specimen| RenderedText {
+                    text: text.clone(),
+                    bitmap: specimen.bitmap.clone(),
+                    caret_stops: Vec::new(),
+                });
 
                 state.active_preview = Some(CardPreviewState {
                     card_id: card.id,
                     slug: card.slug,
                     font_name: card.name,
-                    text: initial_text,
+                    text,
                     styles,
                     style_idx: default_idx,
                     weight_axis,
                     weight_default,
                     default_local_path: card.local_preview_path,
                     default_online_url: card.online_preview_url,
-                    bitmap: initial_bmp,
+                    rendered,
                 });
                 // A click is also a request to try again.
                 if let Some(font) = state.active_preview.as_ref().and_then(|p| p.font()) {
@@ -2411,9 +2820,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 }
 
                 effects.push(AppEffect::FocusCardPreviewInput);
-                if let Some(eff) = state.active_preview_render_effect() {
-                    effects.push(eff);
-                }
+                effects.extend(state.active_preview_render_effect());
             }
         }
         Message::CloseCardPreview => {
@@ -2423,9 +2830,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if let Some(preview) = &mut state.active_preview {
                 preview.text = text;
             }
-            if let Some(eff) = state.active_preview_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.active_preview_render_effect());
         }
         Message::CardPreviewWeightChanged(val) => {
             if let Some(preview) = &mut state.active_preview
@@ -2433,19 +2838,18 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             {
                 *cur = val.clamp(*min, *max);
             }
-            if let Some(eff) = state.active_preview_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.active_preview_render_effect());
         }
-        Message::CardPreviewCycleStyle => {
+        Message::CardPreviewSelectStyle(idx) => {
             if let Some(preview) = &mut state.active_preview
-                && preview.styles.len() > 1
+                && idx < preview.styles.len()
             {
-                preview.style_idx = (preview.style_idx + 1) % preview.styles.len();
+                preview.style_idx = idx;
+                if let Some(font) = preview.font() {
+                    state.failed_previews.remove(&font);
+                }
             }
-            if let Some(eff) = state.active_preview_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.active_preview_render_effect());
         }
         Message::CardPreviewApplyToAll => {
             if let Some(preview) = &state.active_preview {
@@ -2473,20 +2877,18 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     *cur = preview.weight_default;
                 }
             }
-            if let Some(eff) = state.active_preview_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.active_preview_render_effect());
         }
         Message::CardPreviewRendered {
             card_id,
             font,
-            bitmap,
+            rendered,
         } => {
             if let Some(preview) = &mut state.active_preview
                 && preview.card_id == card_id
                 && preview.font() == Some(font)
             {
-                preview.bitmap = Some(bitmap);
+                preview.rendered = Some(rendered);
             }
         }
 
@@ -2591,16 +2993,14 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 drawer.selected_charset_idx = 0;
                 drawer.inspection = Some(inspection);
             }
-            if let Some(eff) = state.drawer_glyph_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_glyph_render_effect());
         }
 
         // --- Library & catalog actions ---
         Message::ToggleFavorite(slug) => {
             let currently_fav = state.yafa_state.favorites.contains(&slug);
             state.yafa_state.set_favorite(&slug, !currently_fav);
-            state.rebuild_filtered_cards();
+            state.update_cards(&mut effects);
             effects.push(AppEffect::SaveStateOnly);
         }
         Message::InstallOnlineFamily(slug) => {
@@ -2643,6 +3043,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 effects.push(AppEffect::CancelInstall(slug));
             }
         }
+        Message::CancelAllInstalls => {
+            let running = state.installs.iter().filter(|job| job.can_cancel());
+            effects.extend(running.map(|job| AppEffect::CancelInstall(job.slug.clone())));
+        }
         Message::DismissInstall(slug) => {
             state
                 .installs
@@ -2674,7 +3078,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             let is_active = state.yafa_state.active.contains_key(&slug);
             state.yafa_state.set_family_active(&slug, !is_active);
             state.refresh_local_statuses();
-            state.rebuild_filtered_cards();
+            state.update_cards(&mut effects);
             effects.push(AppEffect::SaveAndSyncActive);
         }
         Message::ToggleFileActive { slug, filename } => {
@@ -2703,7 +3107,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 .yafa_state
                 .set_file_active(&slug, &filename, !is_currently_active);
             state.refresh_local_statuses();
-            state.rebuild_filtered_cards();
+            state.update_cards(&mut effects);
             effects.push(AppEffect::SaveAndSyncActive);
         }
         Message::RefreshCatalogPressed => {
@@ -2712,6 +3116,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
             state.is_syncing_catalog = true;
             state.failed_previews.clear();
+            state.snoozed_collisions.clear();
             state.status_banner = Some("Refreshing library, system fonts & catalogs…".to_string());
             effects.push(AppEffect::ReloadLibrary);
             effects.push(AppEffect::ScanSystemFonts);
@@ -2738,6 +3143,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                         _ => format!("{failed} online sources could not be refreshed."),
                     });
                     effects.extend(state.schedule_visible_renders());
+                    effects.push(AppEffect::LoadDiagnostics);
                 }
                 Err(err) => {
                     state.status_banner = Some(format!("Catalog refresh failed: {err}"));
@@ -2762,8 +3168,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
         }
         Message::SyncFailed(err) => {
-            state.status_banner = Some(err.clone());
-            state.toast = Some(ToastNotice::warning(err));
+            state.notify(ToastNotice::warning(err));
         }
         Message::CatalogLoaded(result) => {
             // A refresh may have been faster.
@@ -2782,13 +3187,13 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::LibraryIndexRead(snapshot) => {
             // Nothing can be saved before the library has been checked as well.
-            if state.library_loading {
+            if state.library_loading && state.is_current_library(&snapshot) {
                 state.show_library(*snapshot, &mut effects);
             }
         }
         Message::LibraryReloaded(snapshot) => {
             // Tasks deliver their snapshots separately, so an old one can arrive last.
-            if snapshot.sequence < state.library_sequence {
+            if snapshot.sequence < state.library_sequence || !state.is_current_library(&snapshot) {
                 return effects;
             }
             state.library_sequence = snapshot.sequence;
@@ -2828,7 +3233,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ForgetMissingFonts => {
             let entries = std::mem::take(&mut state.missing_active);
             state.yafa_state.forget_active_entries(&entries);
-            state.rebuild_filtered_cards();
+            state.update_cards(&mut effects);
             effects.push(AppEffect::SaveAndSyncActive);
         }
 
@@ -2896,6 +3301,11 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     is_installed,
                     modal_text,
                     modal_size_px: (state.font_size_px + 12.0).clamp(28.0, 96.0),
+                    paragraph_mode: false,
+                    letter_spacing_em: 0.0,
+                    line_height: 1.4,
+                    coverage_input: String::new(),
+                    coverage_result: None,
                     axes: card.axes,
                     axis_values,
                     files,
@@ -2923,12 +3333,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     }
                 }
 
-                if let Some(eff) = state.drawer_render_effect() {
-                    effects.push(eff);
-                }
-                if let Some(eff) = state.drawer_inspect_effect() {
-                    effects.push(eff);
-                }
+                effects.extend(state.drawer_render_effect());
+                effects.extend(state.drawer_inspect_effect());
             }
         }
         Message::CloseDrawer => {
@@ -2938,16 +3344,71 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if let Some(drawer) = &mut state.drawer {
                 drawer.modal_text = text;
             }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_render_effect());
         }
         Message::ModalFontSizeChanged(size) => {
             if let Some(drawer) = &mut state.drawer {
-                drawer.modal_size_px = size.clamp(18.0, 120.0);
+                drawer.modal_size_px = size.clamp(12.0, 120.0);
             }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
+            effects.extend(state.drawer_render_effect());
+        }
+        Message::SetModalParagraphMode(enabled) => {
+            if let Some(drawer) = &mut state.drawer
+                && drawer.paragraph_mode != enabled
+            {
+                drawer.paragraph_mode = enabled;
+                if enabled {
+                    if drawer.modal_text.trim().is_empty()
+                        || drawer.modal_text == drawer.name
+                        || drawer.modal_text == DEFAULT_HEADLINE_TEXT
+                    {
+                        drawer.modal_text = DEFAULT_PARAGRAPH_TEXT.to_string();
+                    }
+                    if drawer.modal_size_px > 32.0 {
+                        drawer.modal_size_px = 20.0;
+                    }
+                } else {
+                    if drawer.modal_text == DEFAULT_PARAGRAPH_TEXT {
+                        drawer.modal_text = drawer.name.clone();
+                    }
+                    if drawer.modal_size_px < 28.0 {
+                        drawer.modal_size_px = 56.0;
+                    }
+                }
+            }
+            effects.extend(state.drawer_render_effect());
+        }
+        Message::ModalLetterSpacingChanged(em) => {
+            if let Some(drawer) = &mut state.drawer {
+                drawer.letter_spacing_em = em.clamp(-0.08, 0.25);
+            }
+            effects.extend(state.drawer_render_effect());
+        }
+        Message::ModalLineHeightChanged(lh) => {
+            if let Some(drawer) = &mut state.drawer {
+                drawer.line_height = lh.clamp(1.0, 2.2);
+            }
+            effects.extend(state.drawer_render_effect());
+        }
+        Message::ModalCoverageInputChanged(val) => {
+            if let Some(drawer) = &mut state.drawer {
+                drawer.coverage_input = val;
+                if drawer.coverage_input.trim().is_empty() {
+                    drawer.coverage_result = None;
+                }
+            }
+            effects.extend(state.drawer_coverage_effect());
+        }
+        Message::TextCoverageChecked {
+            font,
+            text,
+            coverage,
+        } => {
+            if let Some(drawer) = &mut state.drawer
+                && drawer.font().as_ref() == Some(&font)
+                && drawer.coverage_input == text
+            {
+                drawer.coverage_result = Some(coverage);
             }
         }
         Message::SelectModalStyle(idx) => {
@@ -2960,43 +3421,30 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     state.failed_previews.remove(&font);
                 }
             }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_inspect_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_render_effect());
+            effects.extend(state.drawer_inspect_effect());
+            effects.extend(state.drawer_coverage_effect());
         }
         Message::ToggleOpenTypeFeature(tag) => {
             if let Some(drawer) = &mut state.drawer {
                 let current = drawer.feature_overrides.get(&tag).copied().unwrap_or(false);
                 drawer.feature_overrides.insert(tag, !current);
             }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_glyph_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_render_effect());
+            effects.extend(state.drawer_glyph_render_effect());
         }
         Message::SelectCharsetGroup(idx) => {
             if let Some(drawer) = &mut state.drawer {
                 drawer.selected_charset_idx = idx;
             }
-            if let Some(eff) = state.drawer_glyph_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_glyph_render_effect());
         }
         Message::AxisChanged { tag, value } => {
             if let Some(drawer) = &mut state.drawer {
                 drawer.axis_values.insert(tag, value);
             }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_glyph_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_render_effect());
+            effects.extend(state.drawer_glyph_render_effect());
         }
         Message::ResetAxes => {
             if let Some(drawer) = &mut state.drawer {
@@ -3006,19 +3454,15 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                         .insert(axis.tag.clone(), axis.default_value);
                 }
             }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_glyph_render_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_render_effect());
+            effects.extend(state.drawer_glyph_render_effect());
         }
         Message::ToggleCollectionMembership { collection, slug } => {
             let set = state.yafa_state.collections.entry(collection).or_default();
             if !set.remove(&slug) {
                 set.insert(slug);
             }
-            state.rebuild_filtered_cards();
+            state.update_cards(&mut effects);
             effects.push(AppEffect::SaveStateOnly);
         }
         Message::CustomTagInputChanged(val) => {
@@ -3032,14 +3476,14 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 if !raw.is_empty() {
                     state.yafa_state.add_custom_tag(&drawer.slug, &raw);
                     drawer.custom_tag_input.clear();
-                    state.rebuild_filtered_cards();
+                    state.update_cards(&mut effects);
                     effects.push(AppEffect::SaveStateOnly);
                 }
             }
         }
         Message::RemoveCustomTag { slug, tag } => {
             state.yafa_state.remove_custom_tag(&slug, &tag);
-            state.rebuild_filtered_cards();
+            state.update_cards(&mut effects);
             effects.push(AppEffect::SaveStateOnly);
         }
         Message::SelectSourceOffer(idx) => {
@@ -3057,12 +3501,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     drawer.reset_for_new_font();
                 }
             }
-            if let Some(eff) = state.drawer_render_effect() {
-                effects.push(eff);
-            }
-            if let Some(eff) = state.drawer_inspect_effect() {
-                effects.push(eff);
-            }
+            effects.extend(state.drawer_render_effect());
+            effects.extend(state.drawer_inspect_effect());
         }
         Message::RevealInFolder(slug) => {
             // Select the active/preview font file inside the family folder when available.
@@ -3092,6 +3532,271 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 effects.push(AppEffect::OpenExternalUrl(url));
             }
         }
+
+        // --- Phase 5: Side-by-side comparison / pairing ---
+        Message::ToggleCompareFont(id_or_slug) => {
+            if let Some(pos) = state
+                .compare_items
+                .iter()
+                .position(|item| item.card_id == id_or_slug || item.slug == id_or_slug)
+            {
+                state.compare_items.remove(pos);
+                if state.compare_items.is_empty() {
+                    state.show_compare = false;
+                } else {
+                    effects.extend(state.compare_render_effects());
+                }
+            } else {
+                let size_px = CompareFontItem::initial_size(
+                    state.compare_pairing_mode,
+                    state.compare_items.len(),
+                );
+                let found = state
+                    .cached_cards
+                    .iter()
+                    .find(|c| c.id == id_or_slug || c.slug == id_or_slug);
+                let item = if let Some(card) = found {
+                    CompareFontItem::of(card, size_px)
+                } else if let Some(drawer) = &state.drawer
+                    && drawer.slug == id_or_slug
+                {
+                    drawer.font().map(|font| CompareFontItem {
+                        card_id: format!("drawer:{}", drawer.slug),
+                        slug: drawer.slug.clone(),
+                        name: drawer.name.clone(),
+                        source_name: drawer.source_name.clone(),
+                        font,
+                        size_px,
+                        letter_spacing_em: 0.0,
+                        line_height: 1.45,
+                        bitmap: None,
+                    })
+                } else {
+                    None
+                };
+
+                if let Some(item) = item {
+                    if state.compare_items.len() >= MAX_COMPARE_FONTS {
+                        state.toast = Some(ToastNotice::warning(format!(
+                            "You can compare up to {MAX_COMPARE_FONTS} fonts at once. Remove one first."
+                        )));
+                    } else {
+                        let name = item.name.clone();
+                        state.compare_items.push(item);
+                        let count = state.compare_items.len();
+                        state.toast = Some(ToastNotice::info(format!(
+                            "Added '{name}' to Compare ({count}/{MAX_COMPARE_FONTS})."
+                        )));
+                        effects.extend(state.compare_render_effects());
+                    }
+                }
+            }
+        }
+        Message::OpenCompareModal => {
+            if !state.compare_items.is_empty() {
+                state.show_settings = false;
+                state.drawer = None;
+                state.show_compare = true;
+                effects.extend(state.compare_render_effects());
+            }
+        }
+        Message::CloseCompareModal => {
+            state.show_compare = false;
+        }
+        Message::ClearCompareFonts => {
+            state.compare_items.clear();
+            state.show_compare = false;
+        }
+        Message::SetComparePairingMode(pairing) => {
+            if state.compare_pairing_mode != pairing {
+                state.compare_pairing_mode = pairing;
+                for (idx, item) in state.compare_items.iter_mut().enumerate() {
+                    item.size_px = CompareFontItem::initial_size(pairing, idx);
+                }
+                effects.extend(state.compare_render_effects());
+            }
+        }
+        Message::SwapCompareOrder => {
+            if state.compare_items.len() >= 2 {
+                state.compare_items.swap(0, 1);
+                if state.compare_pairing_mode {
+                    let s0 = state.compare_items[0].size_px;
+                    let s1 = state.compare_items[1].size_px;
+                    state.compare_items[0].size_px = s1;
+                    state.compare_items[1].size_px = s0;
+                }
+                effects.extend(state.compare_render_effects());
+            }
+        }
+        Message::CompareHeadingTextChanged(text) => {
+            state.compare_heading_text = text;
+            effects.extend(state.compare_render_effects());
+        }
+        Message::CompareBodyTextChanged(text) => {
+            state.compare_body_text = text;
+            effects.extend(state.compare_render_effects());
+        }
+        Message::CompareItemSizeChanged { card_id, size_px } => {
+            if let Some(idx) = state
+                .compare_items
+                .iter()
+                .position(|item| item.card_id == card_id)
+            {
+                state.compare_items[idx].size_px = size_px.clamp(12.0, 96.0);
+                effects.extend(state.compare_render_effect(idx));
+            }
+        }
+        Message::CompareItemLineHeightChanged {
+            card_id,
+            line_height,
+        } => {
+            if let Some(idx) = state
+                .compare_items
+                .iter()
+                .position(|item| item.card_id == card_id)
+            {
+                state.compare_items[idx].line_height = line_height.clamp(1.0, 2.2);
+                effects.extend(state.compare_render_effect(idx));
+            }
+        }
+        Message::CompareSpecimenRendered {
+            card_id,
+            font,
+            bitmap,
+        } => {
+            if let Some(item) = state
+                .compare_items
+                .iter_mut()
+                .find(|item| item.card_id == card_id && item.font == font)
+            {
+                item.bitmap = Some(bitmap);
+            }
+        }
+
+        // --- Phase 5: Collection export, WOFF2 toggle, cache management & folder switching ---
+        Message::ExportCollection(collection) => {
+            if let Some(families) = state.yafa_state.collections.get(&collection) {
+                effects.push(AppEffect::ExportFamiliesDialog {
+                    default_filename: format!("{}-fonts.zip", slugify_family(&collection)),
+                    families: families.clone(),
+                    title: collection,
+                });
+            }
+        }
+        Message::FamiliesExported {
+            title,
+            path,
+            result,
+        } => match result {
+            Ok(report) => {
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let mut msg = format!(
+                    "Exported '{title}' ({} {}, {}) to {file_name}.",
+                    report.families_exported,
+                    if report.families_exported == 1 {
+                        "family"
+                    } else {
+                        "families"
+                    },
+                    plural(report.files_exported, "file"),
+                );
+                if !report.missing_families.is_empty() {
+                    msg.push_str(&format!(
+                        " Skipped {} not installed locally.",
+                        report.missing_families.len()
+                    ));
+                }
+                state.notify(ToastNotice::info(msg));
+            }
+            Err(err) => {
+                let msg = format!("Could not export '{title}': {err}");
+                state.notify(ToastNotice::warning(msg));
+            }
+        },
+        Message::ToggleEditPreviews => {
+            let edit = &mut state.yafa_state.preferences.edit_previews;
+            *edit = !*edit;
+            if !*edit {
+                state.active_preview = None;
+            }
+            effects.push(AppEffect::SaveStateOnly);
+        }
+        Message::SetPreviewAlignment(alignment) => {
+            if state.yafa_state.preferences.preview_alignment != alignment {
+                state.yafa_state.preferences.preview_alignment = alignment;
+                effects.push(AppEffect::SaveStateOnly);
+            }
+        }
+        Message::ToggleConvertWoff2 => {
+            state.yafa_state.preferences.convert_woff2_on_import =
+                !state.yafa_state.preferences.convert_woff2_on_import;
+            effects.push(AppEffect::SaveStateOnly);
+        }
+        Message::SetPreviewCacheCapMb(cap_mb) => {
+            let clamped = cap_mb.clamp(50, 2048);
+            if state.yafa_state.preferences.preview_cache_max_mb != clamped {
+                state.yafa_state.preferences.preview_cache_max_mb = clamped;
+                effects.push(AppEffect::SaveStateOnly);
+            }
+        }
+        Message::ClearPreviewCache => {
+            effects.push(AppEffect::ClearPreviewCache);
+        }
+        Message::PreviewCacheCleared(result) => match result {
+            Ok(freed) => {
+                state.preview_cache_stats = Some(CacheStats::default());
+                let mb = freed.total_bytes as f64 / (1024.0 * 1024.0);
+                let msg = if freed.file_count == 0 {
+                    "Preview cache is already empty.".to_string()
+                } else {
+                    format!(
+                        "Cleared {mb:.1} MB ({} cached preview{}) from disk.",
+                        freed.file_count,
+                        if freed.file_count == 1 { "" } else { "s" }
+                    )
+                };
+                state.notify(ToastNotice::info(msg));
+            }
+            Err(err) => {
+                let msg = format!("Could not clear preview cache: {err}");
+                state.notify(ToastNotice::warning(msg));
+            }
+        },
+        Message::DiagnosticsLoaded {
+            cache_stats,
+            provider_sync_times,
+        } => {
+            state.preview_cache_stats = Some(cache_stats);
+            state.provider_last_synced = provider_sync_times;
+        }
+        Message::PickNewLibraryFolder => {
+            effects.push(AppEffect::PickNewLibraryFolderDialog);
+        }
+        Message::NewLibraryFolderPicked(Some(new_root)) => {
+            if state
+                .paths
+                .as_ref()
+                .is_some_and(|current| current.root == new_root)
+            {
+                return effects;
+            }
+            if state.installs.iter().any(InstallJob::is_running) {
+                state.notify(ToastNotice::warning(
+                    "Fonts are still being installed. Wait for them or cancel them first.",
+                ));
+                return effects;
+            }
+            state.show_settings = false;
+            state.installs.clear();
+            state.leave_library();
+            state.switching_to = Some(new_root.clone());
+            state.status_banner = Some("Switching library folder…".to_string());
+            effects.push(AppEffect::BootstrapLibrary(new_root));
+        }
+        Message::NewLibraryFolderPicked(None) => {}
         Message::Noop => {}
     }
 

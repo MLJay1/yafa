@@ -1,0 +1,486 @@
+//! Highlighting font cards the way a file manager does, and acting on all of them at once.
+
+use std::collections::{BTreeSet, HashSet};
+use std::fmt;
+use std::sync::Arc;
+
+use iced::widget::{column, container, opaque, pick_list, row, text};
+use iced::{Alignment, Background, Element, Length, Shadow, Vector};
+use yafa_sources::{FontSourceOffer, LocalStatus};
+
+use crate::installs::{InstallJob, plural};
+use crate::state::{
+    AppEffect, AppState, CompareFontItem, FontCardItem, MAX_COMPARE_FONTS, Message, NavView,
+    ToastNotice,
+};
+use crate::theme::{
+    BG_ELEVATED, CREAM, DANGER_RED, INK_DARK, TEXT_PRIMARY, cream_btn_style, danger_btn_style,
+    dropdown_style, ghost_btn_style, hairline_border, menu_style,
+};
+
+use crate::widgets::label_btn;
+
+/// Installing more fonts than this at once has to be confirmed.
+const MAX_UNCONFIRMED_INSTALLS: usize = 10;
+
+/// Something to do with all selected fonts. Fonts it makes no sense for are left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchAction {
+    Activate,
+    Deactivate,
+    Install,
+    SetFavorite(bool),
+    AddToCollection(String),
+    /// Opens the new collection, so that it can be named.
+    AddToNewCollection,
+    RemoveFromCollection(String),
+    Compare,
+    Export,
+    Uninstall,
+}
+
+impl BatchAction {
+    /// Whether `yafa.toml`, the library or the active fonts change.
+    pub(crate) fn changes_library(&self) -> bool {
+        !matches!(self, Self::Compare | Self::Export)
+    }
+}
+
+/// What the user is asked to confirm.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfirmAction {
+    /// Slugs and names of installed fonts.
+    Uninstall(Vec<(String, String)>),
+    /// Slugs, names and where to get them.
+    Install(Vec<(String, String, FontSourceOffer)>),
+}
+
+/// How many of the selected fonts are in which state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SelectionSummary {
+    pub total: usize,
+    pub installable: usize,
+    pub active: usize,
+    pub inactive: usize,
+    pub favorites: usize,
+}
+
+impl FontCardItem {
+    /// Whether the font is in the library folder.
+    fn is_in_library(&self) -> bool {
+        self.source_view != NavView::System && self.local_status != LocalStatus::NotInstalled
+    }
+}
+
+impl AppState {
+    pub fn is_selected(&self, card_id: &str) -> bool {
+        self.selected_cards.contains(card_id)
+    }
+
+    /// Selected cards in the order they are shown.
+    fn selected_items(&self) -> Vec<Arc<FontCardItem>> {
+        self.cached_cards
+            .iter()
+            .filter(|card| self.is_selected(&card.id))
+            .cloned()
+            .collect()
+    }
+
+    fn is_installable(&self, card: &FontCardItem) -> bool {
+        card.local_status == LocalStatus::NotInstalled
+            && card.primary_offer.is_some()
+            && !self
+                .install_job(&card.slug)
+                .is_some_and(InstallJob::is_running)
+    }
+
+    pub(crate) fn selection_summary(&self) -> SelectionSummary {
+        let mut summary = SelectionSummary::default();
+        for card in &self.cached_cards {
+            if !self.is_selected(&card.id) {
+                continue;
+            }
+            summary.total += 1;
+            summary.favorites += usize::from(card.is_favorite);
+            if card.is_in_library() {
+                if card.local_status == LocalStatus::Active {
+                    summary.active += 1;
+                } else {
+                    summary.inactive += 1;
+                }
+            } else {
+                summary.installable += usize::from(self.is_installable(card));
+            }
+        }
+        summary
+    }
+
+    /// A click on a card: selects it alone, with Ctrl in addition, with Shift up to there.
+    pub(crate) fn press_card(&mut self, card_id: &str) {
+        if let Some(idx) = self.position_of(card_id) {
+            self.select_card(idx, self.modifiers.command(), self.modifiers.shift());
+        }
+    }
+
+    /// Moves there with the arrow keys. Shift extends the selection.
+    pub(crate) fn focus_card(&mut self, idx: usize) {
+        self.select_card(idx, false, self.modifiers.shift());
+    }
+
+    fn position_of(&self, card_id: &str) -> Option<usize> {
+        self.cached_cards.iter().position(|card| card.id == card_id)
+    }
+
+    fn select_card(&mut self, idx: usize, add: bool, range: bool) {
+        let Some(card_id) = self.cached_cards.get(idx).map(|card| card.id.clone()) else {
+            return;
+        };
+        if self
+            .active_preview
+            .as_ref()
+            .is_some_and(|preview| preview.card_id != card_id)
+        {
+            self.active_preview = None;
+        }
+        let anchor = self
+            .selection_anchor
+            .as_deref()
+            .filter(|_| range)
+            .and_then(|id| self.position_of(id));
+        if !add {
+            self.selected_cards.clear();
+        }
+        if let Some(anchor) = anchor {
+            let cards = &self.cached_cards[anchor.min(idx)..=anchor.max(idx)];
+            self.selected_cards
+                .extend(cards.iter().map(|card| card.id.clone()));
+        } else {
+            // With Ctrl, a second click takes the card out again.
+            if !self.selected_cards.remove(&card_id) {
+                self.selected_cards.insert(card_id.clone());
+            }
+            self.selection_anchor = Some(card_id);
+        }
+        self.focused_card_idx = Some(idx);
+    }
+
+    pub(crate) fn select_all_cards(&mut self) {
+        self.active_preview = None;
+        self.selected_cards = self
+            .cached_cards
+            .iter()
+            .map(|card| card.id.clone())
+            .collect();
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selected_cards.clear();
+        self.selection_anchor = None;
+        self.focused_card_idx = None;
+    }
+
+    /// Replaces the cards on display. Whatever is no longer among them can't stay selected.
+    pub(crate) fn show_cards(&mut self, cards: Vec<Arc<FontCardItem>>) {
+        let focused = self
+            .focused_card_idx
+            .and_then(|idx| self.cached_cards.get(idx))
+            .map(|card| card.id.clone());
+        self.cached_cards = cards;
+        self.focused_card_idx = focused.and_then(|id| self.position_of(&id));
+        if !self.selected_cards.is_empty() {
+            let shown: HashSet<&str> = self.cached_cards.iter().map(|c| c.id.as_str()).collect();
+            self.selected_cards.retain(|id| shown.contains(id.as_str()));
+        }
+    }
+
+    pub(crate) fn run_batch(&mut self, action: BatchAction) -> Vec<AppEffect> {
+        let mut effects = Vec::new();
+        let selected = self.selected_items();
+        match action {
+            BatchAction::Activate | BatchAction::Deactivate => {
+                let activate = action == BatchAction::Activate;
+                let mut changed = 0;
+                for card in selected.iter().filter(|card| card.is_in_library()) {
+                    if (card.local_status == LocalStatus::Active) != activate {
+                        self.yafa_state.set_family_active(&card.slug, activate);
+                        changed += 1;
+                    }
+                }
+                if changed > 0 {
+                    self.refresh_local_statuses();
+                    self.update_cards(&mut effects);
+                    let verb = if activate { "Activated" } else { "Deactivated" };
+                    let message = format!("{verb} {}.", plural(changed, "font"));
+                    self.notify(ToastNotice::info(message));
+                    effects.push(AppEffect::SaveAndSyncActive);
+                }
+            }
+            BatchAction::Install => {
+                let fonts: Vec<_> = selected
+                    .iter()
+                    .filter(|card| self.is_installable(card))
+                    .filter_map(|card| {
+                        let offer = card.primary_offer.clone()?;
+                        Some((card.slug.clone(), card.name.clone(), offer))
+                    })
+                    .collect();
+                if fonts.len() > MAX_UNCONFIRMED_INSTALLS {
+                    self.confirm = Some(ConfirmAction::Install(fonts));
+                } else {
+                    for (slug, name, offer) in fonts {
+                        effects.extend(self.start_install(slug, name, offer));
+                    }
+                }
+            }
+            BatchAction::SetFavorite(is_favorite) => {
+                for card in &selected {
+                    self.yafa_state.set_favorite(&card.slug, is_favorite);
+                }
+                self.update_cards(&mut effects);
+                effects.push(AppEffect::SaveStateOnly);
+            }
+            BatchAction::AddToCollection(name) => {
+                for card in &selected {
+                    self.yafa_state.add_to_collection(&name, &card.slug);
+                }
+                self.update_cards(&mut effects);
+                let fonts = plural(selected.len(), "font");
+                self.notify(ToastNotice::info(format!("Added {fonts} to '{name}'.")));
+                effects.push(AppEffect::SaveStateOnly);
+            }
+            BatchAction::AddToNewCollection => {
+                if selected.is_empty() {
+                    return effects;
+                }
+                let name = self.free_collection_name();
+                for card in &selected {
+                    self.yafa_state.add_to_collection(&name, &card.slug);
+                }
+                self.favorites_only = false;
+                self.selected_collection = Some(name.clone());
+                self.renaming_collection = Some((name.clone(), name));
+                self.clear_selection();
+                self.scroll_offset_y = 0.0;
+                self.update_cards(&mut effects);
+                effects.push(AppEffect::SaveStateOnly);
+                effects.push(AppEffect::ScrollToTop);
+                effects.push(AppEffect::FocusRenameInput);
+            }
+            BatchAction::RemoveFromCollection(name) => {
+                if let Some(members) = self.yafa_state.collections.get_mut(&name) {
+                    for card in &selected {
+                        members.remove(&card.slug);
+                    }
+                    self.update_cards(&mut effects);
+                    let fonts = plural(selected.len(), "font");
+                    self.notify(ToastNotice::info(format!("Removed {fonts} from '{name}'.")));
+                    effects.push(AppEffect::SaveStateOnly);
+                }
+            }
+            BatchAction::Compare => {
+                self.compare_items.clear();
+                for card in selected.iter().take(MAX_COMPARE_FONTS) {
+                    let idx = self.compare_items.len();
+                    let size_px = CompareFontItem::initial_size(self.compare_pairing_mode, idx);
+                    self.compare_items
+                        .extend(CompareFontItem::of(card, size_px));
+                }
+                effects.extend(crate::state::apply_message(self, Message::OpenCompareModal));
+            }
+            BatchAction::Export => {
+                let families: BTreeSet<String> = selected
+                    .iter()
+                    .filter(|card| card.is_in_library())
+                    .map(|card| card.slug.clone())
+                    .collect();
+                if !families.is_empty() {
+                    effects.push(AppEffect::ExportFamiliesDialog {
+                        title: "Selected fonts".to_string(),
+                        families,
+                        default_filename: "selected-fonts.zip".to_string(),
+                    });
+                }
+            }
+            BatchAction::Uninstall => {
+                let families: Vec<_> = selected
+                    .iter()
+                    .filter(|card| card.is_in_library())
+                    .map(|card| (card.slug.clone(), card.name.clone()))
+                    .collect();
+                if !families.is_empty() {
+                    self.confirm = Some(ConfirmAction::Uninstall(families));
+                }
+            }
+        }
+        effects
+    }
+
+    fn free_collection_name(&self) -> String {
+        let is_free = |name: &String| !self.yafa_state.collections.contains_key(name);
+        std::iter::once("New collection".to_string())
+            .chain((2..).map(|n| format!("New collection {n}")))
+            .find(is_free)
+            .expect("there are endless names")
+    }
+}
+
+/// An entry of the "Add to collection" menu.
+#[derive(Debug, Clone, PartialEq)]
+enum CollectionChoice {
+    Existing(String),
+    New,
+}
+
+impl fmt::Display for CollectionChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Existing(name) => f.write_str(name),
+            Self::New => f.write_str("New collection…"),
+        }
+    }
+}
+
+/// Whether [`view_selection_bar`] covers the bottom of the grid.
+pub(crate) fn shows_selection_bar(state: &AppState) -> bool {
+    state.selected_cards.len() > 1
+}
+
+/// Floats above the fonts while several are selected, with everything that can be done to them.
+pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message>> {
+    if !shows_selection_bar(state) {
+        return None;
+    }
+    let SelectionSummary {
+        total,
+        installable,
+        active,
+        inactive,
+        favorites,
+    } = state.selection_summary();
+
+    // Says how many fonts an action is about if it isn't all of them.
+    let label = |verb: &str, count: usize| {
+        if count == total {
+            verb.to_string()
+        } else {
+            format!("{verb} {count}")
+        }
+    };
+    let action = |label: String, action: BatchAction, is_primary: bool| {
+        let color = if is_primary { INK_DARK } else { TEXT_PRIMARY };
+        let button =
+            label_btn(label, 12.0, color, BAR_BUTTON_HEIGHT).on_press(Message::Batch(action));
+        if is_primary {
+            button.style(cream_btn_style())
+        } else {
+            button.style(ghost_btn_style(false))
+        }
+    };
+
+    let mut bar = row![
+        container(
+            text(format!("{total} selected"))
+                .size(13)
+                .color(CREAM)
+                .wrapping(text::Wrapping::None)
+        )
+        .center_y(BAR_BUTTON_HEIGHT)
+        .padding([0, 6])
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if installable > 0 {
+        let install = action(label("Install", installable), BatchAction::Install, true);
+        bar = bar.push(install);
+    }
+    if inactive > 0 {
+        bar = bar.push(action(
+            label("Activate", inactive),
+            BatchAction::Activate,
+            installable == 0,
+        ));
+    }
+    if active > 0 {
+        let deactivate = action(label("Deactivate", active), BatchAction::Deactivate, false);
+        bar = bar.push(deactivate);
+    }
+    let all_favorites = favorites == total;
+    let favorite_label = if all_favorites {
+        "Unfavorite"
+    } else {
+        "Favorite"
+    };
+    bar = bar.push(action(
+        favorite_label.to_string(),
+        BatchAction::SetFavorite(!all_favorites),
+        false,
+    ));
+
+    let collections = state.yafa_state.collections.keys().cloned();
+    let choices: Vec<_> = std::iter::once(CollectionChoice::New)
+        .chain(collections.map(CollectionChoice::Existing))
+        .collect();
+    bar = bar.push(
+        pick_list(choices, None::<CollectionChoice>, |choice| {
+            Message::Batch(match choice {
+                CollectionChoice::New => BatchAction::AddToNewCollection,
+                CollectionChoice::Existing(name) => BatchAction::AddToCollection(name),
+            })
+        })
+        .placeholder("Add to collection")
+        .text_size(12)
+        .padding([6, 12])
+        .width(Length::Fixed(162.0))
+        .style(dropdown_style(TEXT_PRIMARY))
+        .menu_style(menu_style),
+    );
+    if let Some(name) = &state.selected_collection {
+        let remove = BatchAction::RemoveFromCollection(name.clone());
+        bar = bar.push(action("Remove from collection".to_string(), remove, false));
+    }
+    if total <= MAX_COMPARE_FONTS {
+        bar = bar.push(action("Compare".to_string(), BatchAction::Compare, false));
+    }
+    let installed = active + inactive;
+    if installed > 0 {
+        bar = bar
+            .push(action(
+                label("Export", installed),
+                BatchAction::Export,
+                false,
+            ))
+            .push(
+                label_btn(
+                    label("Uninstall", installed),
+                    12.0,
+                    DANGER_RED,
+                    BAR_BUTTON_HEIGHT,
+                )
+                .on_press(Message::Batch(BatchAction::Uninstall))
+                .style(danger_btn_style()),
+            );
+    }
+    bar = bar.push(
+        label_btn("✕", 12.0, TEXT_PRIMARY, BAR_BUTTON_HEIGHT)
+            .on_press(Message::ClearSelection)
+            .style(ghost_btn_style(false)),
+    );
+
+    Some(opaque(
+        container(column![bar.wrap().vertical_spacing(6)])
+            .padding(10)
+            .style(|_| container::Style {
+                background: Some(Background::Color(BG_ELEVATED)),
+                border: hairline_border(CREAM),
+                shadow: Shadow {
+                    color: iced::Color::BLACK.scale_alpha(0.6),
+                    offset: Vector::new(0.0, 4.0),
+                    blur_radius: 18.0,
+                },
+                ..Default::default()
+            }),
+    ))
+}
+
+const BAR_BUTTON_HEIGHT: f32 = 30.0;

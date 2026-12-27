@@ -5070,6 +5070,7 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "walkdir",
+ "wuff",
  "zip",
 ]
 
@@ -5077,6 +5078,7 @@ dependencies = [
 name = "yafa-gui"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "iced",
  "iced_runtime",
  "png",
@@ -5106,6 +5108,7 @@ dependencies = [
 name = "yafa-render"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "png",
  "rustybuzz",
  "skrifa 0.50.0",

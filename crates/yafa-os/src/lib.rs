@@ -6,6 +6,7 @@ pub mod sync;
 pub mod system_fonts;
 pub mod trash;
 pub mod types;
+pub mod window;
 
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -22,6 +23,7 @@ pub use types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
     OsFontManager, SyncReport, SystemFontEntry, SystemFontOrigin,
 };
+pub use window::is_on_a_screen;
 
 #[cfg(target_os = "windows")]
 pub use windows::{

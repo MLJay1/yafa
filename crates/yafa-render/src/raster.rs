@@ -11,7 +11,7 @@ use zeno::{Command, Format, Mask, Origin, Point};
 use crate::error::{RenderError, Result};
 use crate::types::{
     CharsetGroup, FontInspection, InspectedAxis, OpenTypeFeatureInfo, RenderRequest,
-    RenderedSpecimen,
+    RenderedSpecimen, TextCoverage,
 };
 
 /// Inspects a font binary's variable axes, user-facing OpenType features (GSUB/GPOS),
@@ -85,6 +85,11 @@ pub fn inspect_font_bytes(font_bytes: &[u8], face_index: u32) -> Result<FontInsp
             "Extended Latin",
             "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝßàáâãäåæçèéêëìíîïñòóôõöøùúûüýÿŒœŠšŽž",
         ),
+        (
+            "Cyrillic",
+            "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюя",
+        ),
+        ("Greek", "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρστυφχψω"),
     ];
 
     let mut charset_groups = Vec::new();
@@ -104,6 +109,30 @@ pub fn inspect_font_bytes(font_bytes: &[u8], face_index: u32) -> Result<FontInsp
         features,
         charset_groups,
     })
+}
+
+/// Checks which unique non-whitespace characters in `text` are mapped in the font's `cmap`.
+pub fn check_text_coverage(font_bytes: &[u8], face_index: u32, text: &str) -> Result<TextCoverage> {
+    let sk_font = FontRef::from_index(font_bytes, face_index)
+        .map_err(|e| RenderError::InvalidFont(format!("skrifa failed to parse font face: {e}")))?;
+
+    let charmap = sk_font.charmap();
+    let mut seen = BTreeSet::new();
+    let mut supported = Vec::new();
+    let mut missing = Vec::new();
+
+    for ch in text.chars() {
+        if ch.is_whitespace() || !seen.insert(ch) {
+            continue;
+        }
+        if charmap.map(ch).is_some_and(|gid| gid != GlyphId::NOTDEF) {
+            supported.push(ch);
+        } else {
+            missing.push(ch);
+        }
+    }
+
+    Ok(TextCoverage { supported, missing })
 }
 
 fn describe_opentype_feature(tag: &str) -> Option<(String, bool)> {
@@ -192,22 +221,64 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
         })
         .collect();
 
-    let mut buffer = UnicodeBuffer::new();
-    buffer.push_str(&shaped_text);
-    let glyph_buffer = rustybuzz::shape(&rb_face, &rb_features, buffer);
+    let tracking_px = req.letter_spacing_em * font_size;
+    let pad = req.padding_px as f32;
 
-    let infos = glyph_buffer.glyph_infos();
-    let positions = glyph_buffer.glyph_positions();
+    let shaped_lines: Vec<ShapedLine> = if shaped_text.contains('\n') || req.wrap_width_px.is_some()
+    {
+        let max_line_advance = req
+            .wrap_width_px
+            .filter(|&w| w > 0)
+            .map(|max_w| (max_w as f32 - pad * 2.0).max(font_size));
 
-    let mut glyph_ids = Vec::with_capacity(infos.len());
-    let mut has_notdef = false;
-    let mut total_advance_px = 0.0f32;
-    for (info, pos) in infos.iter().zip(positions.iter()) {
-        glyph_ids.push(info.glyph_id);
-        if info.glyph_id == 0 {
-            has_notdef = true;
+        let mut lines = Vec::new();
+        for raw_para in shaped_text.split('\n') {
+            let para = raw_para.strip_suffix('\r').unwrap_or(raw_para);
+            match max_line_advance {
+                Some(max_adv) if !para.is_empty() => {
+                    let whole = shape_line(&rb_face, &rb_features, para, scale, tracking_px);
+                    if whole.advance_px <= max_adv {
+                        lines.push(whole);
+                    } else {
+                        wrap_paragraph(
+                            &rb_face,
+                            &rb_features,
+                            para,
+                            scale,
+                            tracking_px,
+                            max_adv,
+                            &mut lines,
+                        );
+                    }
+                }
+                _ => {
+                    lines.push(shape_line(&rb_face, &rb_features, para, scale, tracking_px));
+                }
+            }
         }
-        total_advance_px += pos.x_advance as f32 * scale;
+        lines
+    } else {
+        vec![shape_line(
+            &rb_face,
+            &rb_features,
+            &shaped_text,
+            scale,
+            tracking_px,
+        )]
+    };
+
+    let total_glyphs: usize = shaped_lines.iter().map(|line| line.glyphs.len()).sum();
+    let mut glyph_ids = Vec::with_capacity(total_glyphs);
+    let mut has_notdef = false;
+    let mut max_advance_px = 0.0f32;
+    for line in &shaped_lines {
+        max_advance_px = max_advance_px.max(line.advance_px);
+        for g in &line.glyphs {
+            glyph_ids.push(g.glyph_id);
+            if g.glyph_id == 0 {
+                has_notdef = true;
+            }
+        }
     }
 
     // 2. Extract vector outlines with skrifa at matching size + variation coordinates.
@@ -226,35 +297,32 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
     let metrics = sk_font.metrics(size, location_ref);
     let ascent = metrics.ascent.max(font_size * 0.7);
     let descent = metrics.descent.min(-font_size * 0.2);
+    let line_step_px = (font_size * req.line_height.clamp(0.8, 3.0)).max(ascent - descent);
 
     let outlines = sk_font.outline_glyphs();
     let mut pen = ZenoPen::default();
-    let mut cursor_x = 0.0f32;
-    let mut cursor_y = 0.0f32;
 
-    for (info, pos) in infos.iter().zip(positions.iter()) {
-        let origin_x = cursor_x + pos.x_offset as f32 * scale;
-        let origin_y = cursor_y - pos.y_offset as f32 * scale;
-        pen.set_origin(origin_x, origin_y);
-
-        if let Some(glyph) = outlines.get(GlyphId::new(info.glyph_id)) {
-            let _ = glyph.draw(DrawSettings::unhinted(size, location_ref), &mut pen);
+    for (line_idx, line) in shaped_lines.iter().enumerate() {
+        let baseline_y = line_idx as f32 * line_step_px;
+        for g in &line.glyphs {
+            pen.set_origin(g.origin_x, baseline_y + g.origin_y_offset);
+            if let Some(glyph) = outlines.get(GlyphId::new(g.glyph_id)) {
+                let _ = glyph.draw(DrawSettings::unhinted(size, location_ref), &mut pen);
+            }
         }
-
-        cursor_x += pos.x_advance as f32 * scale;
-        cursor_y -= pos.y_advance as f32 * scale;
     }
 
     // 3. Size canvas tightly around union of vertical metrics and transformed outline extrema.
-    let pad = req.padding_px as f32;
+    let top_metric = -ascent;
+    let bottom_metric = ((shaped_lines.len().saturating_sub(1)) as f32 * line_step_px) - descent;
     let (raw_left, raw_right, raw_top, raw_bottom) = match pen.bounds {
         Some((min_x, min_y, max_x, max_y)) => (
             min_x.min(0.0),
-            max_x.max(total_advance_px),
-            min_y.min(-ascent),
-            max_y.max(-descent),
+            max_x.max(max_advance_px),
+            min_y.min(top_metric),
+            max_y.max(bottom_metric),
         ),
-        None => (0.0, total_advance_px.max(1.0), -ascent, -descent),
+        None => (0.0, max_advance_px.max(1.0), top_metric, bottom_metric),
     };
 
     let natural_width = (raw_right - raw_left + pad * 2.0).ceil().max(1.0) as u32;
@@ -289,6 +357,11 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
             .render_into(&mut alpha, None);
     }
 
+    let caret_stops = match shaped_lines.as_slice() {
+        [line] => line.caret_stops(&shaped_text, shift_x),
+        _ => Vec::new(),
+    };
+
     let ink_sum: u64 = alpha.iter().map(|&a| a as u64).sum();
     let rgba = composite_rgba(&alpha, req.foreground, req.background);
     let content_hash = hash_specimen(width, height, &rgba);
@@ -296,14 +369,185 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
     Ok(RenderedSpecimen {
         width,
         height,
-        rgba,
-        advance_width_px: total_advance_px,
+        rgba: rgba.into(),
+        advance_width_px: max_advance_px,
+        caret_stops,
         glyph_ids,
         has_notdef,
         ink_sum,
         clipped,
         content_hash,
     })
+}
+
+struct ShapedGlyph {
+    glyph_id: u32,
+    origin_x: f32,
+    origin_y_offset: f32,
+}
+
+struct ShapedLine {
+    glyphs: Vec<ShapedGlyph>,
+    advance_px: f32,
+    /// Characters that were shaped as a unit, in visual order.
+    clusters: Vec<Cluster>,
+}
+
+struct Cluster {
+    /// Byte offset of its first character in the text.
+    start: usize,
+    left: f32,
+    right: f32,
+}
+
+impl ShapedLine {
+    /// Positions before each character of `text` and after the last one. Characters that share
+    /// a glyph, such as a ligature, divide its width between them.
+    fn caret_stops(&self, text: &str, shift_x: f32) -> Vec<f32> {
+        let is_rtl = match (self.clusters.first(), self.clusters.last()) {
+            (Some(first), Some(last)) => first.start > last.start,
+            _ => return vec![shift_x],
+        };
+        let mut clusters: Vec<&Cluster> = self.clusters.iter().collect();
+        clusters.sort_by_key(|cluster| cluster.start);
+
+        let mut stops = Vec::with_capacity(text.len() + 1);
+        for (i, cluster) in clusters.iter().enumerate() {
+            let end = clusters.get(i + 1).map_or(text.len(), |next| next.start);
+            let chars = text
+                .get(cluster.start..end)
+                .map_or(1, |s| s.chars().count());
+            let (from, to) = if is_rtl {
+                (cluster.right, cluster.left)
+            } else {
+                (cluster.left, cluster.right)
+            };
+            stops.extend(
+                (0..chars).map(|n| shift_x + from + (to - from) * n as f32 / chars.max(1) as f32),
+            );
+        }
+        if let Some(last) = clusters.last() {
+            stops.push(shift_x + if is_rtl { last.left } else { last.right });
+        }
+        stops
+    }
+}
+
+fn shape_line(
+    rb_face: &rustybuzz::Face<'_>,
+    rb_features: &[Feature],
+    text: &str,
+    scale: f32,
+    tracking_px: f32,
+) -> ShapedLine {
+    let mut buffer = UnicodeBuffer::new();
+    buffer.push_str(text);
+    let glyph_buffer = rustybuzz::shape(rb_face, rb_features, buffer);
+
+    let infos = glyph_buffer.glyph_infos();
+    let positions = glyph_buffer.glyph_positions();
+
+    let mut glyphs = Vec::with_capacity(infos.len());
+    let mut cursor_x = 0.0f32;
+    let mut cursor_y = 0.0f32;
+    let mut clusters: Vec<Cluster> = Vec::with_capacity(infos.len());
+
+    for (i, (info, pos)) in infos.iter().zip(positions.iter()).enumerate() {
+        let start = info.cluster as usize;
+        if clusters.last().is_none_or(|cluster| cluster.start != start) {
+            clusters.push(Cluster {
+                start,
+                left: cursor_x,
+                right: cursor_x,
+            });
+        }
+
+        let origin_x = cursor_x + pos.x_offset as f32 * scale;
+        let origin_y_offset = cursor_y - pos.y_offset as f32 * scale;
+        glyphs.push(ShapedGlyph {
+            glyph_id: info.glyph_id,
+            origin_x,
+            origin_y_offset,
+        });
+
+        let base_adv = pos.x_advance as f32 * scale;
+        let has_next_cluster = infos
+            .get(i + 1)
+            .is_some_and(|next| next.cluster != info.cluster);
+
+        if has_next_cluster && tracking_px != 0.0 {
+            let next_x = cursor_x + base_adv + tracking_px;
+            cursor_x = if tracking_px < 0.0 {
+                next_x.max(clusters.last().map_or(0.0, |cluster| cluster.left))
+            } else {
+                next_x
+            };
+        } else {
+            cursor_x += base_adv;
+        }
+        cursor_y -= pos.y_advance as f32 * scale;
+        if let Some(cluster) = clusters.last_mut() {
+            cluster.right = cursor_x;
+        }
+    }
+
+    ShapedLine {
+        glyphs,
+        advance_px: cursor_x,
+        clusters,
+    }
+}
+
+fn wrap_paragraph(
+    rb_face: &rustybuzz::Face<'_>,
+    rb_features: &[Feature],
+    paragraph: &str,
+    scale: f32,
+    tracking_px: f32,
+    max_line_advance: f32,
+    out: &mut Vec<ShapedLine>,
+) {
+    let mut current_text = String::new();
+    let mut current_shaped: Option<ShapedLine> = None;
+
+    for word in paragraph.split(' ') {
+        if current_shaped.is_none() {
+            current_text.push_str(word);
+            current_shaped = Some(shape_line(
+                rb_face,
+                rb_features,
+                &current_text,
+                scale,
+                tracking_px,
+            ));
+            continue;
+        }
+
+        let candidate_text = format!("{current_text} {word}");
+        let candidate_shaped =
+            shape_line(rb_face, rb_features, &candidate_text, scale, tracking_px);
+        if candidate_shaped.advance_px <= max_line_advance {
+            current_text = candidate_text;
+            current_shaped = Some(candidate_shaped);
+        } else {
+            if let Some(finished) = current_shaped.take() {
+                out.push(finished);
+            }
+            current_text.clear();
+            current_text.push_str(word);
+            current_shaped = Some(shape_line(
+                rb_face,
+                rb_features,
+                &current_text,
+                scale,
+                tracking_px,
+            ));
+        }
+    }
+
+    if let Some(last) = current_shaped {
+        out.push(last);
+    }
 }
 
 #[derive(Default)]
@@ -394,7 +638,8 @@ fn composite_rgba(alpha_mask: &[u8], fg: [u8; 4], bg: [u8; 4]) -> Vec<u8> {
         let src_a = (cov as f32 / 255.0) * fg_a;
         let out_a = src_a + bg_a * (1.0 - src_a);
         if out_a <= 0.0 {
-            rgba.extend_from_slice(&[0, 0, 0, 0]);
+            // Keeps the text color, or edges get darker when the image is scaled.
+            rgba.extend_from_slice(&[fg[0], fg[1], fg[2], 0]);
         } else {
             let blend = |f: u8, b: u8| -> u8 {
                 let c = (f as f32 * src_a + b as f32 * bg_a * (1.0 - src_a)) / out_a;

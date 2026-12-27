@@ -24,6 +24,13 @@ pub(crate) const VARIABLE_FRAGMENT: &str = "#variable";
 /// Same for the italic variable font.
 pub(crate) const VARIABLE_ITALIC_FRAGMENT: &str = "#variable-italic";
 
+/// Summary of files currently stored in [`PreviewCache`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheStats {
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
 /// Bounded disk LRU cache for lazily fetched online font preview subsets.
 #[derive(Debug, Clone)]
 pub struct PreviewCache {
@@ -126,17 +133,54 @@ impl PreviewCache {
         lock
     }
 
-    /// Computes total bytes currently stored in the preview cache directory.
-    pub fn total_bytes(&self) -> u64 {
+    /// Returns the number of cached files and their combined byte size.
+    pub fn stats(&self) -> CacheStats {
         let Ok(read_dir) = fs::read_dir(&self.dir) else {
-            return 0;
+            return CacheStats::default();
         };
-        read_dir
+        let mut stats = CacheStats::default();
+        for meta in read_dir
             .flatten()
             .filter_map(|e| e.metadata().ok())
             .filter(|m| m.is_file())
-            .map(|m| m.len())
-            .sum()
+        {
+            stats.file_count += 1;
+            stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
+        }
+        stats
+    }
+
+    /// Removes all cached files in `self.dir` without deleting the directory itself,
+    /// returning the count and total bytes removed.
+    pub fn clear(&self) -> Result<CacheStats> {
+        let read_dir = match fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(CacheStats::default());
+            }
+            Err(err) => return Err(SourceError::io(&self.dir, err)),
+        };
+
+        let mut removed = CacheStats::default();
+        for entry in read_dir {
+            let entry = entry.map_err(|e| SourceError::io(&self.dir, e))?;
+            let path = entry.path();
+            let meta = match entry.metadata() {
+                Ok(meta) if meta.is_file() => meta,
+                _ => continue,
+            };
+            let len = meta.len();
+            if fs::remove_file(&path).is_ok() {
+                removed.file_count += 1;
+                removed.total_bytes = removed.total_bytes.saturating_add(len);
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Computes total bytes currently stored in the preview cache directory.
+    pub fn total_bytes(&self) -> u64 {
+        self.stats().total_bytes
     }
 
     fn entry_path(&self, key: &str) -> PathBuf {

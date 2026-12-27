@@ -2,35 +2,42 @@
 //!
 //! Renders real `iced` widget trees off-screen with zero OS windows, zero cursor movement,
 //! and zero desktop focus interruption so visual UI regressions can be verified silently.
+//! Mouse and keyboard only exist as events that are handed to these widgets.
 //!
-//! Run with:
+//! The snapshots are only written on request, to `target/ui-snapshots`:
 //! `cargo test -p yafa-gui --test ui_snapshots -- --ignored`
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
+use iced::advanced::widget::operation::{focusable, text_input};
+use iced::keyboard::{self, Modifiers, key};
 use iced::widget::{Id, image};
-use iced::{Color, Event, Font, Pixels, Point, Size};
+use iced::{Color, Event, Font, Pixels, Point, Size, window};
 use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
     AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LibraryIssue,
-    LibraryProblem, LicenseKind, NerdFontVariant, YafaPaths,
+    LibraryProblem, LicenseKind, NerdFontVariant, PreviewAlignment, YafaPaths,
 };
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
 use yafa_gui::{
-    AppState, InstallEnd, LoadStatus, Message, NavView, PendingCollision, PreviewFont,
-    ProviderFailure, ToastNotice, UndoAction, apply_message,
+    AppEffect, AppState, InstallEnd, LoadStatus, Message, NavView, PendingCollision, PreviewFont,
+    ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
-use yafa_render::{FontRenderer, RenderRequest};
+use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
 use yafa_sources::{
-    CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind,
+    CacheStats, CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily,
+    ProviderKind,
 };
+
+const WINDOW: Size = Size::new(1320.0, 860.0);
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -41,68 +48,88 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn render_handle(
-    font_renderer: &FontRenderer,
-    font_path: &Path,
-    text: &str,
-    size_px: f32,
-    fg: [u8; 4],
-    bg: [u8; 4],
-) -> Option<image::Handle> {
-    let req = RenderRequest::new(font_path.to_string_lossy().into_owned(), text, size_px)
-        .with_max_width(Some(900))
-        .with_colors(fg, bg)
-        .with_padding(6);
-    let spec = font_renderer.render_from_path(font_path, &req).ok()?;
-    Some(image::Handle::from_rgba(
-        spec.width,
-        spec.height,
-        spec.rgba.clone(),
-    ))
+fn to_bitmap(specimen: &RenderedSpecimen) -> SpecimenBitmap {
+    SpecimenBitmap {
+        width: specimen.width,
+        height: specimen.height,
+        rgba: specimen.rgba.clone(),
+    }
 }
 
-fn render_handles_for_state(
-    state: &AppState,
-    font_renderer: &FontRenderer,
-) -> (
-    HashMap<String, image::Handle>,
-    Option<image::Handle>,
-    Option<image::Handle>,
-) {
-    let (fg, bg) = state.canvas_theme.colors();
-    let size_px = state.effective_render_font_size();
-    let mut card_handles = HashMap::new();
-    for card in state.filtered_cards() {
-        if let Some(path) = &card.local_preview_path
-            && let Some(h) = render_handle(
-                font_renderer,
-                path,
-                &state.display_text_for_card(&card.name),
-                size_px,
-                fg,
-                bg,
-            )
-        {
-            card_handles.insert(card.id.clone(), h);
+fn to_handle(bitmap: &SpecimenBitmap) -> image::Handle {
+    image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba.clone())
+}
+
+fn request(path: &Path, text: &str, size_px: f32) -> RenderRequest {
+    RenderRequest::new(path.to_string_lossy().into_owned(), text, size_px)
+}
+
+/// What the runtime prepares for the view.
+struct Handles {
+    cards: HashMap<String, image::Handle>,
+    card_preview: Option<image::Handle>,
+    drawer: Option<image::Handle>,
+    glyph: Option<image::Handle>,
+    compare: HashMap<String, image::Handle>,
+}
+
+impl Handles {
+    fn of(state: &AppState, fonts: &FontRenderer) -> Self {
+        let render = |path: &Path, request: RenderRequest| {
+            let specimen = fonts.render_from_path(path, &request).ok()?;
+            Some(to_handle(&to_bitmap(&specimen)))
+        };
+        let mut cards = HashMap::new();
+        let (fg, bg) = state.canvas_theme.card_colors();
+        for card in state.filtered_cards() {
+            let Some(path) = &card.local_preview_path else {
+                continue;
+            };
+            let text = state.display_text_for_card(&card.name);
+            let request = request(path, &text, state.effective_render_font_size())
+                .with_max_width(Some(state.max_render_width_px()))
+                .with_colors(fg, bg)
+                .with_padding(6);
+            cards.extend(render(path, request).map(|handle| (card.id.clone(), handle)));
+        }
+
+        let (fg, bg) = state.canvas_theme.colors();
+        let drawer = state.drawer.as_ref();
+        let drawer_path = drawer.and_then(|d| d.local_font_path());
+        let drawer_handle = drawer.zip(drawer_path.as_ref()).and_then(|(d, path)| {
+            let request = request(path, &d.modal_text, d.modal_size_px)
+                .with_letter_spacing(d.letter_spacing_em)
+                .with_line_height(d.line_height)
+                .with_wrap_width(d.paragraph_mode.then_some(760))
+                .with_max_width(Some(1200))
+                .with_colors(fg, bg)
+                .with_padding(12);
+            render(path, request)
+        });
+        let glyph = drawer.zip(drawer_path.as_ref()).and_then(|(d, path)| {
+            let groups = &d.inspection.as_ref()?.charset_groups;
+            let group = groups.get(d.selected_charset_idx)?;
+            let request = request(path, &group.sample, 28.0)
+                .with_max_width(Some(900))
+                .with_colors(fg, bg)
+                .with_padding(6);
+            render(path, request)
+        });
+
+        let compared = state.compare_items.iter();
+        let compare = compared
+            .filter_map(|item| Some((item.card_id.clone(), to_handle(item.bitmap.as_ref()?))))
+            .collect();
+
+        let edited = state.active_preview.as_ref();
+        Self {
+            cards,
+            card_preview: edited.and_then(|p| Some(to_handle(&p.rendered.as_ref()?.bitmap))),
+            drawer: drawer_handle,
+            glyph,
+            compare,
         }
     }
-
-    let drawer_handle = state.drawer.as_ref().and_then(|d| {
-        let path = d.local_font_path()?;
-        render_handle(font_renderer, &path, &d.modal_text, d.modal_size_px, fg, bg)
-    });
-
-    let glyph_handle = state.drawer.as_ref().and_then(|d| {
-        let path = d.local_font_path()?;
-        let grp = d
-            .inspection
-            .as_ref()?
-            .charset_groups
-            .get(d.selected_charset_idx)?;
-        render_handle(font_renderer, &path, &grp.sample, 28.0, fg, bg)
-    });
-
-    (card_handles, drawer_handle, glyph_handle)
 }
 
 fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) {
@@ -118,86 +145,261 @@ fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) {
     png_writer.write_image_data(rgba).expect("write png data");
 }
 
-fn capture_state_png(
-    renderer: &mut iced::Renderer,
-    font_renderer: &FontRenderer,
-    state: &AppState,
-    out_path: &Path,
-    width: u32,
-    height: u32,
-) {
-    capture_scrolled_png(
-        renderer,
-        font_renderer,
-        state,
-        out_path,
-        (width, height),
-        None,
-    );
+/// The app without a window. Messages change the state, and text is rendered at once.
+struct Lab {
+    renderer: iced::Renderer,
+    fonts: FontRenderer,
+    state: AppState,
+    cache: user_interface::Cache,
+    ids: [Id; 3],
+    cursor: mouse::Cursor,
+    scale: f32,
+    effects: Vec<AppEffect>,
 }
 
-/// With `scrolled`, the mouse wheel is turned by so many pixels at the given position first.
-/// The image is then rendered at 125 %, where thin lines are most likely to go wrong.
-fn capture_scrolled_png(
-    renderer: &mut iced::Renderer,
-    font_renderer: &FontRenderer,
-    state: &AppState,
-    out_path: &Path,
-    (width, height): (u32, u32),
-    scrolled: Option<(Point, f32)>,
-) {
-    let (card_handles, drawer_handle, glyph_handle) =
-        render_handles_for_state(state, font_renderer);
-    let search_id = Id::unique();
-    let preview_id = Id::unique();
-    let scroll_id = Id::unique();
-    let theme = app_theme();
-    let bounds = Size::new(width as f32, height as f32);
-
-    let element = view::view(
-        state,
-        &search_id,
-        &preview_id,
-        &scroll_id,
-        &card_handles,
-        None,
-        drawer_handle.as_ref(),
-        glyph_handle.as_ref(),
-    );
-
-    let mut ui = UserInterface::build(element, bounds, user_interface::Cache::new(), renderer);
-    let mut cursor = mouse::Cursor::Unavailable;
-    if let Some((position, pixels)) = scrolled {
-        cursor = mouse::Cursor::Available(position);
-        let wheel = Event::Mouse(mouse::Event::WheelScrolled {
-            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -pixels },
-        });
-        let moved = Event::Mouse(mouse::Event::CursorMoved { position });
-        let _ = ui.update(
-            &[moved, wheel],
-            cursor,
+impl Lab {
+    async fn new(state: AppState) -> Self {
+        let renderer =
+            <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"))
+                .await
+                .expect("create headless tiny-skia renderer");
+        Self {
             renderer,
-            &mut clipboard::Null,
-            &mut Vec::new(),
-        );
+            fonts: FontRenderer::default(),
+            state,
+            cache: user_interface::Cache::new(),
+            ids: [Id::unique(), Id::unique(), Id::unique()],
+            cursor: mouse::Cursor::Unavailable,
+            scale: 1.0,
+            effects: Vec::new(),
+        }
     }
-    ui.draw(
-        renderer,
-        &theme,
-        &renderer::Style {
-            text_color: Color::WHITE,
-        },
-        cursor,
-    );
 
-    let scale = if scrolled.is_some() { 1.25 } else { 1.0 };
-    let (width, height) = (
-        (width as f32 * scale) as u32,
-        (height as f32 * scale) as u32,
-    );
-    let rgba = renderer.screenshot(Size::new(width, height), scale, BG_BASE);
-    assert_eq!(rgba.len(), (width * height * 4) as usize);
-    save_png(out_path, width, height, &rgba);
+    /// Continues with another state in a fresh window.
+    fn show(&mut self, state: AppState) {
+        self.state = state;
+        self.cache = user_interface::Cache::new();
+        self.cursor = mouse::Cursor::Unavailable;
+        self.scale = 1.0;
+    }
+
+    fn with_ui<T>(
+        &mut self,
+        run: impl FnOnce(
+            &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+            &mut iced::Renderer,
+            mouse::Cursor,
+        ) -> T,
+    ) -> T {
+        let handles = Handles::of(&self.state, &self.fonts);
+        let [search, card_preview, grid] = &self.ids;
+        let element = view::view(
+            &self.state,
+            search,
+            card_preview,
+            grid,
+            &handles.cards,
+            handles.card_preview.as_ref(),
+            handles.drawer.as_ref(),
+            handles.glyph.as_ref(),
+            |card_id| handles.compare.get(card_id),
+        );
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = UserInterface::build(element, WINDOW, cache, &mut self.renderer);
+        let result = run(&mut ui, &mut self.renderer, self.cursor);
+        self.cache = ui.into_cache();
+        result
+    }
+
+    fn send(&mut self, message: Message) {
+        let effects = apply_message(&mut self.state, message);
+        for effect in effects {
+            match &effect {
+                AppEffect::RenderCardPreviewSpecimen { .. } => self.render_edited_text(&effect),
+                AppEffect::RenderCompareSpecimen { .. } => self.render_compared_text(&effect),
+                AppEffect::FocusCardPreviewInput => {
+                    let id = self.ids[1].clone();
+                    self.with_ui(|ui, renderer, _| {
+                        ui.operate(renderer, &mut focusable::focus::<()>(id.clone()));
+                        ui.operate(renderer, &mut text_input::select_all::<()>(id));
+                    });
+                }
+                _ => {}
+            }
+            self.effects.push(effect);
+        }
+    }
+
+    fn render_edited_text(&mut self, effect: &AppEffect) {
+        let AppEffect::RenderCardPreviewSpecimen {
+            card_id,
+            font: PreviewFont::Local(path),
+            text,
+            placeholder,
+            font_size_px,
+            max_width_px,
+            variations,
+            foreground,
+            background,
+        } = effect
+        else {
+            return;
+        };
+        let shown = if text.is_empty() { placeholder } else { text };
+        let request = request(path, shown, *font_size_px)
+            .with_variations(variations.clone())
+            .with_max_width(Some(*max_width_px))
+            .with_colors(*foreground, *background)
+            .with_padding(6);
+        // The library folder of the demo doesn't exist.
+        let demo_file = fixture_path("OpenSans-VF.ttf");
+        let file = if path.exists() { path } else { &demo_file };
+        let specimen = self.fonts.render_from_path(file, &request).unwrap();
+        self.send(Message::CardPreviewRendered {
+            card_id: card_id.clone(),
+            font: PreviewFont::Local(path.clone()),
+            rendered: RenderedText {
+                text: text.clone(),
+                bitmap: to_bitmap(&specimen),
+                caret_stops: specimen.caret_stops.clone(),
+            },
+        });
+    }
+
+    fn render_compared_text(&mut self, effect: &AppEffect) {
+        let AppEffect::RenderCompareSpecimen {
+            card_id,
+            font: PreviewFont::Local(path),
+            text,
+            font_size_px,
+            letter_spacing_em,
+            line_height,
+            wrap_width_px,
+            max_width_px,
+            foreground,
+            background,
+        } = effect
+        else {
+            return;
+        };
+        let request = request(path, text, *font_size_px)
+            .with_letter_spacing(*letter_spacing_em)
+            .with_line_height(*line_height)
+            .with_wrap_width(*wrap_width_px)
+            .with_max_width(Some(*max_width_px))
+            .with_colors(*foreground, *background)
+            .with_padding(10);
+        let specimen = self.fonts.render_from_path(path, &request).unwrap();
+        self.send(Message::CompareSpecimenRendered {
+            card_id: card_id.clone(),
+            font: PreviewFont::Local(path.clone()),
+            bitmap: to_bitmap(&specimen),
+        });
+    }
+
+    fn event(&mut self, event: Event) {
+        let mut messages = Vec::new();
+        self.with_ui(|ui, renderer, cursor| {
+            // The app redraws after every event as well.
+            let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+            for event in [event, redraw] {
+                let mut clipboard = clipboard::Null;
+                let _ = ui.update(&[event], cursor, renderer, &mut clipboard, &mut messages);
+            }
+        });
+        for message in messages {
+            self.send(message);
+        }
+    }
+
+    fn move_to(&mut self, x: f32, y: f32) {
+        let position = Point::new(x, y);
+        self.cursor = mouse::Cursor::Available(position);
+        self.event(Event::Mouse(mouse::Event::CursorMoved { position }));
+    }
+
+    fn press(&mut self) {
+        let left = mouse::Button::Left;
+        self.event(Event::Mouse(mouse::Event::ButtonPressed(left)));
+    }
+
+    fn release(&mut self) {
+        let left = mouse::Button::Left;
+        self.event(Event::Mouse(mouse::Event::ButtonReleased(left)));
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        self.move_to(x, y);
+        self.press();
+        self.release();
+    }
+
+    fn hold(&mut self, modifiers: Modifiers) {
+        // The runtime hands this event to the state.
+        self.send(Message::ModifiersChanged(modifiers));
+        self.event(Event::Keyboard(keyboard::Event::ModifiersChanged(
+            modifiers,
+        )));
+    }
+
+    fn scroll(&mut self, pixels: f32) {
+        self.event(Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -pixels },
+        }));
+    }
+
+    fn key(&mut self, key: keyboard::Key, text: Option<&str>) {
+        self.event(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::empty(),
+            text: text.map(Into::into),
+            repeat: false,
+        }));
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for letter in text.chars() {
+            let letter = letter.to_string();
+            self.key(keyboard::Key::Character((&*letter).into()), Some(&letter));
+        }
+    }
+
+    fn edited_text(&self) -> Option<&str> {
+        Some(&self.state.active_preview.as_ref()?.text)
+    }
+
+    fn selected(&self) -> Vec<&str> {
+        let cards = self.state.filtered_cards().iter();
+        cards
+            .filter(|card| self.state.is_selected(&card.id))
+            .map(|card| card.slug.as_str())
+            .collect()
+    }
+
+    fn capture(&mut self, name: &str) {
+        let (scale, theme) = (self.scale, app_theme());
+        let size = Size::new(
+            (WINDOW.width * scale) as u32,
+            (WINDOW.height * scale) as u32,
+        );
+        let style = renderer::Style {
+            text_color: Color::WHITE,
+        };
+        let rgba = self.with_ui(|ui, renderer, cursor| {
+            // Menus find their place in the first update.
+            let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+            let mut clipboard = clipboard::Null;
+            let _ = ui.update(&[redraw], cursor, renderer, &mut clipboard, &mut Vec::new());
+            ui.draw(renderer, &theme, &style, cursor);
+            renderer.screenshot(size, scale, BG_BASE)
+        });
+        assert_eq!(rgba.len(), (size.width * size.height * 4) as usize);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");
+        save_png(&dir.join(name), size.width, size.height, &rgba);
+    }
 }
 
 fn build_demo_state() -> AppState {
@@ -350,259 +552,6 @@ fn build_demo_state() -> AppState {
     state
 }
 
-#[tokio::test]
-#[ignore = "opt-in headless UI snapshot generator"]
-async fn render_headless_ui_snapshots() {
-    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("target")
-        .join("ui-snapshots");
-    let mut renderer =
-        <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"))
-            .await
-            .expect("create headless tiny-skia renderer");
-    let font_renderer = FontRenderer::default();
-    let mut state = build_demo_state();
-
-    // 1. My Library 2-col grid
-    capture_state_png(
-        &mut renderer,
-        &font_renderer,
-        &state,
-        &out_dir.join("01_library_grid.png"),
-        1320,
-        860,
-    );
-
-    // 2. System 2-col grid
-    apply_message(&mut state, Message::SelectView(NavView::System));
-    capture_state_png(
-        &mut renderer,
-        &font_renderer,
-        &state,
-        &out_dir.join("02_system_grid.png"),
-        1320,
-        860,
-    );
-
-    // 3. System Compact List mode
-    apply_message(&mut state, Message::SetCompactList(true));
-    capture_state_png(
-        &mut renderer,
-        &font_renderer,
-        &state,
-        &out_dir.join("03_system_compact_list.png"),
-        1320,
-        860,
-    );
-
-    // 4. Font Overview modal (with real inspected features + charset)
-    apply_message(&mut state, Message::OpenDrawer("system:open-sans".into()));
-    if let Some(path) = state.drawer.as_ref().and_then(|d| d.local_font_path())
-        && let Ok(insp) = font_renderer.inspect_from_path(&path.to_string_lossy(), &path, 0)
-    {
-        apply_message(
-            &mut state,
-            Message::FontInspected {
-                font: PreviewFont::Local(path),
-                inspection: insp,
-            },
-        );
-    }
-    capture_state_png(
-        &mut renderer,
-        &font_renderer,
-        &state,
-        &out_dir.join("04_overview_modal.png"),
-        1320,
-        860,
-    );
-
-    // 16. The same, scrolled down
-    capture_scrolled_png(
-        &mut renderer,
-        &font_renderer,
-        &state,
-        &out_dir.join("16_overview_scrolled.png"),
-        (1320, 860),
-        Some((Point::new(660.0, 700.0), 420.0)),
-    );
-
-    // 5. Settings modal
-    apply_message(&mut state, Message::CloseDrawer);
-    apply_message(&mut state, Message::ToggleSettings);
-    capture_state_png(
-        &mut renderer,
-        &font_renderer,
-        &state,
-        &out_dir.join("05_settings_modal.png"),
-        1320,
-        860,
-    );
-
-    // 6. Library on hold: unreadable yafa.toml with a backup available
-    let library_file = PathBuf::from(r"C:\Users\Demo\YafaFonts\yafa.toml");
-    let mut state = build_demo_state();
-    state.library_problem = Some(LibraryProblem::StateUnreadable {
-        path: library_file,
-        reason: "TOML parse error".into(),
-    });
-    state.backup_age = Some("2 hours ago".into());
-    let mut capture = |state: &AppState, name: &str| {
-        capture_state_png(
-            &mut renderer,
-            &font_renderer,
-            state,
-            &out_dir.join(name),
-            1320,
-            860,
-        );
-    };
-    capture(&state, "06_library_problem.png");
-
-    // 7. Same, asking before everything is reset
-    apply_message(&mut state, Message::AskStartFresh(true));
-    capture(&state, "07_start_fresh_confirm.png");
-
-    // 8. Import notes (collapsed, then expanded) and license warnings on local fonts
-    let mut state = build_demo_state();
-    state.local_families[1].license = LicenseKind::Unknown;
-    state.rebuild_filtered_cards();
-    state.library_issues = vec![
-        LibraryIssue::info(
-            "clash-display.zip",
-            "Imported 7 font file(s). Not imported: Fonts/WEB/css/clash-display.css, \
-             Fonts/WEB/README.md, Fonts/WEB/fonts/ClashDisplay-Bold.eot and 21 more. \
-             Moved to inbox/_skipped.",
-        ),
-        LibraryIssue::warning(
-            "invoice.pdf",
-            "No installable fonts found. Not imported: invoice.pdf. Moved to inbox/_skipped.",
-        ),
-    ];
-    state.missing_active = vec!["merriweather".into()];
-    capture(&state, "08_library_notes.png");
-    apply_message(&mut state, Message::ToggleIssueDetails);
-    capture(&state, "09_library_notes_expanded.png");
-    apply_message(&mut state, Message::DismissIssues);
-    apply_message(&mut state, Message::SetCompactList(true));
-    capture(&state, "10_library_compact_license.png");
-
-    // 11. Browse Online: failed sources, missing previews, running and failed installs
-    let mut state = build_online_state();
-    capture(&state, "11_online_problems.png");
-    apply_message(&mut state, Message::SetCompactList(true));
-    capture(&state, "12_online_compact.png");
-    apply_message(&mut state, Message::DismissProviderFailures);
-    apply_message(&mut state, Message::SetCompactList(false));
-    apply_message(
-        &mut state,
-        Message::ActivateCardPreview("online:clash-display".into()),
-    );
-    // Opening the card tries again; this is the second failure.
-    apply_message(
-        &mut state,
-        Message::PreviewFailed(PreviewFont::Online(
-            "https://example.com/clash-display/Regular.ttf".into(),
-        )),
-    );
-    capture(&state, "13_online_active_preview_failed.png");
-
-    // 14. Overview of an online font while it is being installed
-    apply_message(
-        &mut state,
-        Message::OpenDrawer("online:anomaly-mono".into()),
-    );
-    capture(&state, "14_online_overview.png");
-
-    // 15. Settings: extra Nerd Fonts builds and a source that could not be refreshed
-    let mut state = build_online_state();
-    apply_message(
-        &mut state,
-        Message::ToggleNerdFontExtra(NerdFontVariant::Mono),
-    );
-    state.provider_failures[0].provider_id = "google_fonts".into();
-    apply_message(&mut state, Message::ToggleSettings);
-    capture(&state, "15_settings_sources.png");
-
-    // 17. The library is on display while online and system fonts are being loaded
-    let mut state = build_demo_state();
-    state.system_fonts.clear();
-    state.catalog_status = LoadStatus::Loading;
-    state.system_fonts_status = LoadStatus::Loading;
-    apply_message(&mut state, Message::SelectView(NavView::System));
-    capture(&state, "17_loading.png");
-
-    // 18. Collection action bar (1-click Activate All, Rename, Delete), Undo toast, and keyboard focus ring
-    let mut state = build_demo_state();
-    state.yafa_state.add_to_collection("Brand Kit", "open-sans");
-    state
-        .yafa_state
-        .add_to_collection("Brand Kit", "jetbrains-mono");
-    apply_message(
-        &mut state,
-        Message::SelectCollection(Some("Brand Kit".into())),
-    );
-    apply_message(&mut state, Message::FocusMove { dx: 0, dy: 0 });
-    state.toast = Some(
-        ToastNotice::info("Deleted collection 'Old Pitch'.").with_undo(
-            UndoAction::RestoreCollection {
-                name: "Old Pitch".into(),
-                members: BTreeSet::new(),
-            },
-        ),
-    );
-    capture(&state, "18_collection_bar_and_toast.png");
-
-    // 19. Font Update / Collision dialog (Update, Keep both, Skip + Apply to all)
-    let mut state = build_demo_state();
-    state.pending_collisions = vec![
-        PendingCollision {
-            collision: FamilyCollision {
-                family_slug: "open-sans".into(),
-                incoming_source: PathBuf::from(r"C:\Users\Demo\YafaFonts\inbox\OpenSans-v3.zip"),
-                target_path: PathBuf::from(
-                    r"C:\Users\Demo\YafaFonts\library\open-sans\OpenSans-VF.ttf",
-                ),
-                incoming_sha256: "8f31c9a2e4017b54d2".into(),
-                existing_sha256: "1a90fe44c0b81203ab".into(),
-            },
-            settle_in_place: true,
-        },
-        PendingCollision {
-            collision: FamilyCollision {
-                family_slug: "jetbrains-mono".into(),
-                incoming_source: PathBuf::from(r"C:\Users\Demo\Downloads\JetBrainsMono.ttf"),
-                target_path: PathBuf::from(
-                    r"C:\Users\Demo\YafaFonts\library\jetbrains-mono\JetBrainsMono-Regular.ttf",
-                ),
-                incoming_sha256: "7bc104f9201a88de11".into(),
-                existing_sha256: "004e5ab12c9134fd90".into(),
-            },
-            settle_in_place: false,
-        },
-    ];
-    capture(&state, "19_collision_modal.png");
-
-    // 20. Uninstall confirmation modal over local Font Overview modal
-    let mut state = build_demo_state();
-    apply_message(&mut state, Message::OpenDrawer("local:open-sans".into()));
-    apply_message(
-        &mut state,
-        Message::AskUninstallFamily {
-            slug: "open-sans".into(),
-            name: "Open Sans".into(),
-        },
-    );
-    capture(&state, "20_uninstall_confirm.png");
-
-    // 21. Window drag-and-drop overlay
-    let mut state = build_demo_state();
-    apply_message(&mut state, Message::DragFileHovered(true));
-    capture(&state, "21_drag_drop_overlay.png");
-}
-
 fn online_family(
     name: &str,
     provider: ProviderKind,
@@ -732,4 +681,451 @@ fn build_online_state() -> AppState {
     })
     .to_vec();
     state
+}
+
+/// Four installed fonts in two columns, of which Open Sans is active and has three styles.
+fn build_library_state() -> AppState {
+    let mut state = build_demo_state();
+    for (slug, name, file) in [
+        ("lato", "Lato", "Lato-Regular.ttf"),
+        ("source-sans-3", "Source Sans 3", "SourceSans3-Regular.otf"),
+    ] {
+        let mut family = state.local_families[1].clone();
+        family.slug = slug.into();
+        family.name = name.into();
+        family.foundry = Some("Example Foundry".into());
+        state.local_families.push(family);
+        state
+            .local_preview_files
+            .insert(slug.into(), fixture_path(file));
+    }
+    let files = state.local_files_by_family.get_mut("open-sans").unwrap();
+    for style in ["Condensed Light", "Condensed Bold Italic"] {
+        let mut file = files[0].clone();
+        file.filename = format!("OpenSans-{style}.ttf");
+        file.subfamily = style.into();
+        file.full_name = Some(format!("Open Sans {style}"));
+        files.push(file);
+    }
+    state.rebuild_filtered_cards();
+    state
+}
+
+/// The library of [`build_library_state`], with files that really exist.
+async fn library_lab() -> Lab {
+    let mut state = build_library_state();
+    // Styles are looked for in the library folder. Without them, the preview file is used.
+    state.local_files_by_family.clear();
+    state.rebuild_filtered_cards();
+    Lab::new(state).await
+}
+
+// Points in the window of `library_lab`. The first row of cards starts at 140 px.
+const FIRST_NAME: (f32, f32) = (285.0, 165.0);
+const FIRST_PREVIEW: (f32, f32) = (420.0, 215.0);
+const SECOND_NAME: (f32, f32) = (810.0, 165.0);
+const THIRD_NAME: (f32, f32) = (285.0, 304.0);
+
+#[tokio::test]
+async fn cards_are_selected_with_the_mouse_like_files() {
+    let mut lab = library_lab().await;
+    let order = ["jetbrains-mono", "lato", "open-sans", "source-sans-3"];
+    lab.click(FIRST_NAME.0, FIRST_NAME.1);
+    assert_eq!(lab.selected(), order[..1]);
+    assert!(lab.state.active_preview.is_none() && lab.state.drawer.is_none());
+
+    lab.hold(Modifiers::SHIFT);
+    lab.click(THIRD_NAME.0, THIRD_NAME.1);
+    assert_eq!(lab.selected(), order[..3]);
+    lab.hold(Modifiers::COMMAND);
+    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    assert_eq!(lab.selected(), [order[0], order[2]]);
+    // With Ctrl, the preview is as good a place to click as any other.
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    assert_eq!(lab.selected(), [order[2]]);
+    assert!(lab.state.active_preview.is_none());
+
+    // Beside the cards.
+    lab.hold(Modifiers::empty());
+    lab.click(700.0, 700.0);
+    assert!(lab.selected().is_empty());
+}
+
+#[tokio::test]
+async fn a_double_click_on_a_name_opens_the_overview() {
+    let mut lab = library_lab().await;
+    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    assert_eq!(lab.state.drawer.as_ref().unwrap().slug, "lato");
+}
+
+#[tokio::test]
+async fn text_is_edited_in_the_preview_itself() {
+    let mut lab = library_lab().await;
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    assert_eq!(lab.edited_text(), Some("JetBrains Mono"));
+
+    // The first click selects everything, so typing starts a new text.
+    lab.type_text("Hamburg");
+    assert_eq!(lab.edited_text(), Some("Hamburg"));
+    let preview = lab.state.active_preview.as_ref().unwrap();
+    let stops = preview.rendered.as_ref().unwrap().caret_stops.clone();
+    assert_eq!(stops.len(), 8);
+
+    // A click puts the cursor between the letters that are there. The text starts at the
+    // left edge of the card plus its padding.
+    let left = 232.0 + 14.0;
+    std::thread::sleep(std::time::Duration::from_millis(350)); // Or it is a double click.
+    lab.click(left + stops[3] + 2.0, FIRST_PREVIEW.1);
+    lab.type_text("X");
+    assert_eq!(lab.edited_text(), Some("HamXburg"));
+
+    // Dragging selects.
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    lab.move_to(left + 1.0, FIRST_PREVIEW.1);
+    lab.press();
+    lab.move_to(left + stops[4] + 1.0, FIRST_PREVIEW.1);
+    lab.release();
+    lab.type_text("L");
+    assert_eq!(lab.edited_text(), Some("Lburg"));
+
+    // An empty preview shows the name, but doesn't contain it.
+    for _ in 0..6 {
+        lab.key(keyboard::Key::Named(key::Named::Backspace), None);
+        lab.key(keyboard::Key::Named(key::Named::Delete), None);
+    }
+    assert_eq!(lab.edited_text(), Some(""));
+    lab.type_text("a");
+    assert_eq!(lab.edited_text(), Some("a"));
+    assert!(
+        lab.state.sample_text.is_empty(),
+        "other cards are left alone"
+    );
+
+    // A click on another card ends editing.
+    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    assert_eq!(lab.edited_text(), None);
+}
+
+#[tokio::test]
+async fn with_editing_turned_off_a_preview_is_part_of_the_card() {
+    let mut lab = library_lab().await;
+    lab.send(Message::ToggleEditPreviews);
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    assert_eq!(lab.edited_text(), None);
+    assert_eq!(lab.selected(), ["jetbrains-mono"]);
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    assert!(lab.state.drawer.is_some());
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_library() {
+    let mut lab = Lab::new(build_demo_state()).await;
+    lab.capture("01_library_grid.png");
+    lab.send(Message::SelectView(NavView::System));
+    lab.capture("02_system_grid.png");
+    lab.send(Message::SetCompactList(true));
+    lab.capture("03_system_compact_list.png");
+
+    // The library is on display while online and system fonts are being loaded
+    let mut state = build_demo_state();
+    state.system_fonts.clear();
+    state.catalog_status = LoadStatus::Loading;
+    state.system_fonts_status = LoadStatus::Loading;
+    lab.show(state);
+    lab.send(Message::SelectView(NavView::System));
+    lab.capture("17_loading.png");
+
+    // Collection action bar (1-click Activate All, Rename, Delete), Undo toast, and keyboard focus ring
+    let mut state = build_demo_state();
+    state.yafa_state.add_to_collection("Brand Kit", "open-sans");
+    state
+        .yafa_state
+        .add_to_collection("Brand Kit", "jetbrains-mono");
+    lab.show(state);
+    lab.send(Message::SelectCollection(Some("Brand Kit".into())));
+    lab.send(Message::FocusMove { dx: 0, dy: 0 });
+    lab.state.toast = Some(
+        ToastNotice::info("Deleted collection 'Old Pitch'.").with_undo(
+            UndoAction::RestoreCollection {
+                name: "Old Pitch".into(),
+                members: BTreeSet::new(),
+            },
+        ),
+    );
+    lab.capture("18_collection_bar_and_toast.png");
+    lab.send(Message::DismissToast);
+    lab.send(Message::StartRenameCollection("Brand Kit".into()));
+    lab.capture("39_rename_collection.png");
+
+    // Window drag-and-drop overlay
+    lab.show(build_demo_state());
+    lab.send(Message::DragFileHovered(true));
+    lab.capture("21_drag_drop_overlay.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_overview() {
+    // Font Overview modal (with real inspected features + charset)
+    let mut lab = Lab::new(build_demo_state()).await;
+    lab.send(Message::SelectView(NavView::System));
+    lab.send(Message::OpenDrawer("system:open-sans".into()));
+    let path = fixture_path("OpenSans-VF.ttf");
+    let key = path.to_string_lossy();
+    let inspection = lab.fonts.inspect_from_path(&key, &path, 0).unwrap();
+    lab.send(Message::FontInspected {
+        font: PreviewFont::Local(path.clone()),
+        inspection,
+    });
+    lab.capture("04_overview_modal.png");
+    // Thin lines are most likely to go wrong at 125 %.
+    lab.scale = 1.25;
+    lab.move_to(660.0, 700.0);
+    lab.scroll(420.0);
+    lab.capture("16_overview_scrolled.png");
+
+    // Overview modal in Paragraph mode with tracking, line-height & live character coverage
+    lab.show(build_demo_state());
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.send(Message::SetModalParagraphMode(true));
+    lab.send(Message::ModalLetterSpacingChanged(0.03));
+    lab.send(Message::ModalLineHeightChanged(1.55));
+    let text = "äöüß€ Привет";
+    lab.send(Message::ModalCoverageInputChanged(text.into()));
+    let fonts = &lab.fonts;
+    let coverage = fonts.check_coverage_from_path(&key, &path, 0, text);
+    let font = lab.state.drawer.as_ref().and_then(|d| d.font()).unwrap();
+    lab.send(Message::TextCoverageChecked {
+        font,
+        text: text.into(),
+        coverage: coverage.unwrap(),
+    });
+    lab.capture("22_overview_paragraph_and_coverage.png");
+
+    // Compare & Pair Fonts modal, side by side and in Heading + Body pairing mode
+    lab.show(build_demo_state());
+    for card in ["local:open-sans", "local:jetbrains-mono"] {
+        lab.send(Message::ToggleCompareFont(card.into()));
+    }
+    lab.send(Message::OpenCompareModal);
+    lab.capture("38_compare_side_by_side.png");
+    lab.send(Message::SetComparePairingMode(true));
+    lab.capture("23_compare_modal.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_problems() {
+    // Library on hold: unreadable yafa.toml with a backup available
+    let mut state = build_demo_state();
+    state.library_problem = Some(LibraryProblem::StateUnreadable {
+        path: PathBuf::from(r"C:\Users\Demo\YafaFonts\yafa.toml"),
+        reason: "TOML parse error".into(),
+    });
+    state.backup_age = Some("2 hours ago".into());
+    let mut lab = Lab::new(state).await;
+    lab.capture("06_library_problem.png");
+    lab.send(Message::AskStartFresh(true));
+    lab.capture("07_start_fresh_confirm.png");
+
+    // Import notes (collapsed, then expanded) and license warnings on local fonts
+    let mut state = build_demo_state();
+    state.local_families[1].license = LicenseKind::Unknown;
+    state.rebuild_filtered_cards();
+    state.library_issues = vec![
+        LibraryIssue::info(
+            "clash-display.zip",
+            "Imported 7 font file(s). Not imported: Fonts/WEB/css/clash-display.css, \
+             Fonts/WEB/README.md, Fonts/WEB/fonts/ClashDisplay-Bold.eot and 21 more. \
+             Moved to inbox/_skipped.",
+        ),
+        LibraryIssue::warning(
+            "invoice.pdf",
+            "No installable fonts found. Not imported: invoice.pdf. Moved to inbox/_skipped.",
+        ),
+    ];
+    state.missing_active = vec!["merriweather".into()];
+    lab.show(state);
+    lab.capture("08_library_notes.png");
+    lab.send(Message::ToggleIssueDetails);
+    lab.capture("09_library_notes_expanded.png");
+    lab.send(Message::DismissIssues);
+    lab.send(Message::SetCompactList(true));
+    lab.capture("10_library_compact_license.png");
+
+    // Font Update / Collision dialog (Update, Keep both, Skip + Apply to all)
+    let mut state = build_demo_state();
+    state.pending_collisions = vec![
+        PendingCollision {
+            collision: FamilyCollision {
+                family_slug: "open-sans".into(),
+                incoming_source: PathBuf::from(r"C:\Users\Demo\YafaFonts\inbox\OpenSans-v3.zip"),
+                target_path: PathBuf::from(
+                    r"C:\Users\Demo\YafaFonts\library\open-sans\OpenSans-VF.ttf",
+                ),
+                incoming_sha256: "8f31c9a2e4017b54d2".into(),
+                existing_sha256: "1a90fe44c0b81203ab".into(),
+            },
+            settle_in_place: true,
+        },
+        PendingCollision {
+            collision: FamilyCollision {
+                family_slug: "jetbrains-mono".into(),
+                incoming_source: PathBuf::from(r"C:\Users\Demo\Downloads\JetBrainsMono.ttf"),
+                target_path: PathBuf::from(
+                    r"C:\Users\Demo\YafaFonts\library\jetbrains-mono\JetBrainsMono-Regular.ttf",
+                ),
+                incoming_sha256: "7bc104f9201a88de11".into(),
+                existing_sha256: "004e5ab12c9134fd90".into(),
+            },
+            settle_in_place: false,
+        },
+    ];
+    lab.show(state);
+    lab.capture("19_collision_modal.png");
+
+    // Uninstall confirmation modal over local Font Overview modal
+    lab.show(build_demo_state());
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.send(Message::AskUninstallFamily {
+        slug: "open-sans".into(),
+        name: "Open Sans".into(),
+    });
+    lab.capture("20_uninstall_confirm.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_online_fonts() {
+    // Failed sources, missing previews, running and failed installs
+    let mut lab = Lab::new(build_online_state()).await;
+    lab.capture("11_online_problems.png");
+    lab.send(Message::SetCompactList(true));
+    lab.capture("12_online_compact.png");
+    lab.send(Message::DismissProviderFailures);
+    lab.send(Message::SetCompactList(false));
+    lab.send(Message::ActivateCardPreview("online:clash-display".into()));
+    // Opening the card tries again; this is the second failure.
+    lab.send(Message::PreviewFailed(PreviewFont::Online(
+        "https://example.com/clash-display/Regular.ttf".into(),
+    )));
+    lab.capture("13_online_active_preview_failed.png");
+
+    // Overview of an online font while it is being installed
+    lab.send(Message::OpenDrawer("online:anomaly-mono".into()));
+    lab.capture("14_online_overview.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_settings() {
+    let mut lab = Lab::new(build_demo_state()).await;
+    lab.send(Message::ToggleSettings);
+    lab.capture("05_settings_modal.png");
+
+    // Extra Nerd Fonts builds and a source that could not be refreshed
+    lab.show(build_online_state());
+    lab.send(Message::ToggleNerdFontExtra(NerdFontVariant::Mono));
+    lab.state.provider_failures[0].provider_id = "google_fonts".into();
+    lab.send(Message::ToggleSettings);
+    lab.move_to(660.0, 500.0);
+    lab.scroll(330.0);
+    lab.capture("15_settings_sources.png");
+
+    // Preview Cache controls, WOFF2 toggle, Change Folder & sync timestamps
+    lab.show(build_online_state());
+    lab.send(Message::ToggleConvertWoff2);
+    lab.send(Message::ToggleEditPreviews);
+    lab.send(Message::SetPreviewAlignment(PreviewAlignment::Center));
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    lab.send(Message::DiagnosticsLoaded {
+        cache_stats: CacheStats {
+            file_count: 68,
+            total_bytes: 44_354_560,
+        },
+        provider_sync_times: HashMap::from([
+            ("google_fonts".into(), now_secs - 7200),
+            ("fontshare".into(), now_secs - 1800),
+        ]),
+    });
+    lab.send(Message::ToggleSettings);
+    lab.capture("24_settings_cache_and_sync.png");
+    lab.scale = 1.25;
+    lab.move_to(660.0, 500.0);
+    lab.scroll(2000.0);
+    lab.capture("25_settings_scrolled.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_selections() {
+    let mut lab = Lab::new(build_library_state()).await;
+    lab.state.yafa_state.add_to_collection("Brand Kit", "lato");
+    lab.click(FIRST_NAME.0, FIRST_NAME.1);
+    lab.capture("26_card_highlighted.png");
+    lab.hold(Modifiers::SHIFT);
+    lab.click(THIRD_NAME.0, THIRD_NAME.1);
+    lab.hold(Modifiers::empty());
+    lab.capture("27_selection_bar.png");
+    lab.scale = 1.25;
+    lab.send(Message::ToggleCanvasTheme);
+    lab.capture("28_selection_light_canvas.png");
+    lab.send(Message::ToggleCanvasTheme);
+    lab.send(Message::DeletePressed);
+    lab.capture("29_batch_uninstall_confirm.png");
+
+    lab.show(build_library_state());
+    lab.send(Message::SetCompactList(true));
+    lab.send(Message::SelectAllCards);
+    lab.send(Message::Batch(yafa_gui::BatchAction::Activate));
+    lab.capture("30_selection_compact.png");
+
+    lab.show(build_library_state());
+    lab.state.yafa_state.add_to_collection("Brand Kit", "lato");
+    lab.state
+        .yafa_state
+        .add_to_collection("Brand Kit", "open-sans");
+    lab.send(Message::SelectCollection(Some("Brand Kit".into())));
+    lab.send(Message::SelectAllCards);
+    lab.capture("40_selection_in_collection.png");
+
+    lab.show(build_online_state());
+    lab.send(Message::SelectAllCards);
+    lab.capture("31_selection_online.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_editing() {
+    let mut lab = Lab::new(build_library_state()).await;
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    lab.capture("32_editing_selected.png");
+    lab.type_text("Hamburgefonstiv");
+    lab.capture("33_editing_caret.png");
+    lab.send(Message::ToggleCanvasTheme);
+    lab.send(Message::CardPreviewTextChanged("On paper".into()));
+    lab.capture("34_editing_light_canvas.png");
+
+    // The dropdown of styles, opened
+    lab.show(build_library_state());
+    lab.send(Message::ActivateCardPreview("local:open-sans".into()));
+    lab.click(300.0, 326.0);
+    lab.capture("35_editing_styles.png");
+
+    lab.show(build_library_state());
+    lab.send(Message::SetCompactList(true));
+    lab.send(Message::ActivateCardPreview("local:jetbrains-mono".into()));
+    lab.capture("36_editing_compact.png");
+
+    lab.show(build_library_state());
+    lab.send(Message::SetPreviewAlignment(PreviewAlignment::Right));
+    lab.send(Message::SetGridColumns(3));
+    lab.send(Message::ActivateCardPreview("local:lato".into()));
+    lab.scale = 1.25;
+    lab.capture("37_right_aligned_three_columns.png");
 }

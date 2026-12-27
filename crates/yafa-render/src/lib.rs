@@ -9,9 +9,9 @@ pub mod worker;
 
 pub use cache::SpecimenCache;
 pub use error::{RenderError, Result};
-pub use raster::{inspect_font_bytes, render_specimen_bytes};
+pub use raster::{check_text_coverage, inspect_font_bytes, render_specimen_bytes};
 pub use types::{
     CharsetGroup, FontInspection, InspectedAxis, OpenTypeFeatureInfo, RenderRequest,
-    RenderedSpecimen, SpecimenCacheKey,
+    RenderedSpecimen, SpecimenCacheKey, TextCoverage,
 };
 pub use worker::FontRenderer;

@@ -13,6 +13,7 @@ name = "yafa-gui"
 path = "src/main.rs"
 
 [dependencies]
+bytes.workspace = true
 iced.workspace = true
 rfd.workspace = true
 tokio.workspace = true

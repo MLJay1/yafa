@@ -162,6 +162,7 @@ pub fn ingest_downloaded_bundle(
             family: Some(request.family),
             format_preference: Some(request.format_preference),
             fallback_license: offer.license,
+            convert_woff2: false,
         },
     )?;
 

@@ -26,7 +26,7 @@ pub use model::{
     MergedCatalogFamily, ProviderInfo, ProviderKind, ProviderTagSupport, canonicalize_tags,
     provider_info, source_priority,
 };
-pub use preview_cache::PreviewCache;
+pub use preview_cache::{CacheStats, PreviewCache};
 pub use provider::{FontProvider, ProviderFetchResult};
 pub use providers::{
     FontSquirrelProvider, FontshareProvider, FontsourceProvider, GoogleFontsProvider,

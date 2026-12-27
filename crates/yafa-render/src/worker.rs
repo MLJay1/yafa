@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::cache::SpecimenCache;
 use crate::error::{RenderError, Result};
-use crate::raster::{inspect_font_bytes, render_specimen_bytes};
-use crate::types::{FontInspection, RenderRequest, RenderedSpecimen};
+use crate::raster::{check_text_coverage, inspect_font_bytes, render_specimen_bytes};
+use crate::types::{FontInspection, RenderRequest, RenderedSpecimen, TextCoverage};
 
 const DEFAULT_SPECIMEN_CACHE_MB: usize = 64;
 const DEFAULT_MAX_CACHED_FONTS: usize = 96;
@@ -136,6 +136,18 @@ impl FontRenderer {
     ) -> Result<FontInspection> {
         let font_bytes = self.load_or_get_font_bytes(font_key, path)?;
         inspect_font_bytes(&font_bytes, face_index)
+    }
+
+    /// Checks which unique non-whitespace characters in `text` are supported by the font at `path`.
+    pub fn check_coverage_from_path(
+        &self,
+        font_key: &str,
+        path: &Path,
+        face_index: u32,
+        text: &str,
+    ) -> Result<TextCoverage> {
+        let font_bytes = self.load_or_get_font_bytes(font_key, path)?;
+        check_text_coverage(&font_bytes, face_index, text)
     }
 
     /// Evicts cached raw bytes for a font (e.g. when the file is modified or removed).

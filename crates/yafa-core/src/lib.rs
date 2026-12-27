@@ -4,6 +4,7 @@
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod export;
 mod fsutil;
 pub mod ingest;
 mod license;
@@ -22,6 +23,7 @@ pub use db::{
     FileStamp, IndexedFontFile, ProviderSyncState, SearchQuery, SystemFontFile,
 };
 pub use error::{Result, YafaError};
+pub use export::{ExportReport, export_collection_zip, export_families_zip};
 pub use ingest::{
     CollisionPolicy, FamilyCollision, IngestNotice, IngestOptions, IngestReport, InstallFamily,
     KnownFonts, ingest_path, ingest_with_options,
@@ -29,12 +31,13 @@ pub use ingest::{
 pub use metadata::{parse_font_bytes, parse_font_file};
 pub use model::{
     AxisInfo, FontFormat, FontStyle, FormatPreference, LicenseKind, NerdFontVariant,
-    ParsedFontMetadata, StyleDedupeKey, normalize_tag, slugify_family,
+    ParsedFontMetadata, PreviewAlignment, StyleDedupeKey, normalize_tag, slugify_family,
 };
 pub use paths::{YafaPaths, default_cache_dir, default_config_file, default_library_root};
 pub use reconcile::{
     IssueSeverity, LibraryIssue, ReconcileOptions, ReconcileReport, SKIPPED_DIR_NAME,
-    ingest_and_settle_source, reconcile_library, reconcile_startup,
+    ingest_and_settle_source, ingest_and_settle_source_with_woff2, reconcile_library,
+    reconcile_startup,
 };
 pub use state_guard::{
     LibraryProblem, StateBackup, latest_state_backup, open_library_state, record_state_backup,
