@@ -5,11 +5,11 @@ use yafa_os::SystemFontEntry;
 use yafa_sources::LocalStatus;
 
 use super::{
-    AppEffect, AppState, CardPreviewState, CardSpecimen, FontCardItem, NavView, PreviewFont,
-    PreviewStyleOption, RenderedText, SamplePreset, Screen, SpecimenBitmap, default_style_index,
-    local_style_options, online_style_options, style_label,
+    AppEffect, AppState, CardPreviewState, CardSpecimen, FontCardItem, MAX_INSTALL_LIST_HEIGHT,
+    NavView, PreviewFont, PreviewStyleOption, RenderedText, SamplePreset, Screen, SpecimenBitmap,
+    default_style_index, local_style_options, online_style_options, style_label,
 };
-use crate::selection::BatchAction;
+use crate::selection::{BatchAction, shows_selection_bar};
 
 impl AppState {
     pub(super) fn build_style_options(&self, card: &FontCardItem) -> Vec<PreviewStyleOption> {
@@ -91,6 +91,21 @@ impl AppState {
         }
     }
 
+    /// About how much of the grid's lower edge lies behind the installs and the selection bar.
+    pub(crate) fn covered_height(&self) -> f32 {
+        const GAP: f32 = 10.0;
+        const MARGIN: f32 = 24.0;
+        let mut height = 0.0;
+        if shows_selection_bar(self) {
+            height += 50.0 + GAP;
+        }
+        if !self.installs.is_empty() {
+            let lines = self.install_lines() as f32 * 42.0;
+            height += lines.min(MAX_INSTALL_LIST_HEIGHT) + 20.0 + GAP;
+        }
+        if height > 0.0 { height + MARGIN } else { 0.0 }
+    }
+
     pub(super) fn focus_move(&mut self, dx: i32, dy: i32, effects: &mut Vec<AppEffect>) {
         if self.screen != Screen::Workspace
             || self.has_modal_open()
@@ -115,12 +130,13 @@ impl AppState {
         self.focus_card(next);
         let row_top = (next / cols) as f32 * card_h;
         let row_bottom = row_top + card_h;
+        let visible_height = (self.viewport_height - self.covered_height()).max(card_h);
         if row_top < self.scroll_offset_y {
             self.scroll_offset_y = row_top;
             effects.push(AppEffect::ScrollToY(row_top));
             effects.extend(self.schedule_visible_renders());
-        } else if row_bottom > self.scroll_offset_y + self.viewport_height {
-            let target_y = (row_bottom - self.viewport_height).max(0.0);
+        } else if row_bottom > self.scroll_offset_y + visible_height {
+            let target_y = (row_bottom - visible_height).max(0.0);
             self.scroll_offset_y = target_y;
             effects.push(AppEffect::ScrollToY(target_y));
             effects.extend(self.schedule_visible_renders());

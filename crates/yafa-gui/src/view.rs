@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Id, button, column, container, progress_bar, row, slider, space, stack, text, text_input,
+    Id, button, column, container, keyed_column, opaque, progress_bar, row, slider, space, stack,
+    text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{IssueSeverity, LibraryProblem};
@@ -21,13 +22,13 @@ use crate::selection::view_selection_bar;
 use crate::settings::view_settings_modal;
 use crate::side_scroll::SideScroll;
 use crate::state::{
-    AppState, CanvasTheme, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, Message, NavView, SamplePreset,
-    Screen, SortOrder, SystemOriginFilter,
+    AppState, CanvasTheme, MAX_FONT_SIZE_PX, MAX_INSTALL_LIST_HEIGHT, MIN_FONT_SIZE_PX, Message,
+    NavView, SamplePreset, Screen, SortOrder, SystemOriginFilter,
 };
 use crate::theme::{
     ACTIVE_GREEN, BG_BASE, BG_SURFACE, CREAM, DANGER_RED, HAIRLINE, INK_DARK, TEXT_MUTED,
     TEXT_PRIMARY, WARN_AMBER, choice_btn_style, cream_btn_style, cream_slider_style,
-    ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
+    floating_style, ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
 };
 use crate::widgets::{Picture, slim_scrollable, small_btn, truncate_label};
 
@@ -170,7 +171,6 @@ fn view_workspace<'a>(
         )
         .push(view_library_issues(state))
         .push(view_provider_failures(state))
-        .push(view_installs(state))
         .width(Length::Fill);
 
     let center_pane = column![controls, meta_bar, notes]
@@ -224,14 +224,23 @@ fn view_workspace<'a>(
     root_layers.into()
 }
 
-/// Messages and the actions for selected fonts, in front of the lower edge of the grid.
+/// Messages, installs and the actions for selected fonts, in front of the lower edge of the grid.
+/// They come and go without moving the fonts.
 fn view_floating(state: &AppState) -> Element<'_, Message> {
+    // The keys tell iced which is which. Without them, a new message would scroll the installs
+    // back to the first one.
+    let floating = [
+        view_toast(state),
+        view_installs(state),
+        view_selection_bar(state),
+    ];
+    let floating = (0..)
+        .zip(floating)
+        .filter_map(|(key, element)| Some((key, element?)));
     container(
-        column![]
-            .push(view_toast(state))
-            .push(view_selection_bar(state))
+        keyed_column(floating)
             .spacing(10)
-            .align_x(Alignment::Center),
+            .align_items(Alignment::Center),
     )
     .width(Length::Fill)
     .height(Length::Fill)
@@ -439,9 +448,8 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
     // Fonts that are not being downloaded yet are only counted.
     let is_waiting = |job: &&InstallJob| job.status == InstallStatus::Waiting;
     let waiting = state.installs.iter().filter(is_waiting).count();
-    let shown = state.installs.len() - waiting + usize::from(waiting > 0);
     // Leaves room for the scrollbar once there are more jobs than fit.
-    let scrollbar_room = if shown > 3 { 14 } else { 0 };
+    let scrollbar_room = if state.install_lines() > 3 { 14 } else { 0 };
     let mut list = column![]
         .spacing(8)
         .padding(Padding::ZERO.right(scrollbar_room));
@@ -467,11 +475,13 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
     let accent = if state.installs.iter().any(|job| !job.is_running()) {
         WARN_AMBER
     } else {
-        HAIRLINE
+        TEXT_MUTED
     };
-    Some(notice_panel(
-        container(slim_scrollable(list)).max_height(124),
-        accent,
+    Some(opaque(
+        container(container(slim_scrollable(list)).max_height(MAX_INSTALL_LIST_HEIGHT))
+            .max_width(720)
+            .padding([10, 14])
+            .style(move |_| floating_style(accent)),
     ))
 }
 
@@ -508,7 +518,7 @@ fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
                 .size(12)
                 .color(TEXT_PRIMARY)
                 .wrapping(Wrapping::None)
-                .width(Length::Fixed(230.0)),
+                .width(Length::Fixed(200.0)),
         )
         .push(
             progress_bar(0.0..=1.0, job.fraction().unwrap_or(0.0))

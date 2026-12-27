@@ -1,5 +1,5 @@
 use iced::overlay::menu;
-use iced::widget::{button, pick_list, scrollable, slider, text_input};
+use iced::widget::{button, container, pick_list, scrollable, slider, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
 
 // Fontshare-inspired matte obsidian editorial palette.
@@ -26,6 +26,20 @@ pub const WARN_AMBER_INK: Color = color!(0x8A5A00);
 
 pub fn app_theme() -> Theme {
     Theme::Dark
+}
+
+/// What lies in front of the fonts, such as a message.
+pub fn floating_style(accent: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(BG_ELEVATED)),
+        border: hairline_border(accent),
+        shadow: Shadow {
+            color: Color::BLACK.scale_alpha(0.6),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 18.0,
+        },
+        ..Default::default()
+    }
 }
 
 pub fn hairline_border(color: Color) -> Border {

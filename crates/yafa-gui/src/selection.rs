@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use iced::widget::{column, container, opaque, pick_list, row, text};
-use iced::{Alignment, Background, Element, Length, Shadow, Vector};
+use iced::{Alignment, Element, Length};
 use yafa_sources::{FontSourceOffer, LocalStatus};
 
 use crate::installs::{InstallJob, plural};
@@ -14,8 +14,8 @@ use crate::state::{
     ToastNotice,
 };
 use crate::theme::{
-    BG_ELEVATED, CREAM, DANGER_RED, INK_DARK, TEXT_PRIMARY, cream_btn_style, danger_btn_style,
-    dropdown_style, ghost_btn_style, hairline_border, menu_style,
+    CREAM, DANGER_RED, INK_DARK, TEXT_PRIMARY, cream_btn_style, danger_btn_style, dropdown_style,
+    floating_style, ghost_btn_style, menu_style,
 };
 
 use crate::widgets::label_btn;
@@ -470,16 +470,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
     Some(opaque(
         container(column![bar.wrap().vertical_spacing(6)])
             .padding(10)
-            .style(|_| container::Style {
-                background: Some(Background::Color(BG_ELEVATED)),
-                border: hairline_border(CREAM),
-                shadow: Shadow {
-                    color: iced::Color::BLACK.scale_alpha(0.6),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 18.0,
-                },
-                ..Default::default()
-            }),
+            .style(|_| floating_style(CREAM)),
     ))
 }
 

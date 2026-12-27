@@ -11,7 +11,6 @@ use yafa_os::SystemFontOrigin;
 use yafa_sources::LocalStatus;
 
 use crate::installs::{InstallJob, plural};
-use crate::selection::shows_selection_bar;
 use crate::specimen_input::SpecimenInput;
 use crate::state::{
     AppState, CARD_FOOTER_HEIGHT, CARD_HEADER_HEIGHT, CARD_PADDING, CARD_SPACING, CanvasTheme,
@@ -123,10 +122,8 @@ pub(crate) fn view_grid<'a>(
     let card_h = state.card_height();
     let top_pad = row_range.start as f32 * card_h;
     let mut bottom_pad = total_rows.saturating_sub(row_range.end) as f32 * card_h;
-    if shows_selection_bar(state) {
-        // Room to scroll the last row out from under the bar.
-        bottom_pad += 84.0;
-    }
+    // Room to scroll the last row out from under what floats there.
+    bottom_pad += state.covered_height();
 
     let mut list_col = column![space::vertical().height(top_pad)]
         .spacing(0)

@@ -19,6 +19,13 @@ use crate::selection::ConfirmAction;
 use crate::watcher::is_managed_drop_source;
 
 impl AppState {
+    /// How many lines the running and failed installs take. Waiting ones share a line.
+    pub(crate) fn install_lines(&self) -> usize {
+        let is_waiting = |job: &&InstallJob| job.status == InstallStatus::Waiting;
+        let waiting = self.installs.iter().filter(is_waiting).count();
+        self.installs.len() - waiting + waiting.min(1)
+    }
+
     pub fn install_job(&self, slug: &str) -> Option<&InstallJob> {
         self.installs.iter().find(|job| job.slug == slug)
     }

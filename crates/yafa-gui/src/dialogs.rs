@@ -5,14 +5,14 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     Id, button, column, container, mouse_area, opaque, row, space, text, text_input,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Shadow, Vector};
+use iced::{Alignment, Background, Border, Color, Element, Length};
 use yafa_core::CollisionPolicy;
 
 use crate::selection::ConfirmAction;
 use crate::state::{AppState, Message};
 use crate::theme::{
-    ACTIVE_GREEN, BG_BASE, BG_ELEVATED, BG_SURFACE, CREAM, DANGER_RED, HAIRLINE, HAIRLINE_HOVER,
-    INK_DARK, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, cream_btn_style, danger_btn_style,
+    ACTIVE_GREEN, BG_BASE, BG_SURFACE, CREAM, DANGER_RED, HAIRLINE, HAIRLINE_HOVER, INK_DARK,
+    TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, cream_btn_style, danger_btn_style, floating_style,
     ghost_btn_style, hairline_border, minimal_input_style,
 };
 use crate::widgets::{label_btn, modal, small_btn};
@@ -48,16 +48,7 @@ pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
         container(content)
             .max_width(640)
             .padding([8, 14])
-            .style(move |_| container::Style {
-                background: Some(Background::Color(BG_ELEVATED)),
-                border: hairline_border(accent),
-                shadow: Shadow {
-                    color: Color::BLACK.scale_alpha(0.6),
-                    offset: Vector::new(0.0, 4.0),
-                    blur_radius: 18.0,
-                },
-                ..Default::default()
-            }),
+            .style(move |_| floating_style(accent)),
     ))
 }
 

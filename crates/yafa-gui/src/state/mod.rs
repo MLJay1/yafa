@@ -44,6 +44,8 @@ pub const DEFAULT_PARAGRAPH_TEXT: &str = "Typography exists to honor content. Go
 pub const MIN_FONT_SIZE_PX: f32 = 14.0;
 pub const MAX_FONT_SIZE_PX: f32 = 140.0;
 pub const DEFAULT_FONT_SIZE_PX: f32 = 52.0;
+/// Longer lists of installs are scrolled.
+pub(crate) const MAX_INSTALL_LIST_HEIGHT: f32 = 124.0;
 
 /// Maximum number of fonts pinned simultaneously in the side-by-side comparison modal.
 pub const MAX_COMPARE_FONTS: usize = 3;

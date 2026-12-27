@@ -1212,7 +1212,7 @@ async fn sliders_are_reset_and_styles_chosen_beside_the_preview() {
 }
 
 #[tokio::test]
-async fn notes_above_the_fonts_do_not_move_the_list_back_to_the_top() {
+async fn installs_and_notes_leave_the_list_where_it_is() {
     let mut state = build_demo_state();
     state.online_families = (10..50)
         .map(|n| {
@@ -1231,6 +1231,7 @@ async fn notes_above_the_fonts_do_not_move_the_list_back_to_the_top() {
     lab.move_to(700.0, 600.0);
     lab.scroll(1500.0);
     assert_eq!(lab.state.scroll_offset_y, 1500.0);
+    let height = lab.state.viewport_height;
 
     let slug = || "font-30".to_string();
     let changes = [
@@ -1251,7 +1252,27 @@ async fn notes_above_the_fonts_do_not_move_the_list_back_to_the_top() {
         // The list only tells where it is when it is scrolled.
         lab.scroll(1.0);
         assert_eq!(lab.state.scroll_offset_y, 1500.0 + n as f32, "change {n}");
+        // Installs lie in front of the fonts instead of pushing them down.
+        assert_eq!(lab.state.viewport_height, height, "change {n}");
     }
+
+    // Notes stay in view above the list, however far it is scrolled.
+    lab.state.provider_failures = vec![ProviderFailure {
+        provider_id: "nerd_fonts".into(),
+        reason: "could not connect to api.github.com".into(),
+    }];
+    lab.send(Message::InstallOnlineFamily(slug()));
+    lab.scroll(1.0);
+    assert_eq!(lab.state.scroll_offset_y, 1506.0);
+    lab.capture("50_notes_and_installs_while_scrolled.png");
+
+    // The last row can be scrolled out from under the installs.
+    lab.move_to(700.0, 300.0);
+    lab.scroll(100_000.0);
+    let rows = lab.state.filtered_cards().len().div_ceil(2) as f32;
+    let end_of_fonts = rows * lab.state.card_height() - lab.state.scroll_offset_y;
+    assert!(end_of_fonts < lab.state.viewport_height - 60.0);
+    lab.capture("51_last_fonts_above_the_installs.png");
 }
 
 /// A library with more tags than there is room for, and a font to compare.
