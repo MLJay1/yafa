@@ -12,6 +12,7 @@ pub mod runtime;
 pub mod search;
 mod selection;
 mod settings;
+mod side_scroll;
 mod specimen_input;
 pub mod state;
 pub mod theme;

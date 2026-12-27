@@ -2,8 +2,7 @@ use std::collections::HashMap;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Id, button, column, container, progress_bar, row, scrollable, slider, space, stack, text,
-    text_input,
+    Id, button, column, container, progress_bar, row, slider, space, stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{IssueSeverity, LibraryProblem};
@@ -20,6 +19,7 @@ use crate::library::describe_problem;
 use crate::overview::view_overview_modal;
 use crate::selection::view_selection_bar;
 use crate::settings::view_settings_modal;
+use crate::side_scroll::SideScroll;
 use crate::state::{
     AppState, CanvasTheme, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, Message, NavView, SamplePreset,
     Screen, SortOrder, SystemOriginFilter,
@@ -1136,15 +1136,12 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     };
     let count = or_dots(state.filtered_cards().len());
 
-    let mut chips = row![
-        text(count)
-            .size(16)
-            .color(TEXT_PRIMARY)
-            .wrapping(Wrapping::None)
-    ]
-    .spacing(5)
-    .align_y(Alignment::Center);
-    chips = chips.push(space::horizontal().width(8));
+    // Stays where it is while the tags beside it are scrolled.
+    let count = text(count)
+        .size(16)
+        .color(TEXT_PRIMARY)
+        .wrapping(Wrapping::None);
+    let mut chips = row![].spacing(5).align_y(Alignment::Center);
 
     // In System view, surface crisp origin filter pills differentiating built-in OS fonts
     // from pre-existing user/third-party installed fonts.
@@ -1188,7 +1185,7 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     }
 
     // Data-driven populated tags with real counts — zero dead 0-font tags!
-    for (tag, tag_count) in state.available_tags.iter().take(12) {
+    for (tag, tag_count) in &state.available_tags {
         let active = state.selected_tags.contains(tag.as_str());
         let label = format!("{tag} · {tag_count}");
         chips = chips.push(
@@ -1288,15 +1285,9 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
         .style(ghost_btn_style(false)),
     );
 
-    let tag_strip = scrollable(chips)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .width(Length::Fill);
-
     container(
-        row![tag_strip, sort_row]
-            .spacing(12)
+        row![count, SideScroll::new(chips, BG_BASE), sort_row]
+            .spacing(16)
             .align_y(Alignment::Center),
     )
     .width(Length::Fill)

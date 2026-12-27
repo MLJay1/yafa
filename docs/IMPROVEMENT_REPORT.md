@@ -382,3 +382,4 @@ The view code was one file of 3,600 lines and is now split by area (`view`, `gri
 | Styles beside the preview | The style is chosen from a dropdown right above the preview. Text, size and tracking stay as they are, so only the style differs. Installed fonts keep the list below, because their files are activated there. |
 | Axis names | Google Fonts only names the tag of an axis. "wght (wght)" is now "Weight (wght)". |
 | Console window | The release build no longer opens a console. If yafa can't start, a message box says why. |
+| Tag bar | The tags are scrolled with an ordinary mouse wheel as well and fade out where more follow. The number of fonts stays in place on the left. All tags are shown: before, those after the twelfth were missing, even when they were selected. |

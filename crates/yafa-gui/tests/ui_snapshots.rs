@@ -1211,6 +1211,56 @@ async fn sliders_are_reset_and_styles_chosen_beside_the_preview() {
     assert_eq!(controls(&lab), initial);
 }
 
+/// A library with more tags than there is room for, and a font to compare.
+fn build_state_with_many_tags() -> AppState {
+    let mut state = build_library_state();
+    let tags = "sans-serif serif display monospace handwriting variable modern editorial friendly \
+                vintage sci-fi coding artistic geometric grotesque slab";
+    state.local_families[0].tags = tags.split(' ').map(str::to_string).collect();
+    state.rebuild_filtered_cards();
+    let _ = apply_message(
+        &mut state,
+        Message::ToggleCompareFont("local:open-sans".into()),
+    );
+    state
+}
+
+#[tokio::test]
+async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
+    let mut lab = Lab::new(build_state_with_many_tags()).await;
+    let last_tag = lab.state.available_tags.last().unwrap().0.clone();
+    // Right before the button that opens the comparison.
+    const LAST_TAG: (f32, f32) = (829.0, 119.0);
+    let wheel = |y| {
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+        })
+    };
+
+    lab.move_to(LAST_TAG.0, LAST_TAG.1);
+    lab.capture("47_tags_from_the_start.png");
+    lab.event(wheel(-3.0));
+    lab.capture("48_tags_in_the_middle.png");
+    for _ in 0..20 {
+        lab.event(wheel(-1.0));
+    }
+    lab.capture("49_tags_at_the_end.png");
+    lab.click(LAST_TAG.0, LAST_TAG.1);
+    assert!(lab.state.selected_tags.contains(&last_tag));
+    assert!(!lab.state.show_compare);
+
+    // Back to the start, also with Shift held.
+    lab.send(Message::ToggleTag(last_tag));
+    lab.hold(Modifiers::SHIFT);
+    for _ in 0..20 {
+        lab.event(wheel(1.0));
+    }
+    lab.hold(Modifiers::empty());
+    lab.click(320.0, 119.0);
+    let first_tag = &lab.state.available_tags[0].0;
+    assert!(lab.state.selected_tags.contains(first_tag));
+}
+
 #[tokio::test]
 #[ignore = "opt-in headless UI snapshot generator"]
 async fn snapshots_of_the_type_controls() {
