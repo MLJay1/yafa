@@ -34,3 +34,4 @@ pub use state::{
     Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction,
     apply_message,
 };
+pub use widgets::Picture;

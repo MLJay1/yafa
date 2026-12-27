@@ -3,10 +3,10 @@
 use iced::alignment::Horizontal;
 use iced::widget::text::Wrapping;
 use iced::widget::{button, container, image, mouse_area, opaque, row, scrollable, space, text};
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Size};
 use yafa_core::PreviewAlignment;
 
-use crate::state::{AppState, Message, NavView, PreviewFont};
+use crate::state::{AppState, Message, NavView, PreviewFont, SpecimenBitmap};
 use crate::theme::{
     BG_SURFACE, HAIRLINE, HAIRLINE_HOVER, INK_DARK, TEXT_MUTED, TEXT_PRIMARY, cream_btn_style,
     ghost_btn_style, hairline_border, slim_scrollbar_style,
@@ -195,12 +195,36 @@ pub(crate) fn modal<'a>(
     )
 }
 
+/// An image of rendered text, ready to be shown.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    pub handle: image::Handle,
+    /// Its size in the interface. On a sharp display the image has more pixels than that.
+    pub size: Size,
+}
+
+impl Picture {
+    pub fn new(bitmap: &SpecimenBitmap) -> Self {
+        let pixels = bitmap.rgba.clone();
+        Self {
+            handle: image::Handle::from_rgba(bitmap.width, bitmap.height, pixels),
+            size: bitmap.display_size(),
+        }
+    }
+}
+
 /// An image of rendered text, as large as fits, at the side chosen in the settings.
 pub(crate) fn specimen_image<'a>(
-    handle: &image::Handle,
+    picture: &Picture,
     alignment: PreviewAlignment,
 ) -> container::Container<'a, Message> {
-    container(image(handle.clone()).content_fit(ContentFit::ScaleDown))
+    let image = image(picture.handle.clone())
+        .content_fit(ContentFit::Contain)
+        .expand(true);
+    let image = container(image)
+        .max_width(picture.size.width)
+        .max_height(picture.size.height);
+    container(image)
         .width(Length::Fill)
         .align_x(horizontal(alignment))
         .align_y(Alignment::Center)

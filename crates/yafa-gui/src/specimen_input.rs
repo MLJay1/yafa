@@ -24,6 +24,7 @@ use iced::{
 use yafa_core::PreviewAlignment;
 
 use crate::state::{Message, RenderedText};
+use crate::widgets::Picture;
 
 type InputState = text_input::State<<Renderer as iced::advanced::text::Renderer>::Paragraph>;
 
@@ -38,7 +39,7 @@ pub(crate) struct SpecimenInput<'a> {
     value: Value,
     /// Where each letter the cursor can stop at begins, counted in `char`s.
     letters: Vec<usize>,
-    line: Option<(&'a RenderedText, &'a image::Handle)>,
+    line: Option<(&'a RenderedText, &'a Picture)>,
     height: f32,
     /// Text up to this width is scaled down until it fits, longer text is scrolled.
     fit_width: f32,
@@ -68,7 +69,7 @@ impl<'a> SpecimenInput<'a> {
     pub(crate) fn new(
         id: &Id,
         text: &'a str,
-        line: Option<(&'a RenderedText, &'a image::Handle)>,
+        line: Option<(&'a RenderedText, &'a Picture)>,
     ) -> Self {
         let value = Value::new(text);
         let mut letters = vec![0];
@@ -122,7 +123,7 @@ impl<'a> SpecimenInput<'a> {
 
     fn place(&self, area: Rectangle, scroll: f32) -> Option<Placement> {
         let (line, _) = self.line?;
-        let (width, height) = (line.bitmap.width as f32, line.bitmap.height as f32);
+        let Size { width, height } = line.bitmap.display_size();
         if width < 1.0 || height < 1.0 {
             return None;
         }
@@ -401,7 +402,7 @@ impl Widget<Message, Theme, Renderer> for SpecimenInput<'_> {
             return;
         };
         let state = tree.state.downcast_ref::<State>();
-        let (Some((line, handle)), Some(placement)) = (self.line, self.place(area, state.scroll))
+        let (Some((line, picture)), Some(placement)) = (self.line, self.place(area, state.scroll))
         else {
             // Until the first image arrives, the plain text has to do.
             let input = layout.child(0);
@@ -449,7 +450,9 @@ impl Widget<Message, Theme, Renderer> for SpecimenInput<'_> {
                 1.0
             };
             renderer.draw_image(
-                image::Image::new(handle.clone()).opacity(opacity),
+                image::Image::new(picture.handle.clone())
+                    .opacity(opacity)
+                    .snap(true),
                 placement.bounds,
                 visible,
             );

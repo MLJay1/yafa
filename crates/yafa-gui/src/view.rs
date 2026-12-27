@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Id, button, column, container, image, progress_bar, row, scrollable, slider, space, stack,
-    text, text_input,
+    Id, button, column, container, progress_bar, row, scrollable, slider, space, stack, text,
+    text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{IssueSeverity, LibraryProblem};
@@ -29,7 +29,7 @@ use crate::theme::{
     TEXT_PRIMARY, WARN_AMBER, choice_btn_style, cream_btn_style, cream_slider_style,
     ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
 };
-use crate::widgets::{slim_scrollable, small_btn, truncate_label};
+use crate::widgets::{Picture, slim_scrollable, small_btn, truncate_label};
 
 /// Top-level `iced` view builder.
 #[allow(clippy::too_many_arguments)]
@@ -38,11 +38,11 @@ pub fn view<'a>(
     search_input_id: &Id,
     card_preview_input_id: &Id,
     scrollable_id: &Id,
-    card_handles: &'a HashMap<String, image::Handle>,
-    card_preview_handle: Option<&'a image::Handle>,
-    drawer_handle: Option<&'a image::Handle>,
-    glyph_handle: Option<&'a image::Handle>,
-    compare_handle: impl Fn(&str) -> Option<&'a image::Handle>,
+    card_handles: &'a HashMap<String, Picture>,
+    card_preview_handle: Option<&'a Picture>,
+    drawer_handle: Option<&'a Picture>,
+    glyph_handle: Option<&'a Picture>,
+    compare_handle: impl Fn(&str) -> Option<&'a Picture>,
 ) -> Element<'a, Message> {
     match &state.screen {
         Screen::Onboarding {
@@ -142,11 +142,11 @@ fn view_workspace<'a>(
     search_input_id: &Id,
     card_preview_input_id: &Id,
     scrollable_id: &Id,
-    card_handles: &'a HashMap<String, image::Handle>,
-    card_preview_handle: Option<&'a image::Handle>,
-    drawer_handle: Option<&'a image::Handle>,
-    glyph_handle: Option<&'a image::Handle>,
-    compare_handle: impl Fn(&str) -> Option<&'a image::Handle>,
+    card_handles: &'a HashMap<String, Picture>,
+    card_preview_handle: Option<&'a Picture>,
+    drawer_handle: Option<&'a Picture>,
+    glyph_handle: Option<&'a Picture>,
+    compare_handle: impl Fn(&str) -> Option<&'a Picture>,
 ) -> Element<'a, Message> {
     let sidebar = view_sidebar(state);
     let controls = view_controls(state, search_input_id);

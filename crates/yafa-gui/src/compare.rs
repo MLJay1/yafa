@@ -2,8 +2,7 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, row, scrollable, slider, space, text,
-    text_input,
+    button, column, container, mouse_area, opaque, row, scrollable, slider, space, text, text_input,
 };
 use iced::{Alignment, Background, Color, Element, Length};
 
@@ -15,11 +14,11 @@ use crate::theme::{
     TEXT_PRIMARY, choice_btn_style, cream_slider_style, ghost_btn_style, hairline_border,
     minimal_input_style, slim_scrollbar_style,
 };
-use crate::widgets::{horizontal, modal, specimen_image};
+use crate::widgets::{Picture, horizontal, modal, specimen_image};
 
 pub fn view_compare_modal<'a>(
     state: &'a AppState,
-    compare_handle: impl Fn(&str) -> Option<&'a image::Handle>,
+    compare_handle: impl Fn(&str) -> Option<&'a Picture>,
 ) -> Option<Element<'a, Message>> {
     if !state.show_compare || state.compare_items.is_empty() {
         return None;
@@ -162,7 +161,7 @@ pub fn view_compare_modal<'a>(
 
 fn view_side_by_side_layout<'a>(
     state: &'a AppState,
-    compare_handle: impl Fn(&str) -> Option<&'a image::Handle>,
+    compare_handle: impl Fn(&str) -> Option<&'a Picture>,
     canvas_bg: Color,
     canvas_fg: Color,
 ) -> Element<'a, Message> {
@@ -190,7 +189,7 @@ fn view_side_by_side_layout<'a>(
 
 fn view_compare_column<'a>(
     item: &'a CompareFontItem,
-    handle: Option<&'a image::Handle>,
+    handle: Option<&'a Picture>,
     alignment: PreviewAlignment,
     sample: &'a str,
     canvas_bg: Color,
@@ -208,6 +207,7 @@ fn view_compare_column<'a>(
             sample
         })
         .size(item.size_px.clamp(16.0, 48.0))
+        .wrapping(Wrapping::WordOrGlyph)
         .color(canvas_fg)
         .into()
     };
@@ -285,7 +285,7 @@ fn view_compare_column<'a>(
 
 fn view_pairing_layout<'a>(
     state: &'a AppState,
-    compare_handle: impl Fn(&str) -> Option<&'a image::Handle>,
+    compare_handle: impl Fn(&str) -> Option<&'a Picture>,
     canvas_bg: Color,
     canvas_fg: Color,
 ) -> Element<'a, Message> {
@@ -382,6 +382,7 @@ fn view_pairing_layout<'a>(
         } else {
             text(&state.compare_heading_text)
                 .size(heading_item.size_px.clamp(18.0, 56.0))
+                .wrapping(Wrapping::WordOrGlyph)
                 .color(canvas_fg)
                 .into()
         };
@@ -393,6 +394,7 @@ fn view_pairing_layout<'a>(
     } else {
         text(&state.compare_body_text)
             .size(body_item.size_px.clamp(12.0, 28.0))
+            .wrapping(Wrapping::WordOrGlyph)
             .color(canvas_fg)
             .into()
     };

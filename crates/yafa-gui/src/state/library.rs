@@ -1,0 +1,582 @@
+//! Everything that changes which fonts there are: installs, imports, uninstalls, online catalogs
+//! and the library folder itself.
+
+use std::collections::{BTreeSet, HashSet};
+use std::path::PathBuf;
+
+use yafa_core::{
+    ActiveMode, ActiveSelection, CollisionPolicy, ExportReport, YafaState, slugify_family,
+};
+use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily};
+
+use super::{
+    AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, LoadStatus, NavView, PendingCollision,
+    SamplePreset, Screen, SyncScope, ToastNotice, UndoAction, default_sort_for_view,
+};
+use crate::installs::{InstallEnd, InstallJob, InstallStatus, plural};
+use crate::library::UninstallReport;
+use crate::selection::ConfirmAction;
+use crate::watcher::is_managed_drop_source;
+
+impl AppState {
+    pub fn install_job(&self, slug: &str) -> Option<&InstallJob> {
+        self.installs.iter().find(|job| job.slug == slug)
+    }
+
+    /// Whether `snapshot` is of the library that is open or being opened.
+    pub(super) fn is_current_library(&self, snapshot: &LibrarySnapshot) -> bool {
+        self.switching_to
+            .as_ref()
+            .or(self.paths.as_ref().map(|paths| &paths.root))
+            .is_none_or(|root| *root == snapshot.paths.root)
+    }
+
+    /// Lets go of everything that belongs to the current library before another one is opened.
+    pub(super) fn leave_library(&mut self) {
+        self.yafa_state = YafaState::default();
+        self.edits.discard(&self.yafa_state);
+        self.drawer = None;
+        self.active_preview = None;
+        self.compare_items.clear();
+        self.show_compare = false;
+        self.confirm = None;
+        self.toast = None;
+        self.selected_collection = None;
+        self.renaming_collection = None;
+        self.confirm_delete_collection = None;
+        self.favorites_only = false;
+        self.clear_selection();
+        self.pending_collisions.clear();
+        self.snoozed_collisions.clear();
+        self.library_problem = None;
+        self.library_issues.clear();
+        self.missing_active.clear();
+        self.local_families.clear();
+        self.local_preview_files.clear();
+        self.local_files_by_family.clear();
+        self.license_texts.clear();
+        self.library_loading = true;
+        self.refresh_local_statuses();
+        self.rebuild_filtered_cards();
+    }
+
+    /// Lists the install and starts it, unless it is running already.
+    pub(crate) fn start_install(
+        &mut self,
+        slug: String,
+        name: String,
+        offer: FontSourceOffer,
+    ) -> Option<AppEffect> {
+        if self.install_job(&slug).is_some_and(InstallJob::is_running) {
+            return None;
+        }
+        self.installs.retain(|job| job.slug != slug);
+        self.installs.push(InstallJob {
+            slug: slug.clone(),
+            name: name.clone(),
+            offer: offer.clone(),
+            status: InstallStatus::Waiting,
+        });
+        Some(AppEffect::InstallOffer {
+            slug,
+            name,
+            offer,
+            activate_on_install: self.yafa_state.preferences.activate_on_install,
+        })
+    }
+
+    /// Takes over a newly read library, keeping edits it doesn't contain yet.
+    pub(super) fn show_library(&mut self, snap: LibrarySnapshot, effects: &mut Vec<AppEffect>) {
+        self.library_problem = snap.problem;
+        self.backup_age = snap.backup_age;
+        self.confirm_start_fresh = false;
+        self.library_issues = snap.issues;
+        for collision in snap.collisions {
+            if self.snoozed_collisions.contains(&collision.incoming_source) {
+                continue;
+            }
+            let already = self.pending_collisions.iter().any(|existing| {
+                existing.collision.incoming_source == collision.incoming_source
+                    && existing.collision.target_path == collision.target_path
+            });
+            if !already {
+                let settle_in_place =
+                    is_managed_drop_source(&collision.incoming_source, &snap.paths);
+                self.pending_collisions.push(PendingCollision {
+                    collision,
+                    settle_in_place,
+                });
+            }
+        }
+        self.missing_active = snap.missing_active;
+        self.switching_to = None;
+        self.paths = Some(snap.paths);
+        self.yafa_state = self
+            .edits
+            .rebase(snap.state, snap.saved_revision, &self.yafa_state);
+        self.commercial_safe_only = self.yafa_state.preferences.commercial_safe_only;
+        let mut needs_render = self.local_files_by_family != snap.local_files_by_family;
+        if let Some(sample) = &self.yafa_state.preferences.sample_text {
+            needs_render |= self.sample_text != *sample;
+            self.sample_text = sample.clone();
+            self.sample_preset = SamplePreset::Custom;
+        }
+        self.local_families = snap.local_families;
+        self.local_preview_files = snap.local_preview_files;
+        self.local_files_by_family = snap.local_files_by_family;
+        self.license_texts = snap.license_texts;
+        self.refresh_local_statuses();
+        self.refresh_drawer_files(effects);
+        if let Some(notice) = snap.notice {
+            self.notify(ToastNotice::info(notice));
+        }
+
+        // With the library on screen, the rest can follow.
+        if self.catalog_status == LoadStatus::NotStarted {
+            self.catalog_status = LoadStatus::Loading;
+            effects.push(AppEffect::LoadCatalog);
+        }
+        if self.system_fonts_status == LoadStatus::NotStarted {
+            self.system_fonts_status = LoadStatus::Loading;
+            effects.push(AppEffect::ScanSystemFonts);
+        }
+        self.pick_start_view();
+        if needs_render {
+            self.bump_render_epoch();
+        }
+        self.update_cards(effects);
+    }
+
+    /// Someone with an empty library starts with the online fonts, once there are any.
+    pub(super) fn pick_start_view(&mut self) {
+        if !self.choose_start_view || self.library_loading {
+            return;
+        }
+        if !self.local_families.is_empty() {
+            self.choose_start_view = false;
+        } else if !self.online_families.is_empty() {
+            self.choose_start_view = false;
+            self.active_view = NavView::BrowseOnline;
+            if !self.sort_order_custom {
+                self.sort_order = default_sort_for_view(NavView::BrowseOnline);
+            }
+        }
+    }
+
+    pub(super) fn show_catalog(&mut self, families: Vec<MergedCatalogFamily>) {
+        self.catalog_status = LoadStatus::Done;
+        self.online_families = families;
+        self.refresh_local_statuses();
+        self.pick_start_view();
+        self.rebuild_filtered_cards();
+    }
+
+    /// Font lists are renewed once per start if they are missing or older than a week.
+    pub(super) fn sync_outdated_catalogs(&mut self) -> Option<AppEffect> {
+        if self.is_syncing_catalog {
+            return None;
+        }
+        self.is_syncing_catalog = true;
+        Some(AppEffect::SyncCatalog(SyncScope::Outdated))
+    }
+
+    pub(crate) fn refresh_local_statuses(&mut self) {
+        let local_slugs: HashSet<&str> = self
+            .local_families
+            .iter()
+            .map(|f| f.slug.as_str())
+            .collect();
+        for online in &mut self.online_families {
+            online.local_status = if self.yafa_state.active.contains_key(&online.slug) {
+                LocalStatus::Active
+            } else if local_slugs.contains(online.slug.as_str()) {
+                LocalStatus::InLibrary
+            } else {
+                LocalStatus::NotInstalled
+            };
+        }
+    }
+
+    pub(super) fn onboarding_path_changed(&mut self, path: String) {
+        if let Screen::Onboarding {
+            folder_input,
+            error,
+        } = &mut self.screen
+        {
+            *folder_input = path;
+            *error = None;
+        }
+    }
+
+    pub(super) fn folder_picked(&mut self, folder: PathBuf) {
+        if let Screen::Onboarding {
+            folder_input,
+            error,
+        } = &mut self.screen
+        {
+            *folder_input = folder.to_string_lossy().into_owned();
+            *error = None;
+        }
+    }
+
+    pub(super) fn confirm_onboarding(&mut self, effects: &mut Vec<AppEffect>) {
+        if let Screen::Onboarding {
+            folder_input,
+            error,
+        } = &mut self.screen
+        {
+            let trimmed = folder_input.trim();
+            if trimmed.is_empty() {
+                *error = Some("Please choose a valid library folder.".to_string());
+            } else {
+                let chosen = PathBuf::from(trimmed);
+                self.screen = Screen::Workspace;
+                self.library_loading = true;
+                effects.push(AppEffect::BootstrapLibrary(chosen));
+                effects.push(AppEffect::FocusSearchInput);
+            }
+        }
+    }
+
+    pub(super) fn trigger_undo(&mut self, effects: &mut Vec<AppEffect>) {
+        if let Some(toast) = self.toast.take()
+            && let Some(UndoAction::RestoreCollection { name, members }) = toast.undo
+        {
+            self.yafa_state
+                .collections
+                .entry(name.clone())
+                .or_default()
+                .extend(members);
+            let msg = format!("Restored collection '{name}'.");
+            self.notify(ToastNotice::info(msg));
+            self.rebuild_filtered_cards();
+            effects.push(AppEffect::SaveStateOnly);
+            effects.extend(self.schedule_visible_renders());
+        }
+    }
+
+    pub(super) fn accept_confirm(&mut self, effects: &mut Vec<AppEffect>) {
+        match self.confirm.take() {
+            Some(ConfirmAction::Uninstall(families)) => {
+                self.status_banner = Some(match &families[..] {
+                    [(_, name)] => format!("Moving '{name}' to Recycle Bin…"),
+                    _ => format!("Moving {} fonts to Recycle Bin…", families.len()),
+                });
+                let slugs = families.into_iter().map(|(slug, _)| slug).collect();
+                effects.push(AppEffect::UninstallFamilies(slugs));
+            }
+            Some(ConfirmAction::Install(fonts)) => {
+                for (slug, name, offer) in fonts {
+                    effects.extend(self.start_install(slug, name, offer));
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn families_uninstalled(
+        &mut self,
+        report: UninstallReport,
+        snapshot: Box<LibrarySnapshot>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if !self.is_current_library(&snapshot) {
+            return;
+        }
+        let is_gone = |slug: &str| report.removed.contains_key(slug);
+        if self.drawer.as_ref().is_some_and(|d| is_gone(&d.slug)) {
+            self.drawer = None;
+        }
+        if self
+            .active_preview
+            .as_ref()
+            .is_some_and(|p| is_gone(&p.slug))
+        {
+            self.active_preview = None;
+        }
+        self.library_sequence = self.library_sequence.max(snapshot.sequence);
+        self.library_loading = false;
+        self.show_library(*snapshot, effects);
+        self.notify(report.toast());
+    }
+
+    pub(super) fn file_dropped(&mut self, path: PathBuf, effects: &mut Vec<AppEffect>) {
+        self.drag_hovered = false;
+        if self.screen == Screen::Workspace {
+            self.status_banner = Some("Importing dropped font files…".to_string());
+            if self.dropped_paths.is_empty() {
+                effects.push(AppEffect::CollectDroppedFiles);
+            }
+            self.dropped_paths.push(path);
+        }
+    }
+
+    pub(super) fn library_files_changed(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.screen == Screen::Workspace
+            && !self.library_loading
+            && self.library_problem.is_none()
+        {
+            effects.push(AppEffect::ReloadLibrary);
+        }
+    }
+
+    pub(super) fn on_resolve_collision(
+        &mut self,
+        policy: CollisionPolicy,
+        apply_to_all: bool,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if self.pending_collisions.is_empty() {
+            return;
+        }
+        let items = if apply_to_all {
+            std::mem::take(&mut self.pending_collisions)
+        } else {
+            let first = self.pending_collisions.remove(0);
+            // Re-ingesting a source archive/file resolves every entry from the same source.
+            let src = first.collision.incoming_source.clone();
+            self.pending_collisions
+                .retain(|other| other.collision.incoming_source != src);
+            vec![first]
+        };
+        effects.push(AppEffect::ResolveCollisions { items, policy });
+    }
+
+    pub(super) fn dismiss_collisions(&mut self) {
+        // Files in the inbox would be found again at once.
+        self.snoozed_collisions.extend(
+            self.pending_collisions
+                .drain(..)
+                .filter(|pending| pending.settle_in_place)
+                .map(|pending| pending.collision.incoming_source),
+        );
+    }
+
+    pub(super) fn install_online_family(&mut self, slug: String, effects: &mut Vec<AppEffect>) {
+        let chosen = if let Some(drawer) = &self.drawer
+            && drawer.slug == slug
+            && let Some(offer) = drawer.selected_offer()
+        {
+            Some((drawer.name.clone(), offer.clone()))
+        } else {
+            self.cached_cards
+                .iter()
+                .find(|c| c.slug == slug)
+                .and_then(|c| c.primary_offer.clone().map(|offer| (c.name.clone(), offer)))
+        };
+        if let Some((name, offer)) = chosen {
+            effects.extend(self.start_install(slug, name, offer));
+        }
+    }
+
+    pub(super) fn install_progress(&mut self, slug: String, progress: DownloadProgress) {
+        // A late report must not undo a newer status.
+        if let Some(job) = self.installs.iter_mut().find(|job| job.slug == slug)
+            && job.can_cancel()
+        {
+            job.status = InstallStatus::Downloading(progress);
+        }
+    }
+
+    pub(super) fn install_finished(&mut self, slug: String, end: InstallEnd) {
+        match end {
+            // The library with the new font arrived just before this message.
+            InstallEnd::Done(outcome) => {
+                let name = self
+                    .install_job(&slug)
+                    .map_or_else(|| slug.clone(), |job| job.name.clone());
+                self.installs.retain(|job| job.slug != slug);
+                self.status_banner = Some(outcome.summary(&name, &slug, |family| {
+                    self.local_families
+                        .iter()
+                        .find(|f| f.slug == family)
+                        .map_or_else(|| family.to_string(), |f| f.name.clone())
+                }));
+            }
+            InstallEnd::Cancelled => self.installs.retain(|job| job.slug != slug),
+            InstallEnd::Failed(reason) => {
+                if let Some(job) = self.installs.iter_mut().find(|job| job.slug == slug) {
+                    job.status = InstallStatus::Failed(reason);
+                }
+            }
+        }
+    }
+
+    pub(super) fn toggle_family_active(&mut self, slug: String, effects: &mut Vec<AppEffect>) {
+        let is_active = self.yafa_state.active.contains_key(&slug);
+        self.yafa_state.set_family_active(&slug, !is_active);
+        self.refresh_local_statuses();
+        self.update_cards(effects);
+        effects.push(AppEffect::SaveAndSyncActive);
+    }
+
+    pub(super) fn toggle_file_active(
+        &mut self,
+        slug: String,
+        filename: String,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let is_currently_active = match self.yafa_state.active.get(&slug) {
+            Some(ActiveSelection::Mode(ActiveMode::All)) => true,
+            Some(ActiveSelection::Files(set)) => set.contains(&filename),
+            None => false,
+        };
+
+        if matches!(
+            self.yafa_state.active.get(&slug),
+            Some(ActiveSelection::Mode(ActiveMode::All))
+        ) {
+            let all_files: BTreeSet<String> = self
+                .local_files_by_family
+                .get(&slug)
+                .map(|list| list.iter().map(|f| f.filename.clone()).collect())
+                .unwrap_or_default();
+            self.yafa_state
+                .active
+                .insert(slug.clone(), ActiveSelection::Files(all_files));
+        }
+
+        self.yafa_state
+            .set_file_active(&slug, &filename, !is_currently_active);
+        self.refresh_local_statuses();
+        self.update_cards(effects);
+        effects.push(AppEffect::SaveAndSyncActive);
+    }
+
+    pub(super) fn refresh_catalog_pressed(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.is_syncing_catalog {
+            return;
+        }
+        self.is_syncing_catalog = true;
+        self.failed_previews.clear();
+        self.snoozed_collisions.clear();
+        self.status_banner = Some("Refreshing library, system fonts & catalogs…".to_string());
+        effects.push(AppEffect::ReloadLibrary);
+        effects.push(AppEffect::ScanSystemFonts);
+        effects.push(AppEffect::SyncCatalog(SyncScope::All));
+    }
+
+    pub(super) fn catalog_synced(
+        &mut self,
+        result: Result<CatalogSyncResult, String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        self.is_syncing_catalog = false;
+        match result {
+            Ok(outcome) => {
+                self.provider_failures
+                    .retain(|failure| !outcome.attempted.contains(&failure.provider_id));
+                self.provider_failures.extend(outcome.failures);
+                if outcome.attempted.is_empty() {
+                    return;
+                }
+                let count = outcome.families.len();
+                self.failed_previews.clear();
+                self.show_catalog(outcome.families);
+                let failed = self.visible_provider_failures().count();
+                self.status_banner = Some(match failed {
+                    0 => format!("{count} online font families available."),
+                    1 => "One online source could not be refreshed.".to_string(),
+                    _ => format!("{failed} online sources could not be refreshed."),
+                });
+                effects.extend(self.schedule_visible_renders());
+                effects.push(AppEffect::LoadDiagnostics);
+            }
+            Err(err) => {
+                self.status_banner = Some(format!("Catalog refresh failed: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn retry_failed_providers(&mut self, effects: &mut Vec<AppEffect>) {
+        let failed: BTreeSet<String> = self
+            .visible_provider_failures()
+            .map(|failure| failure.provider_id.clone())
+            .collect();
+        if !failed.is_empty() && !self.is_syncing_catalog {
+            self.is_syncing_catalog = true;
+            effects.push(AppEffect::SyncCatalog(SyncScope::Only(failed)));
+        }
+    }
+
+    pub(super) fn catalog_loaded(
+        &mut self,
+        result: Result<Vec<MergedCatalogFamily>, String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        // A refresh may have been faster.
+        if self.catalog_status == LoadStatus::Loading {
+            // If this fails, the refresh below fails as well and says why.
+            self.show_catalog(result.unwrap_or_default());
+            effects.extend(self.schedule_visible_renders());
+            effects.extend(self.sync_outdated_catalogs());
+        }
+    }
+
+    pub(super) fn library_reloaded(
+        &mut self,
+        snapshot: Box<LibrarySnapshot>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        // Tasks deliver their snapshots separately, so an old one can arrive last.
+        if snapshot.sequence < self.library_sequence || !self.is_current_library(&snapshot) {
+            return;
+        }
+        self.library_sequence = snapshot.sequence;
+        self.library_loading = false;
+        self.show_library(*snapshot, effects);
+        if self.catalog_status == LoadStatus::Done && self.online_families.is_empty() {
+            effects.extend(self.sync_outdated_catalogs());
+        }
+        if self.edits.has_unsaved(&self.yafa_state) {
+            effects.push(AppEffect::SaveAndSyncActive);
+        }
+    }
+
+    pub(super) fn export_collection(&mut self, collection: String, effects: &mut Vec<AppEffect>) {
+        if let Some(families) = self.yafa_state.collections.get(&collection) {
+            effects.push(AppEffect::ExportFamiliesDialog {
+                default_filename: format!("{}-fonts.zip", slugify_family(&collection)),
+                families: families.clone(),
+                title: collection,
+            });
+        }
+    }
+
+    pub(super) fn families_exported(
+        &mut self,
+        title: String,
+        path: PathBuf,
+        result: Result<ExportReport, String>,
+    ) {
+        match result {
+            Ok(report) => {
+                let file_name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let mut msg = format!(
+                    "Exported '{title}' ({} {}, {}) to {file_name}.",
+                    report.families_exported,
+                    if report.families_exported == 1 {
+                        "family"
+                    } else {
+                        "families"
+                    },
+                    plural(report.files_exported, "file"),
+                );
+                if !report.missing_families.is_empty() {
+                    msg.push_str(&format!(
+                        " Skipped {} not installed locally.",
+                        report.missing_families.len()
+                    ));
+                }
+                self.notify(ToastNotice::info(msg));
+            }
+            Err(err) => {
+                let msg = format!("Could not export '{title}': {err}");
+                self.notify(ToastNotice::warning(msg));
+            }
+        }
+    }
+}

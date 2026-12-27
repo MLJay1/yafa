@@ -1,0 +1,158 @@
+//! Preferences and the window.
+
+use std::path::PathBuf;
+
+use yafa_core::{NerdFontVariant, WindowGeometry};
+use yafa_sources::CacheStats;
+
+use super::{AppEffect, AppState, LoadStatus, MAX_SCALE_FACTOR, SyncScope, ToastNotice};
+use crate::installs::InstallJob;
+
+impl AppState {
+    pub(super) fn toggle_nerd_font_extra(
+        &mut self,
+        variant: NerdFontVariant,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let extras = &mut self.yafa_state.preferences.nerd_font_extras;
+        if !extras.remove(&variant) {
+            extras.insert(variant);
+        }
+        effects.push(AppEffect::SaveStateOnly);
+    }
+
+    pub(super) fn toggle_provider(&mut self, provider_id: String, effects: &mut Vec<AppEffect>) {
+        let was_disabled = self
+            .yafa_state
+            .preferences
+            .disabled_providers
+            .remove(&provider_id);
+        if !was_disabled {
+            self.yafa_state
+                .preferences
+                .disabled_providers
+                .insert(provider_id.clone());
+        }
+        self.rebuild_filtered_cards();
+        effects.push(AppEffect::SaveStateOnly);
+        // If the user just enabled a provider with zero cached entries, trigger a sync so
+        // its catalog populates automatically without needing a manual Refresh click.
+        if was_disabled
+            && self.catalog_status != LoadStatus::Loading
+            && self.cached_count_for_provider(&provider_id) == 0
+            && !self.is_syncing_catalog
+        {
+            self.is_syncing_catalog = true;
+            self.status_banner = Some("Syncing newly enabled provider…".to_string());
+            effects.push(AppEffect::SyncCatalog(SyncScope::Outdated));
+        }
+        effects.extend(self.schedule_visible_renders());
+    }
+
+    pub(super) fn window_resized(&mut self, width: u32, height: u32, effects: &mut Vec<AppEffect>) {
+        if width >= 640 && height >= 480 {
+            let mut geom = self.window_geometry.unwrap_or(WindowGeometry {
+                width,
+                height,
+                x: None,
+                y: None,
+            });
+            geom.width = width;
+            geom.height = height;
+            self.window_geometry = Some(geom);
+            effects.push(AppEffect::SaveWindowGeometry(geom));
+        }
+    }
+
+    pub(super) fn scale_factor_changed(&mut self, scale: f32, effects: &mut Vec<AppEffect>) {
+        let scale = scale.clamp(1.0, MAX_SCALE_FACTOR);
+        if scale != self.scale_factor {
+            self.scale_factor = scale;
+            effects.extend(self.render_everything_again());
+        }
+    }
+
+    pub(super) fn window_moved(&mut self, x: i32, y: i32, effects: &mut Vec<AppEffect>) {
+        if let Some(mut geom) = self.window_geometry {
+            geom.x = Some(x);
+            geom.y = Some(y);
+            self.window_geometry = Some(geom);
+            effects.push(AppEffect::SaveWindowGeometry(geom));
+        } else {
+            let geom = WindowGeometry {
+                width: 1320,
+                height: 860,
+                x: Some(x),
+                y: Some(y),
+            };
+            self.window_geometry = Some(geom);
+            effects.push(AppEffect::SaveWindowGeometry(geom));
+        }
+    }
+
+    pub(super) fn toggle_edit_previews(&mut self, effects: &mut Vec<AppEffect>) {
+        let edit = &mut self.yafa_state.preferences.edit_previews;
+        *edit = !*edit;
+        if !*edit {
+            self.active_preview = None;
+        }
+        effects.push(AppEffect::SaveStateOnly);
+    }
+
+    pub(super) fn set_preview_cache_cap_mb(&mut self, cap_mb: u64, effects: &mut Vec<AppEffect>) {
+        let clamped = cap_mb.clamp(50, 2048);
+        if self.yafa_state.preferences.preview_cache_max_mb != clamped {
+            self.yafa_state.preferences.preview_cache_max_mb = clamped;
+            effects.push(AppEffect::SaveStateOnly);
+        }
+    }
+
+    pub(super) fn preview_cache_cleared(&mut self, result: Result<CacheStats, String>) {
+        match result {
+            Ok(freed) => {
+                self.preview_cache_stats = Some(CacheStats::default());
+                let mb = freed.total_bytes as f64 / (1024.0 * 1024.0);
+                let msg = if freed.file_count == 0 {
+                    "Preview cache is already empty.".to_string()
+                } else {
+                    format!(
+                        "Cleared {mb:.1} MB ({} cached preview{}) from disk.",
+                        freed.file_count,
+                        if freed.file_count == 1 { "" } else { "s" }
+                    )
+                };
+                self.notify(ToastNotice::info(msg));
+            }
+            Err(err) => {
+                let msg = format!("Could not clear preview cache: {err}");
+                self.notify(ToastNotice::warning(msg));
+            }
+        }
+    }
+
+    pub(super) fn new_library_folder_picked(
+        &mut self,
+        new_root: PathBuf,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if self
+            .paths
+            .as_ref()
+            .is_some_and(|current| current.root == new_root)
+        {
+            return;
+        }
+        if self.installs.iter().any(InstallJob::is_running) {
+            self.notify(ToastNotice::warning(
+                "Fonts are still being installed. Wait for them or cancel them first.",
+            ));
+            return;
+        }
+        self.show_settings = false;
+        self.installs.clear();
+        self.leave_library();
+        self.switching_to = Some(new_root.clone());
+        self.status_banner = Some("Switching library folder…".to_string());
+        effects.push(AppEffect::BootstrapLibrary(new_root));
+    }
+}

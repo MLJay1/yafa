@@ -1,0 +1,437 @@
+//! The overview of a single font.
+
+use std::collections::BTreeMap;
+
+use yafa_core::AxisInfo;
+use yafa_render::{FontInspection, TextCoverage};
+
+use super::{
+    AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DrawerState, FontCardItem,
+    NavView, PreviewFont, SpecimenBitmap, default_style_index, local_style_options,
+    online_style_options,
+};
+
+impl AppState {
+    pub(super) fn drawer_render_effect(&self) -> Option<AppEffect> {
+        let drawer = self.drawer.as_ref()?;
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
+        let (fg, bg) = self.canvas_theme.colors();
+        let text = if drawer.modal_text.trim().is_empty() {
+            drawer.name.clone()
+        } else {
+            drawer.modal_text.clone()
+        };
+        Some(AppEffect::RenderDrawerSpecimen {
+            slug: drawer.slug.clone(),
+            font,
+            text,
+            font_size_px: drawer.modal_size_px.clamp(12.0, 120.0),
+            letter_spacing_em: drawer.letter_spacing_em,
+            line_height: drawer.line_height,
+            wrap_width_px: drawer.paragraph_mode.then_some(760),
+            variations: drawer.variations(),
+            features: drawer.features(),
+            foreground: fg,
+            background: bg,
+        })
+    }
+
+    pub(super) fn drawer_coverage_effect(&self) -> Option<AppEffect> {
+        let drawer = self.drawer.as_ref()?;
+        if drawer.coverage_input.trim().is_empty() {
+            return None;
+        }
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
+        Some(AppEffect::CheckTextCoverage {
+            font,
+            text: drawer.coverage_input.clone(),
+        })
+    }
+
+    pub(super) fn drawer_glyph_render_effect(&self) -> Option<AppEffect> {
+        let drawer = self.drawer.as_ref()?;
+        let inspection = drawer.inspection.as_ref()?;
+        let group = inspection.charset_groups.get(drawer.selected_charset_idx)?;
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
+        let (fg, bg) = self.canvas_theme.colors();
+        Some(AppEffect::RenderGlyphSpecimen {
+            slug: drawer.slug.clone(),
+            font,
+            text: group.sample.clone(),
+            font_size_px: 28.0,
+            variations: drawer.variations(),
+            features: drawer.features(),
+            foreground: fg,
+            background: bg,
+        })
+    }
+
+    pub(super) fn drawer_inspect_effect(&self) -> Option<AppEffect> {
+        let drawer = self.drawer.as_ref()?;
+        let font = drawer
+            .font()
+            .filter(|font| !self.failed_previews.contains(font))?;
+        Some(AppEffect::InspectFont {
+            slug: drawer.slug.clone(),
+            font,
+        })
+    }
+
+    /// Refreshes the overview of a font whose files were just installed or changed.
+    pub(super) fn refresh_drawer_files(&mut self, effects: &mut Vec<AppEffect>) {
+        let Some(drawer) = &mut self.drawer else {
+            return;
+        };
+        let Some(files) = self
+            .local_files_by_family
+            .get(&drawer.slug)
+            .filter(|files| !files.is_empty())
+        else {
+            return;
+        };
+        drawer.is_installed = true;
+        drawer.files = files.clone();
+        drawer.license_text = self.license_texts.get(&drawer.slug).cloned();
+        drawer.local_preview_path = self.local_preview_files.get(&drawer.slug).cloned();
+        let Some(paths) = &self.paths else {
+            return;
+        };
+        let previous = drawer.font();
+        drawer.styles = local_style_options(files, paths);
+        drawer.selected_style_idx = drawer
+            .selected_style_idx
+            .min(drawer.styles.len().saturating_sub(1));
+        // The preview now comes from the installed file instead of the online one.
+        if drawer.font() != previous {
+            drawer.selected_style_idx = default_style_index(&drawer.styles);
+            drawer.reset_for_new_font();
+            effects.extend(self.drawer_render_effect());
+            effects.extend(self.drawer_inspect_effect());
+        }
+    }
+
+    pub(super) fn drawer_specimen_rendered(&mut self, font: PreviewFont, bitmap: SpecimenBitmap) {
+        if let Some(drawer) = &mut self.drawer
+            && drawer.font() == Some(font)
+        {
+            drawer.specimen_bitmap = Some(bitmap);
+        }
+    }
+
+    pub(super) fn glyph_specimen_rendered(&mut self, font: PreviewFont, bitmap: SpecimenBitmap) {
+        if let Some(drawer) = &mut self.drawer
+            && drawer.font() == Some(font)
+        {
+            drawer.glyph_specimen_bitmap = Some(bitmap);
+        }
+    }
+
+    pub(super) fn font_inspected(
+        &mut self,
+        font: PreviewFont,
+        inspection: FontInspection,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if let Some(drawer) = &mut self.drawer
+            && drawer.font() == Some(font)
+        {
+            // Augment axes if the catalog JSON didn't include them (e.g., Fontsource or local).
+            if drawer.axes.is_empty() && !inspection.axes.is_empty() {
+                drawer.axes = inspection
+                    .axes
+                    .iter()
+                    .map(|a| AxisInfo {
+                        tag: a.tag.clone(),
+                        name: a.name.clone(),
+                        min_value: a.min_value,
+                        default_value: a.default_value,
+                        max_value: a.max_value,
+                    })
+                    .collect();
+                for ax in &drawer.axes {
+                    drawer
+                        .axis_values
+                        .entry(ax.tag.clone())
+                        .or_insert(ax.default_value);
+                }
+            }
+            for feat in &inspection.features {
+                drawer
+                    .feature_overrides
+                    .entry(feat.tag.clone())
+                    .or_insert(feat.default_enabled);
+            }
+            drawer.selected_charset_idx = 0;
+            drawer.inspection = Some(inspection);
+        }
+        effects.extend(self.drawer_glyph_render_effect());
+    }
+
+    pub(super) fn open_drawer(&mut self, id_or_slug: String, effects: &mut Vec<AppEffect>) {
+        let found = self
+            .cached_cards
+            .iter()
+            .find(|c| c.id == id_or_slug)
+            .or_else(|| self.cached_cards.iter().find(|c| c.slug == id_or_slug))
+            .map(|card| FontCardItem::clone(card));
+        if let Some(card) = found {
+            self.show_settings = false;
+            let mut axis_values = BTreeMap::new();
+            for axis in &card.axes {
+                axis_values.insert(axis.tag.clone(), axis.default_value);
+            }
+            let mut offers = Vec::new();
+            if let Some(primary) = card.primary_offer.clone() {
+                offers.push(primary);
+            }
+            offers.extend(card.alternative_sources.clone());
+
+            let files = if card.source_view == NavView::System {
+                Vec::new()
+            } else {
+                self.local_files_by_family
+                    .get(&card.slug)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let is_installed = !files.is_empty();
+            let license_text = if card.source_view == NavView::System {
+                None
+            } else {
+                self.license_texts.get(&card.slug).cloned()
+            };
+            let styles = self.build_style_options(&card);
+            let default_style_idx = default_style_index(&styles);
+            let shows_variable_font = styles
+                .get(default_style_idx)
+                .is_some_and(|style| style.is_variable);
+
+            // Inherit inline preview text if opening from an active inline preview!
+            let modal_text = self
+                .active_preview
+                .as_ref()
+                .filter(|p| p.slug == card.slug && !p.text.trim().is_empty())
+                .map(|p| p.text.clone())
+                .unwrap_or_else(|| self.display_text_for_card(&card.name));
+
+            let initial_bmp = self.specimens.get(&card.id).map(|s| s.bitmap.clone());
+
+            self.drawer = Some(DrawerState {
+                slug: card.slug,
+                name: card.name,
+                designer: card.designer,
+                foundry: card.foundry,
+                source_name: card.source_name,
+                source_url: card.source_url,
+                source_view: card.source_view,
+                system_origin: card.system_origin,
+                license: card.license,
+                is_installed,
+                modal_text,
+                modal_size_px: (self.font_size_px + 12.0).clamp(28.0, 96.0),
+                paragraph_mode: false,
+                letter_spacing_em: 0.0,
+                line_height: 1.4,
+                coverage_input: String::new(),
+                coverage_result: None,
+                axes: card.axes,
+                axis_values,
+                files,
+                styles,
+                selected_style_idx: default_style_idx,
+                local_preview_path: card.local_preview_path,
+                online_preview_url: card.online_preview_url,
+                selected_source_idx: 0,
+                offers,
+                license_text,
+                custom_tag_input: String::new(),
+                inspection: None,
+                feature_overrides: BTreeMap::new(),
+                selected_charset_idx: 0,
+                specimen_bitmap: initial_bmp,
+                glyph_specimen_bitmap: None,
+            });
+            if let Some(drawer) = &mut self.drawer {
+                if !shows_variable_font {
+                    drawer.axes.clear();
+                    drawer.axis_values.clear();
+                }
+                if let Some(font) = drawer.font() {
+                    self.failed_previews.remove(&font);
+                }
+            }
+
+            effects.extend(self.drawer_render_effect());
+            effects.extend(self.drawer_inspect_effect());
+        }
+    }
+
+    pub(super) fn set_modal_paragraph_mode(&mut self, enabled: bool, effects: &mut Vec<AppEffect>) {
+        if let Some(drawer) = &mut self.drawer
+            && drawer.paragraph_mode != enabled
+        {
+            drawer.paragraph_mode = enabled;
+            if enabled {
+                if drawer.modal_text.trim().is_empty()
+                    || drawer.modal_text == drawer.name
+                    || drawer.modal_text == DEFAULT_HEADLINE_TEXT
+                {
+                    drawer.modal_text = DEFAULT_PARAGRAPH_TEXT.to_string();
+                }
+                if drawer.modal_size_px > 32.0 {
+                    drawer.modal_size_px = 20.0;
+                }
+            } else {
+                if drawer.modal_text == DEFAULT_PARAGRAPH_TEXT {
+                    drawer.modal_text = drawer.name.clone();
+                }
+                if drawer.modal_size_px < 28.0 {
+                    drawer.modal_size_px = 56.0;
+                }
+            }
+        }
+        effects.extend(self.drawer_render_effect());
+    }
+
+    pub(super) fn modal_coverage_input_changed(
+        &mut self,
+        val: String,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if let Some(drawer) = &mut self.drawer {
+            drawer.coverage_input = val;
+            if drawer.coverage_input.trim().is_empty() {
+                drawer.coverage_result = None;
+            }
+        }
+        effects.extend(self.drawer_coverage_effect());
+    }
+
+    pub(super) fn text_coverage_checked(
+        &mut self,
+        font: PreviewFont,
+        text: String,
+        coverage: TextCoverage,
+    ) {
+        if let Some(drawer) = &mut self.drawer
+            && drawer.font().as_ref() == Some(&font)
+            && drawer.coverage_input == text
+        {
+            drawer.coverage_result = Some(coverage);
+        }
+    }
+
+    pub(super) fn select_modal_style(&mut self, idx: usize, effects: &mut Vec<AppEffect>) {
+        if let Some(drawer) = &mut self.drawer
+            && idx < drawer.styles.len()
+        {
+            drawer.selected_style_idx = idx;
+            drawer.reset_for_new_font();
+            if let Some(font) = drawer.font() {
+                self.failed_previews.remove(&font);
+            }
+        }
+        effects.extend(self.drawer_render_effect());
+        effects.extend(self.drawer_inspect_effect());
+        effects.extend(self.drawer_coverage_effect());
+    }
+
+    pub(super) fn toggle_open_type_feature(&mut self, tag: String, effects: &mut Vec<AppEffect>) {
+        if let Some(drawer) = &mut self.drawer {
+            let current = drawer.feature_overrides.get(&tag).copied().unwrap_or(false);
+            drawer.feature_overrides.insert(tag, !current);
+        }
+        effects.extend(self.drawer_render_effect());
+        effects.extend(self.drawer_glyph_render_effect());
+    }
+
+    pub(super) fn axis_changed(&mut self, tag: String, value: f32, effects: &mut Vec<AppEffect>) {
+        if let Some(drawer) = &mut self.drawer {
+            drawer.axis_values.insert(tag, value);
+        }
+        effects.extend(self.drawer_render_effect());
+        effects.extend(self.drawer_glyph_render_effect());
+    }
+
+    pub(super) fn reset_axes(&mut self, effects: &mut Vec<AppEffect>) {
+        if let Some(drawer) = &mut self.drawer {
+            for axis in &drawer.axes {
+                drawer
+                    .axis_values
+                    .insert(axis.tag.clone(), axis.default_value);
+            }
+        }
+        effects.extend(self.drawer_render_effect());
+        effects.extend(self.drawer_glyph_render_effect());
+    }
+
+    pub(super) fn toggle_collection_membership(
+        &mut self,
+        collection: String,
+        slug: String,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let set = self.yafa_state.collections.entry(collection).or_default();
+        if !set.remove(&slug) {
+            set.insert(slug);
+        }
+        self.update_cards(effects);
+        effects.push(AppEffect::SaveStateOnly);
+    }
+
+    pub(super) fn add_custom_tag(&mut self, effects: &mut Vec<AppEffect>) {
+        if let Some(drawer) = &mut self.drawer {
+            let raw = drawer.custom_tag_input.trim().to_string();
+            if !raw.is_empty() {
+                self.yafa_state.add_custom_tag(&drawer.slug, &raw);
+                drawer.custom_tag_input.clear();
+                self.update_cards(effects);
+                effects.push(AppEffect::SaveStateOnly);
+            }
+        }
+    }
+
+    pub(super) fn select_source_offer(&mut self, idx: usize, effects: &mut Vec<AppEffect>) {
+        if let Some(drawer) = &mut self.drawer
+            && let Some(offer) = drawer.offers.get(idx).cloned()
+        {
+            drawer.selected_source_idx = idx;
+            drawer.source_name = offer.provider.display_name().to_string();
+            drawer.source_url = offer.homepage_url.clone();
+            drawer.online_preview_url = offer.preview_font_url.clone();
+            if !drawer.is_installed {
+                drawer.license = offer.license;
+                drawer.styles = online_style_options(&offer);
+                drawer.selected_style_idx = default_style_index(&drawer.styles);
+                drawer.reset_for_new_font();
+            }
+        }
+        effects.extend(self.drawer_render_effect());
+        effects.extend(self.drawer_inspect_effect());
+    }
+
+    pub(super) fn reveal_in_folder(&mut self, slug: String, effects: &mut Vec<AppEffect>) {
+        // Select the active/preview font file inside the family folder when available.
+        let file_target = self
+            .drawer
+            .as_ref()
+            .filter(|d| d.slug == slug)
+            .and_then(DrawerState::local_font_path)
+            .or_else(|| self.local_preview_files.get(&slug).cloned())
+            .filter(|p| p.exists());
+        if let Some(file_path) = file_target {
+            effects.push(AppEffect::RevealFolder(file_path));
+        } else if let Some(paths) = &self.paths {
+            let fam_dir = paths.family_dir(&slug);
+            if fam_dir.exists() {
+                effects.push(AppEffect::RevealFolder(fam_dir));
+            }
+        }
+    }
+}

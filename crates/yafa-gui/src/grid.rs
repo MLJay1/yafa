@@ -6,7 +6,7 @@ use std::fmt;
 use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Id, button, column, container, image, mouse_area, pick_list, row, slider, space, text,
+    Id, button, column, container, mouse_area, pick_list, row, slider, space, text,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::LicenseKind;
@@ -26,15 +26,16 @@ use crate::theme::{
     cream_slider_style, dropdown_style, menu_style, transparent_btn_style,
 };
 use crate::widgets::{
-    horizontal, preview_note, slim_scrollable, specimen_image, truncate_label, view_toggle_switch,
+    Picture, horizontal, preview_note, slim_scrollable, specimen_image, truncate_label,
+    view_toggle_switch,
 };
 
 pub(crate) fn view_grid<'a>(
     state: &'a AppState,
     scrollable_id: &Id,
     card_preview_input_id: &Id,
-    card_handles: &'a HashMap<String, image::Handle>,
-    card_preview_handle: Option<&'a image::Handle>,
+    card_handles: &'a HashMap<String, Picture>,
+    card_preview_handle: Option<&'a Picture>,
 ) -> Element<'a, Message> {
     let cards = state.filtered_cards();
     if cards.is_empty()
@@ -301,7 +302,7 @@ fn favorite_and_compare<'a>(
 fn view_specimen<'a>(
     state: &'a AppState,
     card: &'a FontCardItem,
-    handle: Option<&'a image::Handle>,
+    handle: Option<&'a Picture>,
     look: CardLook,
 ) -> Element<'a, Message> {
     let alignment = state.yafa_state.preferences.preview_alignment;
@@ -362,7 +363,7 @@ fn view_specimen<'a>(
 fn view_card<'a>(
     state: &'a AppState,
     card: &'a FontCardItem,
-    handle: Option<&'a image::Handle>,
+    handle: Option<&'a Picture>,
     look: CardLook,
 ) -> Element<'a, Message> {
     let (max_title_chars, max_foundry_chars, view_label) = match state.grid_columns {
@@ -507,7 +508,7 @@ fn build_card_action<'a>(
 fn view_compact_row<'a>(
     state: &'a AppState,
     card: &'a FontCardItem,
-    handle: Option<&'a image::Handle>,
+    handle: Option<&'a Picture>,
     look: CardLook,
 ) -> Element<'a, Message> {
     let name = row![
@@ -568,7 +569,7 @@ fn compact_frame<'a>(
 fn view_editor<'a>(
     state: &'a AppState,
     preview: &'a CardPreviewState,
-    line: Option<(&'a RenderedText, &'a image::Handle)>,
+    line: Option<(&'a RenderedText, &'a Picture)>,
     input_id: &Id,
     look: CardLook,
 ) -> Element<'a, Message> {

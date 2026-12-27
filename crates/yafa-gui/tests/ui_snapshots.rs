@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use iced::advanced::widget::operation::{focusable, text_input};
 use iced::keyboard::{self, Modifiers, key};
-use iced::widget::{Id, image};
+use iced::widget::Id;
 use iced::{Color, Event, Font, Pixels, Point, Size, window};
 use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::core::{clipboard, mouse};
@@ -27,8 +27,9 @@ use yafa_core::{
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
 use yafa_gui::{
-    AppEffect, AppState, InstallEnd, LoadStatus, Message, NavView, PendingCollision, PreviewFont,
-    ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction, apply_message,
+    AppEffect, AppState, InstallEnd, LoadStatus, Message, NavView, PendingCollision, Picture,
+    PreviewFont, ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction,
+    apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -48,16 +49,13 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn to_bitmap(specimen: &RenderedSpecimen) -> SpecimenBitmap {
+fn to_bitmap(specimen: &RenderedSpecimen, scale: f32) -> SpecimenBitmap {
     SpecimenBitmap {
         width: specimen.width,
         height: specimen.height,
         rgba: specimen.rgba.clone(),
+        scale,
     }
-}
-
-fn to_handle(bitmap: &SpecimenBitmap) -> image::Handle {
-    image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba.clone())
 }
 
 fn request(path: &Path, text: &str, size_px: f32) -> RenderRequest {
@@ -66,18 +64,20 @@ fn request(path: &Path, text: &str, size_px: f32) -> RenderRequest {
 
 /// What the runtime prepares for the view.
 struct Handles {
-    cards: HashMap<String, image::Handle>,
-    card_preview: Option<image::Handle>,
-    drawer: Option<image::Handle>,
-    glyph: Option<image::Handle>,
-    compare: HashMap<String, image::Handle>,
+    cards: HashMap<String, Picture>,
+    card_preview: Option<Picture>,
+    drawer: Option<Picture>,
+    glyph: Option<Picture>,
+    compare: HashMap<String, Picture>,
 }
 
 impl Handles {
     fn of(state: &AppState, fonts: &FontRenderer) -> Self {
         let render = |path: &Path, request: RenderRequest| {
+            let scale = state.scale_factor;
+            let request = request.scaled(scale);
             let specimen = fonts.render_from_path(path, &request).ok()?;
-            Some(to_handle(&to_bitmap(&specimen)))
+            Some(Picture::new(&to_bitmap(&specimen, scale)))
         };
         let mut cards = HashMap::new();
         let (fg, bg) = state.canvas_theme.card_colors();
@@ -118,13 +118,13 @@ impl Handles {
 
         let compared = state.compare_items.iter();
         let compare = compared
-            .filter_map(|item| Some((item.card_id.clone(), to_handle(item.bitmap.as_ref()?))))
+            .filter_map(|item| Some((item.card_id.clone(), Picture::new(item.bitmap.as_ref()?))))
             .collect();
 
         let edited = state.active_preview.as_ref();
         Self {
             cards,
-            card_preview: edited.and_then(|p| Some(to_handle(&p.rendered.as_ref()?.bitmap))),
+            card_preview: edited.and_then(|p| Some(Picture::new(&p.rendered.as_ref()?.bitmap))),
             drawer: drawer_handle,
             glyph,
             compare,
@@ -181,6 +181,11 @@ impl Lab {
         self.cache = user_interface::Cache::new();
         self.cursor = mouse::Cursor::Unavailable;
         self.scale = 1.0;
+    }
+
+    fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
+        self.send(Message::ScaleFactorChanged(scale));
     }
 
     fn with_ui<T>(
@@ -250,18 +255,21 @@ impl Lab {
             .with_variations(variations.clone())
             .with_max_width(Some(*max_width_px))
             .with_colors(*foreground, *background)
-            .with_padding(6);
+            .with_padding(6)
+            .scaled(self.state.scale_factor);
         // The library folder of the demo doesn't exist.
         let demo_file = fixture_path("OpenSans-VF.ttf");
         let file = if path.exists() { path } else { &demo_file };
         let specimen = self.fonts.render_from_path(file, &request).unwrap();
+        let scale = self.state.scale_factor;
+        let stops = specimen.caret_stops.iter();
         self.send(Message::CardPreviewRendered {
             card_id: card_id.clone(),
             font: PreviewFont::Local(path.clone()),
             rendered: RenderedText {
                 text: text.clone(),
-                bitmap: to_bitmap(&specimen),
-                caret_stops: specimen.caret_stops.clone(),
+                bitmap: to_bitmap(&specimen, self.state.scale_factor),
+                caret_stops: stops.map(|stop| stop / scale).collect(),
             },
         });
     }
@@ -288,12 +296,13 @@ impl Lab {
             .with_wrap_width(*wrap_width_px)
             .with_max_width(Some(*max_width_px))
             .with_colors(*foreground, *background)
-            .with_padding(10);
+            .with_padding(10)
+            .scaled(self.state.scale_factor);
         let specimen = self.fonts.render_from_path(path, &request).unwrap();
         self.send(Message::CompareSpecimenRendered {
             card_id: card_id.clone(),
             font: PreviewFont::Local(path.clone()),
-            bitmap: to_bitmap(&specimen),
+            bitmap: to_bitmap(&specimen, self.state.scale_factor),
         });
     }
 
@@ -761,7 +770,17 @@ async fn a_double_click_on_a_name_opens_the_overview() {
 
 #[tokio::test]
 async fn text_is_edited_in_the_preview_itself() {
+    edit_text_in_a_preview(1.0).await;
+}
+
+#[tokio::test]
+async fn text_is_edited_in_the_same_places_on_a_sharp_display() {
+    edit_text_in_a_preview(1.75).await;
+}
+
+async fn edit_text_in_a_preview(scale: f32) {
     let mut lab = library_lab().await;
+    lab.set_scale(scale);
     lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
     assert_eq!(lab.edited_text(), Some("JetBrains Mono"));
 
@@ -881,7 +900,7 @@ async fn snapshots_of_the_overview() {
     });
     lab.capture("04_overview_modal.png");
     // Thin lines are most likely to go wrong at 125 %.
-    lab.scale = 1.25;
+    lab.set_scale(1.25);
     lab.move_to(660.0, 700.0);
     lab.scroll(420.0);
     lab.capture("16_overview_scrolled.png");
@@ -1055,7 +1074,7 @@ async fn snapshots_of_the_settings() {
     });
     lab.send(Message::ToggleSettings);
     lab.capture("24_settings_cache_and_sync.png");
-    lab.scale = 1.25;
+    lab.set_scale(1.25);
     lab.move_to(660.0, 500.0);
     lab.scroll(2000.0);
     lab.capture("25_settings_scrolled.png");
@@ -1072,7 +1091,7 @@ async fn snapshots_of_selections() {
     lab.click(THIRD_NAME.0, THIRD_NAME.1);
     lab.hold(Modifiers::empty());
     lab.capture("27_selection_bar.png");
-    lab.scale = 1.25;
+    lab.set_scale(1.25);
     lab.send(Message::ToggleCanvasTheme);
     lab.capture("28_selection_light_canvas.png");
     lab.send(Message::ToggleCanvasTheme);
@@ -1097,6 +1116,27 @@ async fn snapshots_of_selections() {
     lab.show(build_online_state());
     lab.send(Message::SelectAllCards);
     lab.capture("31_selection_online.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_on_a_sharp_display() {
+    let mut lab = library_lab().await;
+    lab.set_scale(2.0);
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    lab.type_text("Hamburgefonstiv");
+    lab.capture("41_editing_at_200_percent.png");
+
+    // Without spaces, lines end between two characters.
+    lab.set_scale(1.0);
+    lab.send(Message::CloseCardPreview);
+    lab.send(Message::OpenDrawer("local:lato".into()));
+    lab.send(Message::SetModalParagraphMode(true));
+    lab.send(Message::ModalTextChanged(
+        "Donaudampfschifffahrtsgesellschaftskapitänsmützenhalterung ohne Leerzeichen".into(),
+    ));
+    lab.send(Message::ModalFontSizeChanged(44.0));
+    lab.capture("42_long_word_in_a_paragraph.png");
 }
 
 #[tokio::test]
@@ -1126,6 +1166,6 @@ async fn snapshots_of_editing() {
     lab.send(Message::SetPreviewAlignment(PreviewAlignment::Right));
     lab.send(Message::SetGridColumns(3));
     lab.send(Message::ActivateCardPreview("local:lato".into()));
-    lab.scale = 1.25;
+    lab.set_scale(1.25);
     lab.capture("37_right_aligned_three_columns.png");
 }

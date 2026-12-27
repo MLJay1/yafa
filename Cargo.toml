@@ -21,6 +21,7 @@ yafa-render = { path = "crates/yafa-render" }
 skrifa = "0.50.0"
 rustybuzz = "0.20.1"
 zeno = "0.3.3"
+unicode-linebreak = "0.1.5"
 png = "0.18.1"
 bytes = "1.12.2"
 rusqlite = { version = "0.44.0", default-features = false, features = ["cache", "bundled"] }

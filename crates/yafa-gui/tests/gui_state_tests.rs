@@ -6,8 +6,8 @@ use yafa_core::{
     IndexedFontFile, LicenseKind, YafaPaths,
 };
 use yafa_gui::{
-    AppEffect, AppState, CanvasTheme, CatalogSyncResult, InstallEnd, InstallOutcome, InstallStatus,
-    Message, NavView, PreviewFont, ProviderFailure, SamplePreset, Screen, SortOrder,
+    AppEffect, AppState, CanvasTheme, CardSpecimen, CatalogSyncResult, InstallEnd, InstallOutcome,
+    InstallStatus, Message, NavView, PreviewFont, ProviderFailure, SamplePreset, Screen, SortOrder,
     SpecimenBitmap, SyncScope, SystemOriginFilter, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
@@ -302,6 +302,7 @@ fn stale_while_revalidate_resize_and_dynamic_grid_virtualization() {
                 width: 40,
                 height: 20,
                 rgba: vec![255; 40 * 20 * 4].into(),
+                scale: 1.0,
             },
         },
     );
@@ -1018,6 +1019,7 @@ fn only_the_variable_style_gets_sliders_and_counts_exclude_it() {
                 width: 1,
                 height: 1,
                 rgba: vec![9; 4].into(),
+                scale: 1.0,
             },
         },
     );
@@ -1377,4 +1379,62 @@ fn phase_5_paragraph_mode_compare_export_and_settings_diagnostics() {
             r"D:\Fonts\YafaFonts"
         )))
     );
+}
+
+#[test]
+fn another_display_scale_renders_everything_visible_again() {
+    let mut state = sample_workspace();
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    let renders_cards = |effects: &[AppEffect]| {
+        effects
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::RenderCardSpecimen { .. }))
+    };
+
+    let effects = apply_message(&mut state, Message::ScaleFactorChanged(1.5));
+    assert!(renders_cards(&effects));
+    assert_eq!(state.scale_factor, 1.5);
+    let effects = apply_message(&mut state, Message::ScaleFactorChanged(1.5));
+    assert!(effects.is_empty());
+
+    // Smaller images would look worse, much larger ones only take memory.
+    apply_message(&mut state, Message::ScaleFactorChanged(0.75));
+    assert_eq!(state.scale_factor, 1.0);
+    apply_message(&mut state, Message::ScaleFactorChanged(8.0));
+    assert_eq!(state.scale_factor, 3.0);
+}
+
+#[test]
+fn large_card_images_are_dropped_earlier_but_never_the_visible_ones() {
+    let mut state = sample_workspace();
+    let megabyte = bytes::Bytes::from(vec![0; 1024 * 1024]);
+    let add = |state: &mut AppState, count: u64| {
+        for n in 0..count {
+            let bitmap = SpecimenBitmap {
+                width: 512,
+                height: 512,
+                rgba: megabyte.clone(),
+                scale: 2.0,
+            };
+            let specimen = CardSpecimen {
+                epoch: 1,
+                last_used: n,
+                bitmap,
+            };
+            state.specimens.insert(format!("card-{n:03}"), specimen);
+        }
+    };
+    add(&mut state, 90);
+    assert!(state.prune_old_specimens().is_empty());
+
+    add(&mut state, 200);
+    let evicted = state.prune_old_specimens();
+    assert_eq!((evicted.len(), state.specimens.len()), (104, 96));
+    assert_eq!(evicted[0], "card-000");
+
+    for specimen in state.specimens.values_mut() {
+        specimen.bitmap.rgba = bytes::Bytes::from(vec![0; 2 * 1024 * 1024]);
+    }
+    state.prune_old_specimens();
+    assert_eq!(state.specimens.len(), 80);
 }

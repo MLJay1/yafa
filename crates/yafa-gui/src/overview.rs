@@ -2,7 +2,7 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, row, slider, space, text, text_input,
+    button, column, container, mouse_area, opaque, row, slider, space, text, text_input,
 };
 use iced::{Alignment, Background, Element, Length};
 use yafa_core::{ActiveMode, ActiveSelection, LicenseKind, PreviewAlignment};
@@ -15,7 +15,7 @@ use crate::theme::{
     ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
 };
 use crate::widgets::{
-    horizontal, modal, modal_panel, preview_note, section_divider, specimen_image,
+    Picture, horizontal, modal, modal_panel, preview_note, section_divider, specimen_image,
     view_toggle_switch,
 };
 
@@ -24,8 +24,8 @@ use crate::widgets::{
 pub(crate) fn view_overview_modal<'a>(
     state: &'a AppState,
     drawer: &'a DrawerState,
-    drawer_handle: Option<&'a image::Handle>,
-    glyph_handle: Option<&'a image::Handle>,
+    drawer_handle: Option<&'a Picture>,
+    glyph_handle: Option<&'a Picture>,
 ) -> Element<'a, Message> {
     let is_fav = state.yafa_state.favorites.contains(&drawer.slug);
     let is_active = state.yafa_state.active.contains_key(&drawer.slug);
@@ -281,6 +281,7 @@ pub(crate) fn view_overview_modal<'a>(
         } else {
             text(&drawer.modal_text)
                 .size(drawer.modal_size_px.clamp(14.0, 64.0))
+                .wrapping(Wrapping::WordOrGlyph)
                 .color(match state.canvas_theme {
                     CanvasTheme::Dark => TEXT_PRIMARY,
                     CanvasTheme::Light => INK_DARK,

@@ -1,0 +1,446 @@
+//! What can happen, and what the app is asked to do about it.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+
+use iced::{keyboard, window};
+use yafa_core::{
+    CollisionPolicy, ExportReport, FormatPreference, NerdFontVariant, PreviewAlignment,
+    WindowGeometry,
+};
+use yafa_os::SystemFontEntry;
+use yafa_render::{FontInspection, TextCoverage};
+use yafa_sources::{CacheStats, DownloadProgress, FontSourceOffer, MergedCatalogFamily};
+
+use super::{
+    CatalogSyncResult, LibrarySnapshot, NavView, PendingCollision, PreviewFont, RenderedText,
+    SamplePreset, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
+};
+use crate::installs::InstallEnd;
+use crate::library::{Recovery, UninstallReport};
+use crate::selection::BatchAction;
+
+/// Messages processed by the pure `apply_message` reducer.
+#[derive(Debug, Clone)]
+pub enum Message {
+    // Onboarding
+    OnboardingPathChanged(String),
+    PickFolderPressed,
+    FolderPicked(Option<PathBuf>),
+    ConfirmOnboarding,
+
+    // Navigation & filters
+    SelectView(NavView),
+    SetSystemOriginFilter(SystemOriginFilter),
+    ToggleFavoritesOnly,
+    SelectCollection(Option<String>),
+    NewCollectionInputChanged(String),
+    CreateCollection,
+    AskDeleteCollection(Option<String>),
+    DeleteCollection(String),
+    StartRenameCollection(String),
+    RenameCollectionInputChanged(String),
+    ConfirmRenameCollection,
+    CancelRenameCollection,
+    SetCollectionActive {
+        collection: String,
+        active: bool,
+    },
+    SearchChanged(String),
+    ClearSearch,
+    ToggleSearchExact,
+    ToggleTag(String),
+    ToggleCommercialSafe,
+    SelectSamplePreset(SamplePreset),
+    SampleTextChanged(String),
+    ClearSampleText,
+    FontSizeChanged(f32),
+    ToggleCanvasTheme,
+    SetSortOrder(SortOrder),
+    SetGridColumns(u8),
+    SetCompactList(bool),
+    ResetFilters,
+    ScrollToTop,
+    ToggleSettings,
+    ToggleActivateOnInstall,
+    SetFormatPreference(FormatPreference),
+    ToggleNerdFontExtra(NerdFontVariant),
+    ToggleProvider(String),
+    CardHoverEnter(String),
+    CardHoverExit(String),
+    EscapePressed,
+    FocusSearchShortcut,
+    FocusMove {
+        dx: i32,
+        dy: i32,
+    },
+    FocusOpenSelected,
+    FocusToggleActive,
+    DismissToast,
+    ToastExpired(ToastNotice),
+    TriggerUndo,
+
+    // Selecting several fonts and doing something with all of them
+    CardPressed(String),
+    CardDoubleClicked(String),
+    SelectAllCards,
+    ClearSelection,
+    ModifiersChanged(keyboard::Modifiers),
+    Batch(BatchAction),
+    DeletePressed,
+
+    // Uninstall, drag-and-drop, live inbox watcher & collision resolution
+    AskUninstallFamily {
+        slug: String,
+        name: String,
+    },
+    CancelConfirm,
+    AcceptConfirm,
+    FamiliesUninstalled(Result<(UninstallReport, Box<LibrarySnapshot>), String>),
+    DragFileHovered(bool),
+    FileDropped(PathBuf),
+    /// All files dropped together have arrived.
+    ImportDropped,
+    LibraryFilesChanged,
+    ResolveCollision {
+        policy: CollisionPolicy,
+        apply_to_all: bool,
+    },
+    DismissCollisions,
+    WindowResized {
+        width: u32,
+        height: u32,
+    },
+    WindowMoved {
+        x: i32,
+        y: i32,
+    },
+    WindowOpened(window::Id),
+    /// How many pixels the display shows per unit of length.
+    ScaleFactorChanged(f32),
+
+    // Inline Fontshare-style card live preview
+    ActivateCardPreview(String),
+    CloseCardPreview,
+    CardPreviewTextChanged(String),
+    CardPreviewWeightChanged(f32),
+    CardPreviewSelectStyle(usize),
+    CardPreviewApplyToAll,
+    CardPreviewReset,
+    CardPreviewRendered {
+        card_id: String,
+        font: PreviewFont,
+        rendered: RenderedText,
+    },
+
+    // Virtualization & render callbacks
+    ViewportScrolled {
+        offset_y: f32,
+        viewport_height: f32,
+    },
+    SpecimenRendered {
+        card_id: String,
+        epoch: u64,
+        bitmap: SpecimenBitmap,
+    },
+    SpecimenRenderFailed {
+        card_id: String,
+        epoch: u64,
+        font: PreviewFont,
+    },
+    /// The render was no longer needed by the time its turn came.
+    SpecimenRenderSkipped {
+        card_id: String,
+        epoch: u64,
+    },
+    PreviewFailed(PreviewFont),
+    DrawerSpecimenRendered {
+        font: PreviewFont,
+        bitmap: SpecimenBitmap,
+    },
+    GlyphSpecimenRendered {
+        font: PreviewFont,
+        bitmap: SpecimenBitmap,
+    },
+    FontInspected {
+        font: PreviewFont,
+        inspection: FontInspection,
+    },
+
+    // Actions & async results
+    ToggleFavorite(String),
+    InstallOnlineFamily(String),
+    InstallProgress {
+        slug: String,
+        progress: DownloadProgress,
+    },
+    InstallSaving(String),
+    InstallFinished {
+        slug: String,
+        end: InstallEnd,
+    },
+    CancelInstall(String),
+    CancelAllInstalls,
+    RetryInstall(String),
+    DismissInstall(String),
+    ToggleFamilyActive(String),
+    ToggleFileActive {
+        slug: String,
+        filename: String,
+    },
+    RefreshCatalogPressed,
+    CatalogSynced(Result<CatalogSyncResult, String>),
+    RetryFailedProviders,
+    DismissProviderFailures,
+    /// The library as it was indexed last time, shown while the folder is being checked.
+    LibraryIndexRead(Box<LibrarySnapshot>),
+    LibraryReloaded(Box<LibrarySnapshot>),
+    CatalogLoaded(Result<Vec<MergedCatalogFamily>, String>),
+    SystemFontsScanned(Vec<SystemFontEntry>),
+    /// All edits up to `revision` are in `yafa.toml`.
+    StateSaved {
+        revision: u64,
+        /// Why the OS fonts could not be updated, if so.
+        problem: Option<String>,
+    },
+    SyncFailed(String),
+
+    // Library problems & import notes
+    CheckLibraryAgain,
+    RestoreStateBackup,
+    AskStartFresh(bool),
+    StartFresh,
+    AcceptEmptyLibrary,
+    ToggleIssueDetails,
+    DismissIssues,
+    ForgetMissingFonts,
+
+    // Floating Font Overview modal
+    OpenDrawer(String),
+    CloseDrawer,
+    ModalTextChanged(String),
+    ModalFontSizeChanged(f32),
+    SetModalParagraphMode(bool),
+    ModalLetterSpacingChanged(f32),
+    ModalLineHeightChanged(f32),
+    ModalCoverageInputChanged(String),
+    TextCoverageChecked {
+        font: PreviewFont,
+        text: String,
+        coverage: TextCoverage,
+    },
+    SelectModalStyle(usize),
+    ToggleOpenTypeFeature(String),
+    SelectCharsetGroup(usize),
+    AxisChanged {
+        tag: String,
+        value: f32,
+    },
+    ResetAxes,
+    ToggleCollectionMembership {
+        collection: String,
+        slug: String,
+    },
+    CustomTagInputChanged(String),
+    AddCustomTag,
+    RemoveCustomTag {
+        slug: String,
+        tag: String,
+    },
+    SelectSourceOffer(usize),
+    RevealInFolder(String),
+    RevealPath(PathBuf),
+    OpenExternalUrl(String),
+
+    // Side-by-side comparison / pairing, collection export & settings diagnostics
+    ToggleCompareFont(String),
+    OpenCompareModal,
+    CloseCompareModal,
+    ClearCompareFonts,
+    SetComparePairingMode(bool),
+    SwapCompareOrder,
+    CompareHeadingTextChanged(String),
+    CompareBodyTextChanged(String),
+    CompareItemSizeChanged {
+        card_id: String,
+        size_px: f32,
+    },
+    CompareItemLineHeightChanged {
+        card_id: String,
+        line_height: f32,
+    },
+    CompareSpecimenRendered {
+        card_id: String,
+        font: PreviewFont,
+        bitmap: SpecimenBitmap,
+    },
+    ExportCollection(String),
+    FamiliesExported {
+        title: String,
+        path: PathBuf,
+        result: Result<ExportReport, String>,
+    },
+    ToggleConvertWoff2,
+    ToggleEditPreviews,
+    SetPreviewAlignment(PreviewAlignment),
+    SetPreviewCacheCapMb(u64),
+    ClearPreviewCache,
+    PreviewCacheCleared(Result<CacheStats, String>),
+    DiagnosticsLoaded {
+        cache_stats: CacheStats,
+        provider_sync_times: HashMap<String, i64>,
+    },
+    PickNewLibraryFolder,
+    NewLibraryFolderPicked(Option<PathBuf>),
+    Noop,
+}
+
+impl Message {
+    /// Messages whose only purpose is a change to `yafa.toml`, the library or OS fonts.
+    pub(super) fn changes_library(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateCollection
+                | Self::DeleteCollection(_)
+                | Self::ConfirmRenameCollection
+                | Self::SetCollectionActive { .. }
+                | Self::ToggleCollectionMembership { .. }
+                | Self::ToggleFavorite(_)
+                | Self::InstallOnlineFamily(_)
+                | Self::RetryInstall(_)
+                | Self::ToggleFamilyActive(_)
+                | Self::ToggleFileActive { .. }
+                | Self::FocusToggleActive
+                | Self::DeletePressed
+                | Self::AddCustomTag
+                | Self::RemoveCustomTag { .. }
+                | Self::ToggleActivateOnInstall
+                | Self::SetFormatPreference(_)
+                | Self::ToggleNerdFontExtra(_)
+                | Self::ToggleProvider(_)
+                | Self::ToggleConvertWoff2
+                | Self::ToggleEditPreviews
+                | Self::SetPreviewAlignment(_)
+                | Self::SetPreviewCacheCapMb(_)
+                | Self::ForgetMissingFonts
+                | Self::AcceptConfirm
+                | Self::FileDropped(_)
+                | Self::ResolveCollision { .. }
+                | Self::TriggerUndo
+        ) || matches!(self, Self::Batch(action) if action.changes_library())
+    }
+}
+
+/// Side effects emitted by [`apply_message`] and executed by the `iced` runtime shell.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppEffect {
+    PickFolderDialog,
+    BootstrapLibrary(PathBuf),
+    ReloadLibrary,
+    RecoverLibrary(Recovery),
+    /// Read the online fonts known from last time.
+    LoadCatalog,
+    ScanSystemFonts,
+    SyncCatalog(SyncScope),
+    InstallOffer {
+        slug: String,
+        name: String,
+        offer: FontSourceOffer,
+        activate_on_install: bool,
+    },
+    CancelInstall(String),
+    /// Save the unsaved [`AppState::edits`] and update the active OS fonts.
+    SaveAndSyncActive,
+    /// Save the unsaved [`AppState::edits`].
+    SaveStateOnly,
+    RenderCardSpecimen {
+        card_id: String,
+        epoch: u64,
+        slug: String,
+        font: PreviewFont,
+        text: String,
+        font_size_px: f32,
+        max_width_px: u32,
+        foreground: [u8; 4],
+        background: [u8; 4],
+    },
+    RenderCardPreviewSpecimen {
+        card_id: String,
+        font: PreviewFont,
+        text: String,
+        /// Rendered instead of an empty text.
+        placeholder: String,
+        font_size_px: f32,
+        max_width_px: u32,
+        variations: Vec<(String, f32)>,
+        foreground: [u8; 4],
+        background: [u8; 4],
+    },
+    RenderDrawerSpecimen {
+        slug: String,
+        font: PreviewFont,
+        text: String,
+        font_size_px: f32,
+        letter_spacing_em: f32,
+        line_height: f32,
+        wrap_width_px: Option<u32>,
+        variations: Vec<(String, f32)>,
+        features: Vec<(String, bool)>,
+        foreground: [u8; 4],
+        background: [u8; 4],
+    },
+    CheckTextCoverage {
+        font: PreviewFont,
+        text: String,
+    },
+    RenderCompareSpecimen {
+        card_id: String,
+        font: PreviewFont,
+        text: String,
+        font_size_px: f32,
+        letter_spacing_em: f32,
+        line_height: f32,
+        wrap_width_px: Option<u32>,
+        max_width_px: u32,
+        foreground: [u8; 4],
+        background: [u8; 4],
+    },
+    RenderGlyphSpecimen {
+        slug: String,
+        font: PreviewFont,
+        text: String,
+        font_size_px: f32,
+        variations: Vec<(String, f32)>,
+        features: Vec<(String, bool)>,
+        foreground: [u8; 4],
+        background: [u8; 4],
+    },
+    InspectFont {
+        slug: String,
+        font: PreviewFont,
+    },
+    RevealFolder(PathBuf),
+    OpenExternalUrl(String),
+    ExportFamiliesDialog {
+        title: String,
+        families: BTreeSet<String>,
+        default_filename: String,
+    },
+    ClearPreviewCache,
+    LoadDiagnostics,
+    PickNewLibraryFolderDialog,
+    UninstallFamilies(Vec<String>),
+    /// Wait a moment for the other files that were dropped together with the first one.
+    CollectDroppedFiles,
+    ImportDroppedPaths(Vec<PathBuf>),
+    ResolveCollisions {
+        items: Vec<PendingCollision>,
+        policy: CollisionPolicy,
+    },
+    SaveWindowGeometry(WindowGeometry),
+    ScrollToTop,
+    ScrollToY(f32),
+    FocusSearchInput,
+    FocusCardPreviewInput,
+    FocusRenameInput,
+}

@@ -6,6 +6,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::raw::TableProvider;
 use skrifa::raw::types::Tag as SkrifaTag;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
+use unicode_linebreak::{BreakOpportunity, linebreaks};
 use zeno::{Command, Format, Mask, Origin, Point};
 
 use crate::error::{RenderError, Result};
@@ -224,48 +225,27 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
     let tracking_px = req.letter_spacing_em * font_size;
     let pad = req.padding_px as f32;
 
-    let shaped_lines: Vec<ShapedLine> = if shaped_text.contains('\n') || req.wrap_width_px.is_some()
-    {
-        let max_line_advance = req
-            .wrap_width_px
-            .filter(|&w| w > 0)
-            .map(|max_w| (max_w as f32 - pad * 2.0).max(font_size));
+    let shape = |text: &str| shape_line(&rb_face, &rb_features, text, scale, tracking_px);
+    let max_line_advance = req
+        .wrap_width_px
+        .filter(|&w| w > 0)
+        .map(|max_w| (max_w as f32 - pad * 2.0).max(font_size));
 
-        let mut lines = Vec::new();
+    let mut shaped_lines = Vec::new();
+    if shaped_text.contains('\n') || max_line_advance.is_some() {
         for raw_para in shaped_text.split('\n') {
             let para = raw_para.strip_suffix('\r').unwrap_or(raw_para);
+            let whole = shape(para);
             match max_line_advance {
-                Some(max_adv) if !para.is_empty() => {
-                    let whole = shape_line(&rb_face, &rb_features, para, scale, tracking_px);
-                    if whole.advance_px <= max_adv {
-                        lines.push(whole);
-                    } else {
-                        wrap_paragraph(
-                            &rb_face,
-                            &rb_features,
-                            para,
-                            scale,
-                            tracking_px,
-                            max_adv,
-                            &mut lines,
-                        );
-                    }
+                Some(max_adv) if whole.advance_px > max_adv => {
+                    wrap_paragraph(&whole, shape, para, max_adv, &mut shaped_lines);
                 }
-                _ => {
-                    lines.push(shape_line(&rb_face, &rb_features, para, scale, tracking_px));
-                }
+                _ => shaped_lines.push(whole),
             }
         }
-        lines
     } else {
-        vec![shape_line(
-            &rb_face,
-            &rb_features,
-            &shaped_text,
-            scale,
-            tracking_px,
-        )]
-    };
+        shaped_lines.push(shape(&shaped_text));
+    }
 
     let total_glyphs: usize = shaped_lines.iter().map(|line| line.glyphs.len()).sum();
     let mut glyph_ids = Vec::with_capacity(total_glyphs);
@@ -498,55 +478,76 @@ fn shape_line(
     }
 }
 
+/// Breaks a paragraph into lines that are at most `max_line_advance` wide, where the rules of its
+/// script allow it: after spaces and hyphens, or between Chinese and Japanese characters. A word
+/// that is too long for a line is divided between any two letters.
+///
+/// `whole` is the paragraph as a single line. It is used to find out what fits, so that only
+/// the final lines have to be shaped.
 fn wrap_paragraph(
-    rb_face: &rustybuzz::Face<'_>,
-    rb_features: &[Feature],
+    whole: &ShapedLine,
+    shape: impl Fn(&str) -> ShapedLine,
     paragraph: &str,
-    scale: f32,
-    tracking_px: f32,
     max_line_advance: f32,
     out: &mut Vec<ShapedLine>,
 ) {
-    let mut current_text = String::new();
-    let mut current_shaped: Option<ShapedLine> = None;
-
-    for word in paragraph.split(' ') {
-        if current_shaped.is_none() {
-            current_text.push_str(word);
-            current_shaped = Some(shape_line(
-                rb_face,
-                rb_features,
-                &current_text,
-                scale,
-                tracking_px,
-            ));
-            continue;
-        }
-
-        let candidate_text = format!("{current_text} {word}");
-        let candidate_shaped =
-            shape_line(rb_face, rb_features, &candidate_text, scale, tracking_px);
-        if candidate_shaped.advance_px <= max_line_advance {
-            current_text = candidate_text;
-            current_shaped = Some(candidate_shaped);
-        } else {
-            if let Some(finished) = current_shaped.take() {
-                out.push(finished);
-            }
-            current_text.clear();
-            current_text.push_str(word);
-            current_shaped = Some(shape_line(
-                rb_face,
-                rb_features,
-                &current_text,
-                scale,
-                tracking_px,
-            ));
-        }
+    // Where each cluster begins in the text, and how much room those before it take.
+    let mut clusters: Vec<&Cluster> = whole.clusters.iter().collect();
+    clusters.sort_by_key(|cluster| cluster.start);
+    let mut edges = Vec::with_capacity(clusters.len() + 1);
+    let mut advance = 0.0;
+    for cluster in clusters {
+        edges.push((cluster.start, advance));
+        advance += cluster.right - cluster.left;
     }
+    edges.push((paragraph.len(), advance));
+    let advance_before = |at: usize| {
+        let next = edges.partition_point(|(start, _)| *start < at);
+        edges.get(next).map_or(advance, |(_, before)| *before)
+    };
 
-    if let Some(last) = current_shaped {
-        out.push(last);
+    let breaks: Vec<(usize, BreakOpportunity)> = linebreaks(paragraph).collect();
+    let mut start = 0;
+    while start < paragraph.len() {
+        let line = |end: usize| paragraph[start..end].trim_end();
+        let fits = |end: usize| {
+            advance_before(start + line(end).len()) - advance_before(start) <= max_line_advance
+        };
+        let shape_if_it_fits = |end: usize| {
+            let shaped = shape(line(end));
+            (shaped.advance_px <= max_line_advance).then_some((end, shaped))
+        };
+
+        let from = breaks.partition_point(|(end, _)| *end <= start);
+        let mut at_breaks = Vec::new();
+        for (end, kind) in &breaks[from..] {
+            if !fits(*end) {
+                break;
+            }
+            at_breaks.push(*end);
+            if *kind == BreakOpportunity::Mandatory {
+                break;
+            }
+        }
+        let from = edges.partition_point(|(end, _)| *end <= start);
+        let inside_word = edges[from..].iter().map(|(end, _)| *end);
+
+        // Letters at the end of a line can be a bit wider than within the paragraph, so the
+        // longest line is not always the right one.
+        let (end, shaped) = at_breaks
+            .into_iter()
+            .rev()
+            .find_map(shape_if_it_fits)
+            .or_else(|| {
+                let ends: Vec<usize> = inside_word.clone().take_while(|end| fits(*end)).collect();
+                ends.into_iter().rev().find_map(shape_if_it_fits)
+            })
+            .unwrap_or_else(|| {
+                let end = inside_word.clone().next().unwrap_or(paragraph.len());
+                (end, shape(line(end)))
+            });
+        out.push(shaped);
+        start = end;
     }
 }
 

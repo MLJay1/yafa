@@ -80,6 +80,17 @@ impl RenderRequest {
         self
     }
 
+    /// The same image with `scale` times as many pixels in both directions, for displays that
+    /// show more than one pixel per unit of length.
+    pub fn scaled(mut self, scale: f32) -> Self {
+        let scaled = |px: u32| (px as f32 * scale).round() as u32;
+        self.font_size_px *= scale;
+        self.padding_px = scaled(self.padding_px);
+        self.max_width_px = self.max_width_px.map(scaled);
+        self.wrap_width_px = self.wrap_width_px.map(scaled);
+        self
+    }
+
     pub fn cache_key(&self) -> SpecimenCacheKey {
         // Exact values: some axes only go from 0 to 1.
         let mut sorted_vars: Vec<(String, u32)> = self

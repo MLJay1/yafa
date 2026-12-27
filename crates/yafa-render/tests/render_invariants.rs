@@ -553,3 +553,60 @@ fn caret_stops_follow_the_letters() {
     assert_eq!(render("").caret_stops.len(), 1);
     assert!(render("a\nb").caret_stops.is_empty());
 }
+
+#[test]
+fn text_without_spaces_is_wrapped_too() {
+    let path = fixture_path("Lato-Regular.ttf");
+    let renderer = FontRenderer::default();
+    let render = |text: &str, wrap_width: Option<u32>| {
+        let request = RenderRequest::new("lato", text, 28.0)
+            .with_padding(10)
+            .with_wrap_width(wrap_width);
+        renderer.render_from_path(&path, &request).unwrap()
+    };
+    let one_line = render("x", None).height;
+    let two_lines = render("x\nx", None).height;
+
+    for text in [
+        "Donaudampfschifffahrtsgesellschaftskapitänsmütze",
+        "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。",
+        "Kurz Donaudampfschifffahrtsgesellschaftskapitän kurz",
+    ] {
+        let wrapped = render(text, Some(200));
+        assert!(wrapped.height > two_lines, "{text}");
+        assert!(wrapped.advance_width_px <= 180.0, "{text}");
+        assert!(!wrapped.clipped, "{text}");
+        // Nothing is lost but the spaces at the end of lines.
+        let letters = text.chars().filter(|c| *c != ' ').count();
+        let whole = render(text, None).glyph_ids.len();
+        let lost = text.chars().count() - letters;
+        assert!(
+            wrapped.glyph_ids.len() + lost >= whole.min(letters),
+            "{text}"
+        );
+    }
+
+    // A line may end after a hyphen, and a letter wider than the line still gets one.
+    let hyphens = render("eins-zwei-drei-vier", Some(200));
+    assert!(hyphens.height > one_line && hyphens.advance_width_px <= 180.0);
+    assert_eq!(render("WWW", Some(21)).glyph_ids.len(), 3);
+    assert!(render("WWW", Some(21)).height > two_lines);
+}
+
+#[test]
+fn a_sharper_image_has_the_same_layout() {
+    let path = fixture_path("Lato-Regular.ttf");
+    let renderer = FontRenderer::default();
+    let request = RenderRequest::new("lato", "Sphinx of black quartz, judge my vow", 24.0)
+        .with_padding(10)
+        .with_wrap_width(Some(220));
+    let normal = renderer.render_from_path(&path, &request).unwrap();
+    let sharp = renderer
+        .render_from_path(&path, &request.clone().scaled(2.0))
+        .unwrap();
+
+    assert_eq!(sharp.glyph_ids, normal.glyph_ids);
+    assert!(sharp.width.abs_diff(normal.width * 2) <= 2);
+    assert!(sharp.height.abs_diff(normal.height * 2) <= 2);
+    assert_eq!(request.clone().scaled(1.0), request);
+}

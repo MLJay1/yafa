@@ -2,7 +2,7 @@
 
 Date: 2026-12-26. Base: commit `a79aa79` plus the uncommitted compact-list and snapshot work. No source code was changed for this report.
 
-**Status: phases 1 to 5 and a final check are implemented (2026-12-27), see sections [10](#10-phase-1-what-changed), [11](#11-phase-2-what-changed), [12](#12-phase-3-what-changed), [13](#13-phase-4-what-changed), [14](#14-phase-5-what-changed) and [15](#15-final-check-what-changed).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
+**Status: phases 1 to 5, a final check and the points left open by it are implemented (2026-12-27), see sections [10](#10-phase-1-what-changed), [11](#11-phase-2-what-changed), [12](#12-phase-3-what-changed), [13](#13-phase-4-what-changed), [14](#14-phase-5-what-changed), [15](#15-final-check-what-changed) and [16](#16-after-the-final-check-the-open-points).** Sections 1–9 describe the code before phase 1, so their line numbers no longer match.
 
 ## Summary
 
@@ -353,11 +353,23 @@ Measured with a release build, 2,937 online families and 591 system font faces. 
 
 The view code was one file of 3,600 lines and is now split by area (`view`, `grid`, `overview`, `settings`, `dialogs`, `compare`, `selection`, `specimen_input`, `widgets`).
 
-**Known gaps:**
-
-- Previews are rendered at 100 % and scaled up by the system, so they look slightly soft on displays with higher scaling.
-- Paragraphs only break at spaces. Very long words and Chinese, Japanese or Thai text run out of the box.
-- Files changed by hand inside the folder of an installed font show up at the next refresh, not at once.
-- `state.rs` still has 3,800 lines and could be split like the view.
+**Known gaps** (all closed in section 16): previews were rendered at 100 %, paragraphs only broke at spaces, files changed by hand inside a font folder were only noticed at the next refresh, and `state.rs` had 3,800 lines.
 
 **Not covered:** the new version was not started against the real library, and nothing was moved to the real recycle bin. All 40 interface screenshots were looked at. Mouse and keyboard were tested with simulated events inside the app, without a window. Only `yafa-core` and `yafa-os` were checked for Linux, and only by the compiler. The CI workflow has not run yet.
+
+## 16. After the final check: the open points
+
+| Area | Now |
+|---|---|
+| Sharp previews | Previews are rendered with as many pixels as the display has, and again when the window moves to a display with another scaling. Because such images are larger, fewer of them are kept in memory (96 MB, but always enough for what is visible). |
+| Line breaks | Lines end where the rules of the script allow it (UAX #14), so Chinese and Japanese text wraps correctly. A word that is longer than a line is divided. Each line is shaped once instead of once per word. |
+| Changes in font folders | New, removed and overwritten files in the folder of an installed font are noticed while yafa is running, within about 9 seconds. The folders are looked into by turns, so a large library doesn't keep the disk busy. |
+| `state.rs` | Split into `state/`: `model`, `message`, `reducer`, and one file per area (`filters`, `cards`, `overview`, `compare`, `library`, `render`, `settings`). None has more than 600 lines. |
+| CI | Ran for the first time and passed on Windows and Linux, including the interface tests. The interface snapshots are now rendered on Linux as well. |
+
+**Known gaps:**
+
+- Thai, Lao, Khmer and Burmese are written without spaces, and their words can only be told apart with a dictionary. Such lines are filled and may end within a word.
+- The Linux version has not been used on a real desktop yet.
+
+**Not covered:** the new version was not started against the real library, and sharp rendering was tested with simulated display scaling, not in a window.

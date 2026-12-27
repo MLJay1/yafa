@@ -285,7 +285,7 @@ impl AppState {
                     self.compare_items
                         .extend(CompareFontItem::of(card, size_px));
                 }
-                effects.extend(crate::state::apply_message(self, Message::OpenCompareModal));
+                self.open_compare_modal(&mut effects);
             }
             BatchAction::Export => {
                 let families: BTreeSet<String> = selected

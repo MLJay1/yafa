@@ -9,6 +9,7 @@ bytes.workspace = true
 rustybuzz.workspace = true
 skrifa.workspace = true
 thiserror.workspace = true
+unicode-linebreak.workspace = true
 zeno.workspace = true
 
 [dev-dependencies]

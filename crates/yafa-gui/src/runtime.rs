@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iced::futures::{SinkExt, Stream};
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::{Id, image, operation};
+use iced::widget::{Id, operation};
 use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
@@ -42,6 +42,7 @@ use crate::state::{
 use crate::theme::app_theme;
 use crate::view;
 use crate::watcher::{DebouncedWatcher, WatchFingerprint};
+use crate::widgets::Picture;
 
 /// Maximum concurrent background preview downloads / specimen renders.
 const MAX_CONCURRENT_PREVIEWS: usize = 12;
@@ -83,7 +84,7 @@ pub struct YafaApp {
     scrollable_id: Id,
     /// Cached GPU texture handles keyed by `card.id` — bounded via LRU pruning so
     /// scrolling across 3,000+ fonts never leaks unbounded RGBA bitmaps.
-    card_handles: HashMap<String, image::Handle>,
+    card_handles: HashMap<String, Picture>,
     card_preview: ShownBitmap,
     drawer_specimen: ShownBitmap,
     glyph_specimen: ShownBitmap,
@@ -172,7 +173,7 @@ impl YafaApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let events = event::listen_with(|evt, status, _window_id| match evt {
+        let events = event::listen_with(|evt, status, window_id| match evt {
             Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) => {
                 Some(Message::ModifiersChanged(modifiers))
             }
@@ -232,6 +233,10 @@ impl YafaApp {
                     _ => None,
                 }
             }
+            Event::Window(window::Event::Opened { .. }) => Some(Message::WindowOpened(window_id)),
+            Event::Window(window::Event::Rescaled(scale)) => {
+                Some(Message::ScaleFactorChanged(scale))
+            }
             Event::Window(window::Event::FileHovered(_)) => Some(Message::DragFileHovered(true)),
             Event::Window(window::Event::FilesHoveredLeft) => Some(Message::DragFileHovered(false)),
             Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
@@ -271,10 +276,13 @@ impl YafaApp {
         }
         let is_own_change = matches!(
             &message,
-            Message::LibraryReloaded(_)
-                | Message::StateSaved { .. }
-                | Message::FamiliesUninstalled(Ok(_))
+            Message::LibraryReloaded(_) | Message::FamiliesUninstalled(Ok(_))
         );
+        let is_state_saved = matches!(&message, Message::StateSaved { .. });
+        let opened_window = match &message {
+            Message::WindowOpened(id) => Some(*id),
+            _ => None,
+        };
         let previous_toast = self.state.toast.clone();
 
         let effects = apply_message(&mut self.state, message);
@@ -286,8 +294,16 @@ impl YafaApp {
         self.update_watch();
 
         let mut tasks = vec![self.dispatch_effects(effects)];
+        if let Some(id) = opened_window {
+            tasks.push(window::scale_factor(id).map(Message::ScaleFactorChanged));
+        }
         if is_own_change {
-            tasks.push(self.accept_own_changes());
+            tasks.push(self.accept_own_changes(|watch| {
+                WatchState::scan(watch, DebouncedWatcher::accept);
+            }));
+        }
+        if is_state_saved {
+            tasks.push(self.accept_own_changes(WatchState::accept_state_file));
         }
         if self.state.toast != previous_toast
             && let Some(toast) = &self.state.toast
@@ -314,7 +330,7 @@ impl YafaApp {
             && let Some(specimen) = state.specimens.get(&card_id)
         {
             self.card_handles
-                .insert(card_id, image_handle(&specimen.bitmap));
+                .insert(card_id, Picture::new(&specimen.bitmap));
         }
         // Bound in-memory specimens and GPU handles via LRU eviction.
         for evicted_id in state.prune_old_specimens() {
@@ -350,10 +366,10 @@ impl YafaApp {
             &self.card_preview_input_id,
             &self.scrollable_id,
             &self.card_handles,
-            self.card_preview.handle(),
-            self.drawer_specimen.handle(),
-            self.glyph_specimen.handle(),
-            |card_id| self.compare_handles.get(card_id)?.handle(),
+            self.card_preview.picture(),
+            self.drawer_specimen.picture(),
+            self.glyph_specimen.picture(),
+            |card_id| self.compare_handles.get(card_id)?.picture(),
         )
     }
 
@@ -379,6 +395,7 @@ impl YafaApp {
     }
 
     fn run_effect(&mut self, effect: AppEffect) -> Task<Message> {
+        let scale = self.state.scale_factor;
         match effect {
             AppEffect::PickFolderDialog => Task::perform(
                 async {
@@ -535,12 +552,13 @@ impl YafaApp {
                             .with_max_width(Some(max_width_px))
                             .with_colors(foreground, background)
                             .with_padding(6)
+                            .scaled(scale)
                     };
                     match loader.render(&font, path, request).await {
                         Some(specimen) => Message::SpecimenRendered {
                             card_id,
                             epoch,
-                            bitmap: bitmap(&specimen),
+                            bitmap: bitmap(&specimen, scale),
                         },
                         None => Message::SpecimenRenderFailed {
                             card_id,
@@ -575,14 +593,19 @@ impl YafaApp {
                             .with_max_width(Some(max_width_px))
                             .with_colors(foreground, background)
                             .with_padding(6)
+                            .scaled(scale)
                     },
                     move |font, specimen| Message::CardPreviewRendered {
                         card_id,
                         font,
                         rendered: RenderedText {
                             text,
-                            bitmap: bitmap(&specimen),
-                            caret_stops: specimen.caret_stops.clone(),
+                            bitmap: bitmap(&specimen, scale),
+                            caret_stops: specimen
+                                .caret_stops
+                                .iter()
+                                .map(|stop| stop / scale)
+                                .collect(),
                         },
                     },
                 )
@@ -612,10 +635,11 @@ impl YafaApp {
                         .with_max_width(Some(1200))
                         .with_colors(foreground, background)
                         .with_padding(12)
+                        .scaled(scale)
                 },
-                |font, specimen| Message::DrawerSpecimenRendered {
+                move |font, specimen| Message::DrawerSpecimenRendered {
                     font,
-                    bitmap: bitmap(&specimen),
+                    bitmap: bitmap(&specimen, scale),
                 },
             ),
             AppEffect::CheckTextCoverage { font, text } => {
@@ -670,11 +694,12 @@ impl YafaApp {
                             .with_max_width(Some(max_width_px))
                             .with_colors(foreground, background)
                             .with_padding(10)
+                            .scaled(scale)
                     },
                     move |font, specimen| Message::CompareSpecimenRendered {
                         card_id,
                         font,
-                        bitmap: bitmap(&specimen),
+                        bitmap: bitmap(&specimen, scale),
                     },
                 )
             }
@@ -697,10 +722,11 @@ impl YafaApp {
                         .with_max_width(Some(1400))
                         .with_colors(foreground, background)
                         .with_padding(10)
+                        .scaled(scale)
                 },
-                |font, specimen| Message::GlyphSpecimenRendered {
+                move |font, specimen| Message::GlyphSpecimenRendered {
                     font,
-                    bitmap: bitmap(&specimen),
+                    bitmap: bitmap(&specimen, scale),
                 },
             ),
             AppEffect::InspectFont { slug: _, font } => {
@@ -934,7 +960,7 @@ impl YafaApp {
 impl YafaApp {
     /// Tells the watcher where to look, and which files the user already knows about.
     fn update_watch(&self) {
-        let mut watch = self.watch.lock().unwrap_or_else(|e| e.into_inner());
+        let mut watch = WatchState::lock(&self.watch);
         if watch.paths != self.state.paths {
             watch.paths = self.state.paths.clone();
             watch.watcher = DebouncedWatcher::default();
@@ -950,11 +976,10 @@ impl YafaApp {
     }
 
     /// What yafa changed itself is no news to it.
-    fn accept_own_changes(&self) -> Task<Message> {
+    fn accept_own_changes(&self, accept: fn(&Mutex<WatchState>)) -> Task<Message> {
         let watch = Arc::clone(&self.watch);
         Task::future(async move {
-            let accept = move || WatchState::scan(&watch, DebouncedWatcher::accept);
-            let _ = tokio::task::spawn_blocking(accept).await;
+            let _ = tokio::task::spawn_blocking(move || accept(&watch)).await;
         })
         .discard()
     }
@@ -1154,22 +1179,19 @@ fn render_request(path: &Path, text: String, font_size_px: f32) -> RenderRequest
     RenderRequest::new(font_key(path), text, font_size_px)
 }
 
-fn bitmap(specimen: &RenderedSpecimen) -> SpecimenBitmap {
+fn bitmap(specimen: &RenderedSpecimen, scale: f32) -> SpecimenBitmap {
     SpecimenBitmap {
         width: specimen.width,
         height: specimen.height,
         rgba: specimen.rgba.clone(),
+        scale,
     }
-}
-
-fn image_handle(bitmap: &SpecimenBitmap) -> image::Handle {
-    image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba.clone())
 }
 
 /// The image of a bitmap in the state. It is only made anew when the bitmap is another one,
 /// because every image is uploaded to the graphics card.
 #[derive(Default)]
-struct ShownBitmap(Option<(SpecimenBitmap, image::Handle)>);
+struct ShownBitmap(Option<(SpecimenBitmap, Picture)>);
 
 impl ShownBitmap {
     fn show(&mut self, bitmap: Option<&SpecimenBitmap>) {
@@ -1180,12 +1202,12 @@ impl ShownBitmap {
             _ => false,
         };
         if !is_same {
-            self.0 = bitmap.map(|bitmap| (bitmap.clone(), image_handle(bitmap)));
+            self.0 = bitmap.map(|bitmap| (bitmap.clone(), Picture::new(bitmap)));
         }
     }
 
-    fn handle(&self) -> Option<&image::Handle> {
-        self.0.as_ref().map(|(_, handle)| handle)
+    fn picture(&self) -> Option<&Picture> {
+        self.0.as_ref().map(|(_, picture)| picture)
     }
 }
 
@@ -1203,19 +1225,43 @@ struct WatchState {
 }
 
 impl WatchState {
-    /// Looks at the library and hands the result to the watcher. The interface needs the lock
-    /// too, so it is not held while waiting for the disk.
+    fn lock(watch: &Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
+        watch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn accept_state_file(watch: &Mutex<Self>) {
+        let mut watch = Self::lock(watch);
+        if let Some(paths) = watch.paths.clone() {
+            watch.watcher.accept_state_file(&paths);
+        }
+    }
+
+    /// Whether something has changed since the last time.
+    fn poll(watch: &Mutex<Self>) -> bool {
+        let look = Self::lock(watch).watcher.next_scan();
+        Self::scan_with(watch, look, DebouncedWatcher::poll).unwrap_or(false)
+    }
+
     fn scan<T>(
         watch: &Mutex<Self>,
         found: impl FnOnce(&mut DebouncedWatcher, WatchFingerprint) -> T,
     ) -> Option<T> {
-        let lock = || watch.lock().unwrap_or_else(|e| e.into_inner());
+        Self::scan_with(watch, WatchFingerprint::scan, found)
+    }
+
+    /// Looks at the library and hands the result to the watcher. The interface needs the lock
+    /// too, so it is not held while waiting for the disk.
+    fn scan_with<T>(
+        watch: &Mutex<Self>,
+        look: impl FnOnce(&YafaPaths, &HashSet<PathBuf>) -> WatchFingerprint,
+        found: impl FnOnce(&mut DebouncedWatcher, WatchFingerprint) -> T,
+    ) -> Option<T> {
         let (paths, ignored) = {
-            let watch = lock();
+            let watch = Self::lock(watch);
             (watch.paths.clone()?, watch.ignored.clone())
         };
-        let now = WatchFingerprint::scan(&paths, &ignored);
-        let mut watch = lock();
+        let now = look(&paths, &ignored);
+        let mut watch = Self::lock(watch);
         // Otherwise this was a look at the previous library, or at files that don't count.
         let is_current = watch.paths.as_ref() == Some(&paths) && watch.ignored == ignored;
         is_current.then(|| found(&mut watch.watcher, now))
@@ -1248,7 +1294,7 @@ impl LibraryWatch {
                 let watch = Arc::clone(&watch);
                 let poll = move || {
                     let _turn = turn;
-                    WatchState::scan(&watch, DebouncedWatcher::poll).unwrap_or(false)
+                    WatchState::poll(&watch)
                 };
                 if tokio::task::spawn_blocking(poll).await.unwrap_or(false) {
                     let _ = messages.send(Message::LibraryFilesChanged).await;

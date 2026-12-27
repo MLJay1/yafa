@@ -1,0 +1,346 @@
+//! What happens on the cards: moving between them, and editing text in a preview.
+
+use yafa_core::slugify_family;
+use yafa_os::SystemFontEntry;
+use yafa_sources::LocalStatus;
+
+use super::{
+    AppEffect, AppState, CardPreviewState, CardSpecimen, FontCardItem, NavView, PreviewFont,
+    PreviewStyleOption, RenderedText, SamplePreset, Screen, SpecimenBitmap, default_style_index,
+    local_style_options, online_style_options, style_label,
+};
+use crate::selection::BatchAction;
+
+impl AppState {
+    pub(super) fn build_style_options(&self, card: &FontCardItem) -> Vec<PreviewStyleOption> {
+        if card.source_view == NavView::System {
+            let mut sys_entries: Vec<&SystemFontEntry> = self
+                .system_fonts
+                .iter()
+                .filter(|e| slugify_family(&e.family_name) == card.slug)
+                .collect();
+            sys_entries.sort_by(|a, b| {
+                a.weight
+                    .cmp(&b.weight)
+                    .then_with(|| a.style.cmp(&b.style))
+                    .then_with(|| a.subfamily_name.cmp(&b.subfamily_name))
+            });
+            if !sys_entries.is_empty() {
+                return sys_entries
+                    .into_iter()
+                    .map(|e| PreviewStyleOption {
+                        label: style_label(&e.subfamily_name, e.is_variable),
+                        weight: e.weight,
+                        is_italic: e.style == yafa_core::FontStyle::Italic,
+                        is_variable: e.is_variable,
+                        local_path: Some(e.path.clone()),
+                        online_preview_url: None,
+                    })
+                    .collect();
+            }
+        }
+
+        if let Some(files) = self.local_files_by_family.get(&card.slug)
+            && !files.is_empty()
+            && let Some(paths) = &self.paths
+        {
+            return local_style_options(files, paths);
+        }
+
+        if let Some(offer) = &card.primary_offer {
+            let styles = online_style_options(offer);
+            if !styles.is_empty() {
+                return styles;
+            }
+        }
+        if card.font().is_none() {
+            return Vec::new();
+        }
+
+        vec![PreviewStyleOption {
+            label: if card.is_variable {
+                "Variable".to_string()
+            } else {
+                "Regular".to_string()
+            },
+            weight: 400,
+            is_italic: false,
+            is_variable: card.is_variable,
+            local_path: card.local_preview_path.clone(),
+            online_preview_url: card.online_preview_url.clone(),
+        }]
+    }
+
+    pub(super) fn escape_pressed(&mut self) {
+        if self.confirm.is_some() {
+            self.confirm = None;
+        } else if self.renaming_collection.is_some() {
+            self.renaming_collection = None;
+        } else if self.confirm_delete_collection.is_some() {
+            self.confirm_delete_collection = None;
+        } else if self.show_settings {
+            self.show_settings = false;
+        } else if self.show_compare {
+            self.show_compare = false;
+        } else if self.drawer.is_some() {
+            self.drawer = None;
+        } else if self.active_preview.is_some() {
+            self.active_preview = None;
+        } else {
+            self.clear_selection();
+        }
+    }
+
+    pub(super) fn focus_move(&mut self, dx: i32, dy: i32, effects: &mut Vec<AppEffect>) {
+        if self.screen != Screen::Workspace
+            || self.has_modal_open()
+            || self.active_preview.is_some()
+            || self.cached_cards.is_empty()
+        {
+            return;
+        }
+        let len = self.cached_cards.len();
+        let cols = self.effective_columns();
+        let card_h = self.card_height().max(1.0);
+        let next = match self.focused_card_idx {
+            Some(cur) => {
+                let delta = dx + dy * (cols as i32);
+                (cur as i32 + delta).clamp(0, len as i32 - 1) as usize
+            }
+            None => {
+                let first_row = (self.scroll_offset_y.max(0.0) / card_h).floor() as usize;
+                (first_row * cols).min(len - 1)
+            }
+        };
+        self.focus_card(next);
+        let row_top = (next / cols) as f32 * card_h;
+        let row_bottom = row_top + card_h;
+        if row_top < self.scroll_offset_y {
+            self.scroll_offset_y = row_top;
+            effects.push(AppEffect::ScrollToY(row_top));
+            effects.extend(self.schedule_visible_renders());
+        } else if row_bottom > self.scroll_offset_y + self.viewport_height {
+            let target_y = (row_bottom - self.viewport_height).max(0.0);
+            self.scroll_offset_y = target_y;
+            effects.push(AppEffect::ScrollToY(target_y));
+            effects.extend(self.schedule_visible_renders());
+        }
+    }
+
+    pub(super) fn focus_open_selected(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.screen == Screen::Workspace
+            && !self.has_modal_open()
+            && self.active_preview.is_none()
+            && let Some(card_id) = self
+                .focused_card_idx
+                .and_then(|idx| self.cached_cards.get(idx))
+                .map(|c| c.id.clone())
+        {
+            self.open_drawer(card_id, effects);
+        }
+    }
+
+    pub(super) fn focus_toggle_active(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.screen == Screen::Workspace
+            && !self.has_modal_open()
+            && self.active_preview.is_none()
+            && self.selected_cards.len() > 1
+        {
+            let action = if self.selection_summary().inactive > 0 {
+                BatchAction::Activate
+            } else {
+                BatchAction::Deactivate
+            };
+            effects.extend(self.run_batch(action));
+        } else if self.screen == Screen::Workspace
+            && !self.has_modal_open()
+            && self.active_preview.is_none()
+            && let Some(card) = self
+                .focused_card_idx
+                .and_then(|idx| self.cached_cards.get(idx))
+                .cloned()
+            && card.source_view != NavView::System
+            && card.local_status != LocalStatus::NotInstalled
+        {
+            self.toggle_family_active(card.slug.clone(), effects);
+        }
+    }
+
+    pub(super) fn delete_pressed(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.screen == Screen::Workspace
+            && !self.has_modal_open()
+            && self.active_preview.is_none()
+        {
+            effects.extend(self.run_batch(BatchAction::Uninstall));
+        }
+    }
+
+    pub(super) fn activate_card_preview(&mut self, card_id: String, effects: &mut Vec<AppEffect>) {
+        let is_selecting = self.modifiers.command() || self.modifiers.shift();
+        if is_selecting || !self.yafa_state.preferences.edit_previews {
+            self.press_card(&card_id);
+            return;
+        }
+        if self
+            .active_preview
+            .as_ref()
+            .is_some_and(|p| p.card_id == card_id)
+        {
+            effects.push(AppEffect::FocusCardPreviewInput);
+            return;
+        }
+        self.press_card(&card_id);
+        if let Some(card) = self.cached_cards.iter().find(|c| c.id == card_id) {
+            let card = FontCardItem::clone(card);
+            let styles = self.build_style_options(&card);
+            let default_idx = default_style_index(&styles);
+            let wght_axis = card.axes.iter().find(|a| a.tag == "wght");
+            let (weight_axis, weight_default) = if let Some(ax) = wght_axis {
+                let max = if ax.max_value <= ax.min_value {
+                    ax.min_value + 1.0
+                } else {
+                    ax.max_value
+                };
+                (
+                    Some((ax.min_value, ax.default_value, max)),
+                    ax.default_value,
+                )
+            } else {
+                (None, 400.0)
+            };
+            let text = self.display_text_for_card(&card.name);
+            // The image at hand is shown until there is one with cursor positions.
+            let rendered = self.specimens.get(&card.id).map(|specimen| RenderedText {
+                text: text.clone(),
+                bitmap: specimen.bitmap.clone(),
+                caret_stops: Vec::new(),
+            });
+
+            self.active_preview = Some(CardPreviewState {
+                card_id: card.id,
+                slug: card.slug,
+                font_name: card.name,
+                text,
+                styles,
+                style_idx: default_idx,
+                weight_axis,
+                weight_default,
+                default_local_path: card.local_preview_path,
+                default_online_url: card.online_preview_url,
+                rendered,
+            });
+            // A click is also a request to try again.
+            if let Some(font) = self.active_preview.as_ref().and_then(|p| p.font()) {
+                self.failed_previews.remove(&font);
+            }
+
+            effects.push(AppEffect::FocusCardPreviewInput);
+            effects.extend(self.active_preview_render_effect());
+        }
+    }
+
+    pub(super) fn card_preview_weight_changed(&mut self, val: f32, effects: &mut Vec<AppEffect>) {
+        if let Some(preview) = &mut self.active_preview
+            && let Some((min, cur, max)) = &mut preview.weight_axis
+        {
+            *cur = val.clamp(*min, *max);
+        }
+        effects.extend(self.active_preview_render_effect());
+    }
+
+    pub(super) fn card_preview_select_style(&mut self, idx: usize, effects: &mut Vec<AppEffect>) {
+        if let Some(preview) = &mut self.active_preview
+            && idx < preview.styles.len()
+        {
+            preview.style_idx = idx;
+            if let Some(font) = preview.font() {
+                self.failed_previews.remove(&font);
+            }
+        }
+        effects.extend(self.active_preview_render_effect());
+    }
+
+    pub(super) fn card_preview_apply_to_all(&mut self, effects: &mut Vec<AppEffect>) {
+        if let Some(preview) = &self.active_preview {
+            let text = preview.text.clone();
+            if text.trim().is_empty() {
+                self.sample_preset = SamplePreset::Names;
+                self.sample_text.clear();
+                self.yafa_state.preferences.sample_text = None;
+            } else {
+                self.sample_preset = SamplePreset::Custom;
+                self.sample_text = text.clone();
+                self.yafa_state.preferences.sample_text = Some(text);
+            }
+            self.bump_render_epoch();
+            effects.push(AppEffect::SaveStateOnly);
+            effects.extend(self.schedule_visible_renders());
+        }
+    }
+
+    pub(super) fn card_preview_reset(&mut self, effects: &mut Vec<AppEffect>) {
+        if let Some(preview) = &mut self.active_preview {
+            let default_text = preview.font_name.clone();
+            preview.text = default_text;
+            preview.style_idx = default_style_index(&preview.styles);
+            if let Some((_, cur, _)) = &mut preview.weight_axis {
+                *cur = preview.weight_default;
+            }
+        }
+        effects.extend(self.active_preview_render_effect());
+    }
+
+    pub(super) fn card_preview_rendered(
+        &mut self,
+        card_id: String,
+        font: PreviewFont,
+        rendered: RenderedText,
+    ) {
+        if let Some(preview) = &mut self.active_preview
+            && preview.card_id == card_id
+            && preview.font() == Some(font)
+        {
+            preview.rendered = Some(rendered);
+        }
+    }
+
+    pub(super) fn viewport_scrolled(
+        &mut self,
+        offset_y: f32,
+        viewport_height: f32,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        self.scroll_offset_y = offset_y.max(0.0);
+        if viewport_height > 0.0 {
+            self.viewport_height = viewport_height;
+        }
+        effects.extend(self.schedule_visible_renders());
+    }
+
+    pub(super) fn specimen_rendered(
+        &mut self,
+        card_id: String,
+        epoch: u64,
+        bitmap: SpecimenBitmap,
+    ) {
+        if self.in_flight_renders.get(&card_id) == Some(&epoch) {
+            self.in_flight_renders.remove(&card_id);
+        }
+        let should_insert = self
+            .specimens
+            .get(&card_id)
+            .is_none_or(|existing| epoch >= existing.epoch);
+        if should_insert {
+            self.specimen_lru_tick = self.specimen_lru_tick.wrapping_add(1);
+            let tick = self.specimen_lru_tick;
+            self.specimens.insert(
+                card_id,
+                CardSpecimen {
+                    epoch,
+                    last_used: tick,
+                    bitmap,
+                },
+            );
+        }
+    }
+}

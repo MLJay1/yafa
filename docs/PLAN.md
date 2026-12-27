@@ -22,13 +22,13 @@
 | Phase | Scope | Status |
 | :--- | :--- | :--- |
 | **Phase 1 (`yafa-core`)** | Workspace setup, `yafa.toml` / `family.toml` / `config.toml` models, SQLite WAL + FTS5 index, `skrifa` OpenType metadata parser, archive unpacker with dual-format dedupe & junk stripping, startup reconciliation engine. | **Complete & Committed (`dcde866`)** |
-| **Phase 2 (`yafa-os`, `yafa-sources`)** | Windows (`%LOCALAPPDATA%\Microsoft\Windows\Fonts\yafa` + HKCU + `AddFontResourceW` / `WM_FONTCHANGE` + deferred locked-file cleanup) & Linux (`~/.local/share/fonts/yafa` symlinks + debounced `fc-cache`) activation, read-only system font discovery, 6 client-side online providers, cross-source deduplicator, bounded atomic preview disk cache. | **Complete (in working tree)** |
-| **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete (in working tree)** |
-| **Phase 4 (Everyday Workflow & Live Watcher)** | Handle-free debounced live inbox/library watcher, interactive collision/update dialog (`Update` / `Keep both` / `Skip`), window drag-and-drop import, Recycle Bin / Trash uninstall with confirmation, 1-click collection activation, collection rename + safe delete with Undo, Reveal-in-Folder file selection, warm-cream sliders, aligned toggle switches, keyboard navigation, and remembered window geometry. | **Complete (in working tree)** |
-| **Phase 5 (Extras, CI & Packaging)** | Paragraph preview with tracking & line-height, live character coverage & Cyrillic/Greek detection, Side-by-Side / Heading+Body comparison modal, collection `.zip` bundle export, opt-in `.woff2` import conversion, library folder switching, preview cache management & provider sync timestamps in Settings, GitHub Actions CI, and Windows/Linux release packaging scripts. | **Complete (in working tree)** |
-| **Final check** | Multi-selection with batch actions, text editing inside the preview (can be turned off), style dropdown, preview alignment, and the fixes listed in section 15 of the improvement report. | **Complete (in working tree)** |
+| **Phase 2 (`yafa-os`, `yafa-sources`)** | Windows (`%LOCALAPPDATA%\Microsoft\Windows\Fonts\yafa` + HKCU + `AddFontResourceW` / `WM_FONTCHANGE` + deferred locked-file cleanup) & Linux (`~/.local/share/fonts/yafa` symlinks + debounced `fc-cache`) activation, read-only system font discovery, 6 client-side online providers, cross-source deduplicator, bounded atomic preview disk cache. | **Complete** |
+| **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete** |
+| **Phase 4 (Everyday Workflow & Live Watcher)** | Handle-free debounced live inbox/library watcher, interactive collision/update dialog (`Update` / `Keep both` / `Skip`), window drag-and-drop import, Recycle Bin / Trash uninstall with confirmation, 1-click collection activation, collection rename + safe delete with Undo, Reveal-in-Folder file selection, warm-cream sliders, aligned toggle switches, keyboard navigation, and remembered window geometry. | **Complete** |
+| **Phase 5 (Extras, CI & Packaging)** | Paragraph preview with tracking & line-height, live character coverage & Cyrillic/Greek detection, Side-by-Side / Heading+Body comparison modal, collection `.zip` bundle export, opt-in `.woff2` import conversion, library folder switching, preview cache management & provider sync timestamps in Settings, GitHub Actions CI, and Windows/Linux release packaging scripts. | **Complete** |
+| **Final check** | Multi-selection with batch actions, text editing inside the preview (can be turned off), style dropdown, preview alignment, and the fixes listed in section 15 of the improvement report. Afterwards: previews in display resolution, line breaks for all scripts, a watcher that sees changes inside font folders, and `state.rs` split by area (section 16). | **Complete** |
 
-**Automated Test Coverage (Current):** `174` offline workspace tests (`yafa-core`: 54, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 12 + 1 ignored contact-sheet test, `yafa-gui`: 62 + 7 ignored snapshot runs with 40 scenes, `yafa-os`: 23), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `180` offline workspace tests (`yafa-core`: 54, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 14 + 1 ignored contact-sheet test, `yafa-gui`: 66 + 8 ignored snapshot runs with 42 scenes, `yafa-os`: 23), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -92,7 +92,7 @@ Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be de
 
 ## 5. Smart Reconciliation & Format Rules
 
-Runs automatically on startup (fast `(path, size, mtime)` diff of fonts and `family.toml` against SQLite, written in one transaction) and will run continuously via a debounced `notify` file watcher in Phase 4:
+Runs automatically on startup (fast `(path, size, mtime)` diff of fonts and `family.toml` against SQLite, written in one transaction) and again whenever the watcher finds that files in `inbox/`, `library/` or `yafa.toml` have changed:
 
 - **Auto-Ingest (`inbox/` & loose files in `library/`):**
   - Unpacks `.zip` archives with Zip-Slip path checking and 64 MiB per-entry cap, discards OS junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`), preserves `LICENSE*` / `OFL*` / `COPYING*` / `FFL` / `EULA` files.
@@ -165,7 +165,7 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 ## 9. Performance & Resource Safeguards
 
 - **Preview Concurrency & Cancellation:** Bounded to `12` concurrent background preview fetch/render tasks (`tokio::sync::Semaphore`); queued tasks check an `AtomicU64` render epoch and abort immediately if superseded by scroll/resize/typing.
-- **Memory & GPU Texture Bounds:** `AppState.specimens` and `YafaApp.card_handles` are LRU-capped at `256` entries; `FontRenderer` uses bounded LRU caches for both RGBA bitmaps (64 MB default) and raw font bytes (96 faces) with poison-safe mutex recovery.
+- **Memory & GPU Texture Bounds:** `AppState.specimens` and `YafaApp.card_handles` are LRU-capped at `256` entries and 96 MB; `FontRenderer` uses bounded LRU caches for both RGBA bitmaps (64 MB default) and raw font bytes (96 faces) with poison-safe mutex recovery.
 - **Zero-Allocation Hot Search Path:** `CompiledQuery` tokenizes once per keystroke, matches prepared `SearchTerms`, and uses a stack-allocated 3-row rolling Damerau-Levenshtein buffer for terms under 32 chars.
 - **Network & DB Safety:** `ReqwestHttpClient` enforces `10s` connect / `30s` idle timeouts, 64 MB for lists and previews and 1 GB for downloads; at most 3 installs run at once; `CacheDb` runs in `WAL` mode with `busy_timeout = 5000`; catalog sync runs HTTP fetches in parallel and commits SQLite inside a single `spawn_blocking` session.
 
@@ -175,7 +175,6 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 
 ### Future Ideas (Post-v1.1)
 - **`yafa-cli` companion:** `search`, `install`, `activate`, `deactivate`, `sync`, `refresh`, `status` powered directly by `yafa-core`.
-- **Sharp previews on scaled displays:** Render specimens at the scale factor of the window.
 - **Batch tagging:** Add custom tags to all selected fonts.
 - **Expanded Indie Foundries & Community Manifests:** Open Foundry, Collletttivo, additional Velvetyne & LOMT releases, and user-supplied JSON provider manifests.
 - **Native Installers / AppImage / Flatpak:** Wrap the portable archives built by `scripts/package-windows.ps1` and `scripts/package-linux.sh` into MSI/Inno Setup and AppImage/Flatpak bundles.

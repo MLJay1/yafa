@@ -1,0 +1,461 @@
+//! The state of the app, and everything that can change it.
+
+mod cards;
+mod compare;
+mod filters;
+mod library;
+mod message;
+mod model;
+mod overview;
+mod reducer;
+mod render;
+mod settings;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use iced::keyboard;
+use yafa_core::{
+    FamilySummary, IndexedFontFile, LibraryIssue, LibraryProblem, WindowGeometry, YafaPaths,
+    YafaState, slugify_family,
+};
+use yafa_os::{SystemFontEntry, SystemFontOrigin};
+use yafa_sources::{CacheStats, MergedCatalogFamily};
+
+use crate::cards::CardPool;
+use crate::edits::EditLog;
+use crate::installs::InstallJob;
+use crate::selection::ConfirmAction;
+use model::{default_style_index, local_style_options, online_style_options, style_label};
+
+pub use message::{AppEffect, Message};
+pub use model::{
+    CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult, CompareFontItem, DrawerState,
+    FontCardItem, LibrarySnapshot, LoadStatus, NavView, PendingCollision, PreviewFont,
+    PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset, Screen, SortOrder,
+    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction, default_sort_for_view,
+};
+pub use reducer::apply_message;
+
+pub const DEFAULT_HEADLINE_TEXT: &str = "The Quick Brown Fox";
+pub const DEFAULT_PANGRAM_TEXT: &str = "Sphinx of black quartz, judge my vow";
+pub const DEFAULT_PARAGRAPH_TEXT: &str = "Typography exists to honor content. Good letterforms balance proportion, rhythm, and contrast across sizes—from crisp interface labels to long editorial copy. 0123456789 · äöüß€";
+pub const MIN_FONT_SIZE_PX: f32 = 14.0;
+pub const MAX_FONT_SIZE_PX: f32 = 140.0;
+pub const DEFAULT_FONT_SIZE_PX: f32 = 52.0;
+
+/// Maximum number of fonts pinned simultaneously in the side-by-side comparison modal.
+pub const MAX_COMPARE_FONTS: usize = 3;
+
+/// The parts of a font card from top to bottom, in pixels. Card height and layout both use them.
+pub(crate) const CARD_PADDING: f32 = 14.0;
+pub(crate) const CARD_HEADER_HEIGHT: f32 = 22.0;
+pub(crate) const CARD_FOOTER_HEIGHT: f32 = 24.0;
+pub(crate) const CARD_SPACING: f32 = 6.0;
+
+/// Text being typed into a card is rendered up to this width; the editor scrolls through it.
+const MAX_EDITED_WIDTH_PX: u32 = 4000;
+
+/// Beyond this, larger images cost memory without looking any better.
+const MAX_SCALE_FACTOR: f32 = 3.0;
+
+/// Maximum cached card specimen bitmaps retained in memory before LRU eviction.
+pub const MAX_CACHED_CARD_SPECIMENS: usize = 256;
+/// On sharp displays images are large, so fewer of them are kept.
+const MAX_CARD_SPECIMEN_BYTES: usize = 96 * 1024 * 1024;
+/// More than a window shows, so no visible card loses its image.
+const MIN_CACHED_CARD_SPECIMENS: usize = 80;
+
+/// Pure application state decoupled from windowing so state transitions are unit-testable.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    pub screen: Screen,
+    pub paths: Option<YafaPaths>,
+    pub yafa_state: YafaState,
+    /// Edits of `yafa_state` on their way to `yafa.toml`.
+    pub edits: EditLog,
+    pub active_view: NavView,
+    pub system_origin_filter: SystemOriginFilter,
+    /// The user has not picked a view yet, so an empty library may give way to online fonts.
+    pub choose_start_view: bool,
+    pub favorites_only: bool,
+    pub selected_collection: Option<String>,
+    pub search_query: String,
+    pub search_exact: bool,
+    pub selected_tags: BTreeSet<String>,
+    pub available_tags: Vec<(String, usize)>,
+    pub commercial_safe_only: bool,
+    pub sample_preset: SamplePreset,
+    pub sample_text: String,
+    pub font_size_px: f32,
+    pub canvas_theme: CanvasTheme,
+    pub sort_order: SortOrder,
+    /// Whether the user manually selected a sort order (otherwise local/system default to A–Z
+    /// and Browse Online defaults to Popular).
+    pub sort_order_custom: bool,
+    pub random_seed: u64,
+    pub grid_columns: u8,
+    pub compact_list: bool,
+    pub show_settings: bool,
+    pub hovered_card: Option<String>,
+    /// Index of the keyboard-focused card in `cached_cards`.
+    pub focused_card_idx: Option<usize>,
+    /// Ids of the highlighted cards. All of them are in `cached_cards`.
+    pub selected_cards: HashSet<String>,
+    /// The card a range selected with Shift starts from.
+    pub(crate) selection_anchor: Option<String>,
+    pub modifiers: keyboard::Modifiers,
+    pub active_preview: Option<CardPreviewState>,
+    /// Running and failed installs, oldest first.
+    pub installs: Vec<InstallJob>,
+    pub new_collection_input: String,
+    /// Inline confirmation before deleting a collection in the sidebar.
+    pub confirm_delete_collection: Option<String>,
+    /// Inline collection rename state `(old_name, draft_new_name)`.
+    pub renaming_collection: Option<(String, String)>,
+    pub status_banner: Option<String>,
+    /// Dismissible toast banner shown above the grid (supports optional Undo).
+    pub toast: Option<ToastNotice>,
+    /// Filename conflicts awaiting user resolution (Update / Keep both / Skip).
+    pub pending_collisions: Vec<PendingCollision>,
+    /// True while a user drags files over the app window.
+    pub drag_hovered: bool,
+    /// Dropped files that have not been imported yet. Several files arrive one by one.
+    pub dropped_paths: Vec<PathBuf>,
+    /// Files whose conflict the user wants to decide later.
+    pub snoozed_collisions: HashSet<PathBuf>,
+    /// Something that needs a second click before it happens.
+    pub confirm: Option<ConfirmAction>,
+    /// Fonts pinned for side-by-side or Heading/Body comparison (up to [`MAX_COMPARE_FONTS`]).
+    pub compare_items: Vec<CompareFontItem>,
+    pub show_compare: bool,
+    pub compare_pairing_mode: bool,
+    pub compare_heading_text: String,
+    pub compare_body_text: String,
+    /// Preview disk cache statistics shown in Settings.
+    pub preview_cache_stats: Option<CacheStats>,
+    /// Last successful sync UNIX timestamps per provider ID shown in Settings.
+    pub provider_last_synced: HashMap<String, i64>,
+    /// Latest remembered window size and position.
+    pub window_geometry: Option<WindowGeometry>,
+    /// Root of the library that is being opened instead of the current one.
+    pub switching_to: Option<PathBuf>,
+    /// The library has not been read yet, so `yafa_state` is a placeholder.
+    pub library_loading: bool,
+    pub library_problem: Option<LibraryProblem>,
+    pub backup_age: Option<String>,
+    pub confirm_start_fresh: bool,
+    pub library_issues: Vec<LibraryIssue>,
+    pub missing_active: Vec<String>,
+    pub show_issue_details: bool,
+    pub library_sequence: u64,
+    pub catalog_status: LoadStatus,
+    pub system_fonts_status: LoadStatus,
+    pub is_syncing_catalog: bool,
+    pub provider_failures: Vec<ProviderFailure>,
+    pub local_families: Vec<FamilySummary>,
+    pub local_preview_files: HashMap<String, PathBuf>,
+    pub local_files_by_family: HashMap<String, Vec<IndexedFontFile>>,
+    pub license_texts: HashMap<String, String>,
+    pub online_families: Vec<MergedCatalogFamily>,
+    pub system_fonts: Vec<SystemFontEntry>,
+    pub(crate) system_counts: (usize, usize, usize),
+    pub(crate) card_pool: CardPool,
+    /// The cards on display after search and tags, in order.
+    pub cached_cards: Vec<Arc<FontCardItem>>,
+    pub scroll_offset_y: f32,
+    pub viewport_height: f32,
+    pub overscan_rows: usize,
+    pub specimens: HashMap<String, CardSpecimen>,
+    pub specimen_lru_tick: u64,
+    pub in_flight_renders: HashMap<String, u64>,
+    /// Fonts that could not be shown. They are tried again after a refresh or a click.
+    pub failed_previews: HashSet<PreviewFont>,
+    pub render_epoch: u64,
+    /// How many pixels the display shows per unit of length.
+    pub scale_factor: f32,
+    pub drawer: Option<DrawerState>,
+}
+
+impl AppState {
+    pub fn onboarding(default_folder: String) -> Self {
+        Self {
+            screen: Screen::Onboarding {
+                folder_input: default_folder,
+                error: None,
+            },
+            paths: None,
+            yafa_state: YafaState::default(),
+            edits: EditLog::default(),
+            active_view: NavView::MyLibrary,
+            system_origin_filter: SystemOriginFilter::All,
+            choose_start_view: true,
+            favorites_only: false,
+            selected_collection: None,
+            search_query: String::new(),
+            search_exact: false,
+            selected_tags: BTreeSet::new(),
+            available_tags: Vec::new(),
+            commercial_safe_only: true,
+            sample_preset: SamplePreset::Names,
+            sample_text: String::new(),
+            font_size_px: DEFAULT_FONT_SIZE_PX,
+            canvas_theme: CanvasTheme::Dark,
+            sort_order: SortOrder::Alphabetical,
+            sort_order_custom: false,
+            random_seed: 0x9E37_79B9_7F4A_7C15,
+            grid_columns: 2,
+            compact_list: false,
+            show_settings: false,
+            hovered_card: None,
+            focused_card_idx: None,
+            selected_cards: HashSet::new(),
+            selection_anchor: None,
+            modifiers: keyboard::Modifiers::empty(),
+            active_preview: None,
+            installs: Vec::new(),
+            new_collection_input: String::new(),
+            confirm_delete_collection: None,
+            renaming_collection: None,
+            status_banner: None,
+            toast: None,
+            pending_collisions: Vec::new(),
+            drag_hovered: false,
+            dropped_paths: Vec::new(),
+            snoozed_collisions: HashSet::new(),
+            confirm: None,
+            compare_items: Vec::new(),
+            show_compare: false,
+            compare_pairing_mode: false,
+            compare_heading_text: "Designing With Expressive Type".to_string(),
+            compare_body_text: DEFAULT_PARAGRAPH_TEXT.to_string(),
+            preview_cache_stats: None,
+            provider_last_synced: HashMap::new(),
+            window_geometry: None,
+            switching_to: None,
+            library_loading: false,
+            library_problem: None,
+            backup_age: None,
+            confirm_start_fresh: false,
+            library_issues: Vec::new(),
+            missing_active: Vec::new(),
+            show_issue_details: false,
+            library_sequence: 0,
+            catalog_status: LoadStatus::NotStarted,
+            system_fonts_status: LoadStatus::NotStarted,
+            is_syncing_catalog: false,
+            provider_failures: Vec::new(),
+            local_families: Vec::new(),
+            local_preview_files: HashMap::new(),
+            local_files_by_family: HashMap::new(),
+            license_texts: HashMap::new(),
+            online_families: Vec::new(),
+            system_fonts: Vec::new(),
+            system_counts: (0, 0, 0),
+            card_pool: CardPool::default(),
+            cached_cards: Vec::new(),
+            scroll_offset_y: 0.0,
+            viewport_height: 760.0,
+            overscan_rows: 3,
+            specimens: HashMap::new(),
+            specimen_lru_tick: 0,
+            in_flight_renders: HashMap::new(),
+            failed_previews: HashSet::new(),
+            render_epoch: 1,
+            scale_factor: 1.0,
+            drawer: None,
+        }
+    }
+
+    pub fn workspace(paths: YafaPaths) -> Self {
+        let mut s = Self::onboarding(paths.root.to_string_lossy().into_owned());
+        s.screen = Screen::Workspace;
+        s.paths = Some(paths);
+        s
+    }
+
+    /// Why `yafa.toml` must not be written right now, if so.
+    pub fn save_block_reason(&self) -> Option<&'static str> {
+        if self.library_loading {
+            Some("Your library is still loading. Try again in a moment.")
+        } else if self.library_problem.is_some() {
+            Some("Not changed: your library needs attention first (see above the font list).")
+        } else {
+            None
+        }
+    }
+
+    /// Whether the commercial-safe filter applies to what is currently shown. It guards the
+    /// choice of online fonts; fonts already on this machine are always listed.
+    pub fn license_filter_applies(&self) -> bool {
+        self.active_view == NavView::BrowseOnline
+            || self.favorites_only
+            || self.selected_collection.is_some()
+    }
+
+    pub fn is_preview_failed(&self, font: Option<&PreviewFont>) -> bool {
+        font.is_some_and(|font| self.failed_previews.contains(font))
+    }
+
+    /// Provider failures worth showing: those of sources the user has turned on.
+    pub fn visible_provider_failures(&self) -> impl Iterator<Item = &ProviderFailure> {
+        self.provider_failures
+            .iter()
+            .filter(|failure| self.is_provider_enabled(&failure.provider_id))
+    }
+
+    pub(super) fn is_pending(&self, status: LoadStatus) -> bool {
+        match status {
+            LoadStatus::NotStarted => self.library_loading,
+            LoadStatus::Loading => true,
+            LoadStatus::Done => false,
+        }
+    }
+
+    /// Whether `view` is missing fonts that are still being loaded.
+    pub fn is_view_loading(&self, view: NavView) -> bool {
+        match view {
+            NavView::MyLibrary | NavView::Active => {
+                self.library_loading && self.local_families.is_empty()
+            }
+            NavView::BrowseOnline => {
+                self.online_families.is_empty()
+                    && (self.is_pending(self.catalog_status) || self.is_syncing_catalog)
+            }
+            NavView::System => {
+                self.system_fonts.is_empty() && self.is_pending(self.system_fonts_status)
+            }
+        }
+    }
+
+    /// What to say instead of "nothing here" while the fonts on display are being loaded.
+    pub fn loading_label(&self) -> Option<&'static str> {
+        if self.favorites_only || self.selected_collection.is_some() {
+            return [NavView::MyLibrary, NavView::BrowseOnline, NavView::System]
+                .into_iter()
+                .any(|view| self.is_view_loading(view))
+                .then_some("Loading your fonts…");
+        }
+        self.is_view_loading(self.active_view)
+            .then_some(match self.active_view {
+                NavView::MyLibrary | NavView::Active => "Loading your library…",
+                NavView::BrowseOnline => "Loading online fonts…",
+                NavView::System => "Loading system fonts…",
+            })
+    }
+
+    /// Zero-copy slice of the currently filtered & sorted font cards.
+    pub fn filtered_cards(&self) -> &[Arc<FontCardItem>] {
+        &self.cached_cards
+    }
+
+    /// Count of fonts in a provider (used in the Settings modal).
+    pub fn cached_count_for_provider(&self, provider_id: &str) -> usize {
+        self.online_families
+            .iter()
+            .filter(|f| {
+                f.primary_source.provider.as_str() == provider_id
+                    || f.alternative_sources
+                        .iter()
+                        .any(|s| s.provider.as_str() == provider_id)
+            })
+            .count()
+    }
+
+    /// Returns true if a provider is enabled in user preferences.
+    pub fn is_provider_enabled(&self, provider_id: &str) -> bool {
+        !self
+            .yafa_state
+            .preferences
+            .disabled_providers
+            .contains(provider_id)
+    }
+
+    /// Count of online families that have at least one enabled provider offer.
+    pub fn enabled_online_count(&self) -> usize {
+        let disabled = &self.yafa_state.preferences.disabled_providers;
+        self.online_families
+            .iter()
+            .filter(|fam| {
+                std::iter::once(&fam.primary_source)
+                    .chain(fam.alternative_sources.iter())
+                    .any(|o| !disabled.contains(o.provider.as_str()))
+            })
+            .count()
+    }
+
+    /// Count of local families currently active in the OS.
+    pub fn active_local_count(&self) -> usize {
+        self.local_families
+            .iter()
+            .filter(|f| self.yafa_state.active.contains_key(&f.slug))
+            .count()
+    }
+
+    /// Returns `(total_members, installed_local_count, active_local_count)` for a collection.
+    pub fn collection_local_stats(&self, collection: &str) -> (usize, usize, usize) {
+        let Some(members) = self.yafa_state.collections.get(collection) else {
+            return (0, 0, 0);
+        };
+        let local_slugs: HashSet<&str> = self
+            .local_families
+            .iter()
+            .map(|f| f.slug.as_str())
+            .collect();
+        let mut local = 0;
+        let mut active = 0;
+        for slug in members {
+            if local_slugs.contains(slug.as_str()) {
+                local += 1;
+                if self.yafa_state.active.contains_key(slug) {
+                    active += 1;
+                }
+            }
+        }
+        (members.len(), local, active)
+    }
+
+    /// Whether a blocking overlay modal is open (used to guard keyboard grid navigation).
+    pub fn has_modal_open(&self) -> bool {
+        self.show_settings
+            || self.show_compare
+            || self.drawer.is_some()
+            || self.confirm.is_some()
+            || !self.pending_collisions.is_empty()
+    }
+
+    /// `(total_families, user_installed_families, os_bundled_families)`, counted when the cards
+    /// are built.
+    pub fn system_family_counts(&self) -> (usize, usize, usize) {
+        self.system_counts
+    }
+
+    pub(crate) fn count_system_families(&self) -> (usize, usize, usize) {
+        let mut user_installed: HashMap<String, bool> = HashMap::new();
+        for entry in &self.system_fonts {
+            *user_installed
+                .entry(slugify_family(&entry.family_name))
+                .or_default() |= entry.origin == SystemFontOrigin::UserInstalled;
+        }
+        let total = user_installed.len();
+        let by_user = user_installed.values().filter(|by_user| **by_user).count();
+        (total, by_user, total - by_user)
+    }
+
+    /// Returns true when the user has narrowed the current view via search, tags, or origin filter.
+    pub fn has_active_filters(&self) -> bool {
+        !self.search_query.trim().is_empty()
+            || !self.selected_tags.is_empty()
+            || (self.active_view == NavView::System
+                && !self.favorites_only
+                && self.selected_collection.is_none()
+                && self.system_origin_filter != SystemOriginFilter::All)
+    }
+
+    /// Shows a message in the sidebar and as a toast.
+    pub(crate) fn notify(&mut self, toast: ToastNotice) {
+        self.status_banner = Some(toast.message.clone());
+        self.toast = Some(toast);
+    }
+}
