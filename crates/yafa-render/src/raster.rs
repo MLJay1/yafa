@@ -176,10 +176,37 @@ fn describe_opentype_feature(tag: &str) -> Option<(String, bool)> {
     Some((info.0.to_string(), info.1))
 }
 
+/// Hard upper bounds on rasterized specimen canvas dimensions to prevent OOM aborts on
+/// malformed fonts or extreme request parameters.
+const MAX_CANVAS_DIM_PX: u32 = 8192;
+const MAX_CANVAS_PIXELS: usize = 16_000_000;
+
 /// Shapes `req.text` with `rustybuzz`, extracts outlines with `skrifa`, and rasterizes
 /// an anti-aliased RGBA8 specimen strip using `zeno`.
 pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<RenderedSpecimen> {
-    let font_size = req.font_size_px.max(1.0);
+    render_specimen_with_face(font_bytes, None, req)
+}
+
+pub(crate) fn render_specimen_with_face(
+    font_bytes: &[u8],
+    cached_face: Option<&rustybuzz::Face<'_>>,
+    req: &RenderRequest,
+) -> Result<RenderedSpecimen> {
+    let font_size = if req.font_size_px.is_finite() {
+        req.font_size_px.clamp(1.0, 2048.0)
+    } else {
+        32.0
+    };
+    let letter_spacing_em = if req.letter_spacing_em.is_finite() {
+        req.letter_spacing_em.clamp(-2.0, 10.0)
+    } else {
+        0.0
+    };
+    let line_height = if req.line_height.is_finite() {
+        req.line_height.clamp(0.8, 3.0)
+    } else {
+        1.35
+    };
 
     // Parse skrifa FontRef first so we can fold unmapped case characters on all-caps/unicase fonts.
     let sk_font = FontRef::from_index(font_bytes, req.face_index)
@@ -188,12 +215,10 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
     let shaped_text = apply_unicase_fallback(&sk_font, &req.text);
 
     // 1. Shape text with rustybuzz (honoring variable axis settings, GPOS kerning, GSUB ligatures).
-    let mut rb_face = rustybuzz::Face::from_slice(font_bytes, req.face_index)
-        .ok_or_else(|| RenderError::InvalidFont("rustybuzz failed to parse font face".into()))?;
-
     let rb_variations: Vec<Variation> = req
         .variations
         .iter()
+        .filter(|(_, value)| value.is_finite())
         .filter_map(|(tag, value)| {
             let bytes: [u8; 4] = tag.as_bytes().try_into().ok()?;
             Some(Variation {
@@ -202,9 +227,26 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
             })
         })
         .collect();
-    if !rb_variations.is_empty() {
-        rb_face.set_variations(&rb_variations);
-    }
+
+    let mut owned_face;
+    let rb_face: &rustybuzz::Face<'_> = match cached_face {
+        Some(face) if rb_variations.is_empty() => face,
+        Some(face) => {
+            owned_face = face.clone();
+            owned_face.set_variations(&rb_variations);
+            &owned_face
+        }
+        None => {
+            owned_face =
+                rustybuzz::Face::from_slice(font_bytes, req.face_index).ok_or_else(|| {
+                    RenderError::InvalidFont("rustybuzz failed to parse font face".into())
+                })?;
+            if !rb_variations.is_empty() {
+                owned_face.set_variations(&rb_variations);
+            }
+            &owned_face
+        }
+    };
 
     let upem = rb_face.units_per_em().max(1) as f32;
     let scale = font_size / upem;
@@ -222,10 +264,10 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
         })
         .collect();
 
-    let tracking_px = req.letter_spacing_em * font_size;
+    let tracking_px = letter_spacing_em * font_size;
     let pad = req.padding_px as f32;
 
-    let shape = |text: &str| shape_line(&rb_face, &rb_features, text, scale, tracking_px);
+    let shape = |text: &str| shape_line(rb_face, &rb_features, text, scale, tracking_px);
     let max_line_advance = req
         .wrap_width_px
         .filter(|&w| w > 0)
@@ -265,6 +307,7 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
     let sk_settings: Vec<(SkrifaTag, f32)> = req
         .variations
         .iter()
+        .filter(|(_, value)| value.is_finite())
         .filter_map(|(tag, value)| {
             let bytes: [u8; 4] = tag.as_bytes().try_into().ok()?;
             Some((SkrifaTag::new(&bytes), *value))
@@ -275,9 +318,17 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
 
     let size = Size::new(font_size);
     let metrics = sk_font.metrics(size, location_ref);
-    let ascent = metrics.ascent.max(font_size * 0.7);
-    let descent = metrics.descent.min(-font_size * 0.2);
-    let line_step_px = (font_size * req.line_height.clamp(0.8, 3.0)).max(ascent - descent);
+    let ascent = if metrics.ascent.is_finite() {
+        metrics.ascent.clamp(font_size * 0.7, font_size * 4.0)
+    } else {
+        font_size * 0.8
+    };
+    let descent = if metrics.descent.is_finite() {
+        metrics.descent.clamp(-font_size * 4.0, -font_size * 0.2)
+    } else {
+        -font_size * 0.25
+    };
+    let line_step_px = (font_size * line_height).max(ascent - descent);
 
     let outlines = sk_font.outline_glyphs();
     let mut pen = ZenoPen::default();
@@ -305,13 +356,32 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
         None => (0.0, max_advance_px.max(1.0), top_metric, bottom_metric),
     };
 
-    let natural_width = (raw_right - raw_left + pad * 2.0).ceil().max(1.0) as u32;
-    let height = (raw_bottom - raw_top + pad * 2.0).ceil().max(1.0) as u32;
+    let raw_width_f = (raw_right - raw_left + pad * 2.0).ceil();
+    let raw_height_f = (raw_bottom - raw_top + pad * 2.0).ceil();
+    let natural_width = if raw_width_f.is_finite() {
+        raw_width_f.clamp(1.0, MAX_CANVAS_DIM_PX as f32) as u32
+    } else {
+        1
+    };
+    let mut height = if raw_height_f.is_finite() {
+        raw_height_f.clamp(1.0, MAX_CANVAS_DIM_PX as f32) as u32
+    } else {
+        1
+    };
+    let mut dim_clipped = !raw_width_f.is_finite()
+        || !raw_height_f.is_finite()
+        || raw_width_f > MAX_CANVAS_DIM_PX as f32
+        || raw_height_f > MAX_CANVAS_DIM_PX as f32;
 
     let (width, width_clipped) = match req.max_width_px {
-        Some(max_w) if max_w > 0 && natural_width > max_w => (max_w, true),
+        Some(max_w) if max_w > 0 && natural_width > max_w => (max_w.min(MAX_CANVAS_DIM_PX), true),
         _ => (natural_width, false),
     };
+    let max_h_for_width = (MAX_CANVAS_PIXELS / (width as usize).max(1)).max(1) as u32;
+    if height > max_h_for_width {
+        height = max_h_for_width;
+        dim_clipped = true;
+    }
 
     let shift_x = -raw_left + pad;
     let shift_y = -raw_top + pad;
@@ -320,6 +390,7 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
     shift_commands(&mut commands, shift_x, shift_y);
 
     let clipped = width_clipped
+        || dim_clipped
         || pen.bounds.is_some_and(|(min_x, min_y, max_x, max_y)| {
             min_x + shift_x < -0.5
                 || min_y + shift_y < -0.5
@@ -328,7 +399,11 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
         });
 
     // 4. Rasterize anti-aliased alpha mask with zeno.
-    let mut alpha = vec![0u8; (width as usize) * (height as usize)];
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .filter(|&n| n <= MAX_CANVAS_PIXELS)
+        .ok_or_else(|| RenderError::InvalidFont("specimen canvas dimensions overflowed".into()))?;
+    let mut alpha = vec![0u8; pixel_count];
     if !commands.is_empty() {
         Mask::new(&commands)
             .format(Format::Alpha)
@@ -344,7 +419,7 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
 
     let ink_sum: u64 = alpha.iter().map(|&a| a as u64).sum();
     let rgba = composite_rgba(&alpha, req.foreground, req.background);
-    let content_hash = hash_specimen(width, height, &rgba);
+    let content_hash = hash_specimen(width, height, req.foreground, req.background, &alpha);
 
     Ok(RenderedSpecimen {
         width,
@@ -369,6 +444,9 @@ struct ShapedGlyph {
 struct ShapedLine {
     glyphs: Vec<ShapedGlyph>,
     advance_px: f32,
+    is_rtl: bool,
+    /// Byte length of the text slice actually shaped into this line.
+    shaped_len: usize,
     /// Characters that were shaped as a unit, in visual order.
     clusters: Vec<Cluster>,
 }
@@ -384,30 +462,66 @@ impl ShapedLine {
     /// Positions before each character of `text` and after the last one. Characters that share
     /// a glyph, such as a ligature, divide its width between them.
     fn caret_stops(&self, text: &str, shift_x: f32) -> Vec<f32> {
-        let is_rtl = match (self.clusters.first(), self.clusters.last()) {
-            (Some(first), Some(last)) => first.start > last.start,
-            _ => return vec![shift_x],
-        };
-        let mut clusters: Vec<&Cluster> = self.clusters.iter().collect();
-        clusters.sort_by_key(|cluster| cluster.start);
+        if self.clusters.is_empty() {
+            let count = text.chars().count();
+            return vec![shift_x; count + 1];
+        }
+        let is_rtl = self.is_rtl;
+        let shaped_slice = text.get(..self.shaped_len).unwrap_or(text);
 
-        let mut stops = Vec::with_capacity(text.len() + 1);
-        for (i, cluster) in clusters.iter().enumerate() {
-            let end = clusters.get(i + 1).map_or(text.len(), |next| next.start);
-            let chars = text
-                .get(cluster.start..end)
-                .map_or(1, |s| s.chars().count());
-            let (from, to) = if is_rtl {
-                (cluster.right, cluster.left)
+        // Sort by logical start byte and coalesce any reordered/split duplicate cluster starts.
+        let mut sorted: Vec<(usize, f32, f32)> = self
+            .clusters
+            .iter()
+            .map(|c| (c.start.min(shaped_slice.len()), c.left, c.right))
+            .collect();
+        sorted.sort_by_key(|(start, _, _)| *start);
+        let mut coalesced: Vec<(usize, f32, f32)> = Vec::with_capacity(sorted.len());
+        for (start, left, right) in sorted {
+            if let Some(prev) = coalesced.last_mut()
+                && prev.0 == start
+            {
+                prev.1 = prev.1.min(left);
+                prev.2 = prev.2.max(right);
             } else {
-                (cluster.left, cluster.right)
-            };
+                coalesced.push((start, left, right));
+            }
+        }
+
+        let mut stops = Vec::with_capacity(text.chars().count() + 1);
+        // Emit stops for any leading characters dropped by the shaper before the first cluster.
+        if let Some(&(first_start, first_left, first_right)) = coalesced.first()
+            && first_start > 0
+            && let Some(prefix) = shaped_slice.get(..first_start)
+        {
+            let edge = shift_x + if is_rtl { first_right } else { first_left };
+            for _ in prefix.chars() {
+                stops.push(edge);
+            }
+        }
+
+        for (i, &(start, left, right)) in coalesced.iter().enumerate() {
+            let end = coalesced
+                .get(i + 1)
+                .map_or(shaped_slice.len(), |&(next_start, _, _)| next_start);
+            let chars = shaped_slice
+                .get(start..end)
+                .map_or(1, |s| s.chars().count());
+            let (from, to) = if is_rtl { (right, left) } else { (left, right) };
             stops.extend(
                 (0..chars).map(|n| shift_x + from + (to - from) * n as f32 / chars.max(1) as f32),
             );
         }
-        if let Some(last) = clusters.last() {
-            stops.push(shift_x + if is_rtl { last.left } else { last.right });
+
+        let end_edge = coalesced.last().map_or(shift_x, |&(_, left, right)| {
+            shift_x + if is_rtl { left } else { right }
+        });
+        // Cover any trailing trimmed characters (e.g., trailing spaces or `\r`) + final caret stop.
+        let trailing_chars = text
+            .get(shaped_slice.len()..)
+            .map_or(0, |s| s.chars().count());
+        for _ in 0..=trailing_chars {
+            stops.push(end_edge);
         }
         stops
     }
@@ -422,6 +536,8 @@ fn shape_line(
 ) -> ShapedLine {
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
+    buffer.guess_segment_properties();
+    let is_rtl = buffer.direction() == rustybuzz::Direction::RightToLeft;
     let glyph_buffer = rustybuzz::shape(rb_face, rb_features, buffer);
 
     let infos = glyph_buffer.glyph_infos();
@@ -474,6 +590,8 @@ fn shape_line(
     ShapedLine {
         glyphs,
         advance_px: cursor_x,
+        is_rtl,
+        shaped_len: text.len(),
         clusters,
     }
 }
@@ -569,13 +687,17 @@ impl ZenoPen {
         // Convert font Y-up coordinates into screen Y-down coordinates.
         let sx = self.origin_x + x;
         let sy = self.origin_y - y;
-        self.bounds = Some(match self.bounds {
-            Some((min_x, min_y, max_x, max_y)) => {
-                (min_x.min(sx), min_y.min(sy), max_x.max(sx), max_y.max(sy))
-            }
-            None => (sx, sy, sx, sy),
-        });
-        Point::new(sx, sy)
+        if sx.is_finite() && sy.is_finite() {
+            self.bounds = Some(match self.bounds {
+                Some((min_x, min_y, max_x, max_y)) => {
+                    (min_x.min(sx), min_y.min(sy), max_x.max(sx), max_y.max(sy))
+                }
+                None => (sx, sy, sx, sy),
+            });
+            Point::new(sx, sy)
+        } else {
+            Point::new(0.0, 0.0)
+        }
     }
 }
 
@@ -631,28 +753,35 @@ fn shift_commands(commands: &mut [Command], dx: f32, dy: f32) {
 }
 
 fn composite_rgba(alpha_mask: &[u8], fg: [u8; 4], bg: [u8; 4]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(alpha_mask.len() * 4);
     let fg_a = fg[3] as f32 / 255.0;
     let bg_a = bg[3] as f32 / 255.0;
 
-    for &cov in alpha_mask {
+    // Precompute the 256 possible alpha-blend outcomes once instead of dividing per pixel.
+    let mut lut = [[0u8; 4]; 256];
+    for (cov, slot) in lut.iter_mut().enumerate() {
         let src_a = (cov as f32 / 255.0) * fg_a;
         let out_a = src_a + bg_a * (1.0 - src_a);
-        if out_a <= 0.0 {
+        *slot = if out_a <= 0.0 {
             // Keeps the text color, or edges get darker when the image is scaled.
-            rgba.extend_from_slice(&[fg[0], fg[1], fg[2], 0]);
+            [fg[0], fg[1], fg[2], 0]
         } else {
             let blend = |f: u8, b: u8| -> u8 {
                 let c = (f as f32 * src_a + b as f32 * bg_a * (1.0 - src_a)) / out_a;
                 c.round().clamp(0.0, 255.0) as u8
             };
-            rgba.push(blend(fg[0], bg[0]));
-            rgba.push(blend(fg[1], bg[1]));
-            rgba.push(blend(fg[2], bg[2]));
-            rgba.push((out_a * 255.0).round().clamp(0.0, 255.0) as u8);
-        }
+            [
+                blend(fg[0], bg[0]),
+                blend(fg[1], bg[1]),
+                blend(fg[2], bg[2]),
+                (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+            ]
+        };
     }
 
+    let mut rgba = vec![0u8; alpha_mask.len() * 4];
+    for (&cov, dst) in alpha_mask.iter().zip(rgba.as_chunks_mut::<4>().0) {
+        *dst = lut[cov as usize];
+    }
     rgba
 }
 
@@ -690,7 +819,7 @@ fn apply_unicase_fallback(font: &FontRef<'_>, text: &str) -> String {
     out
 }
 
-fn hash_specimen(width: u32, height: u32, rgba: &[u8]) -> u64 {
+fn hash_specimen(width: u32, height: u32, fg: [u8; 4], bg: [u8; 4], alpha: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
         for &b in bytes {
@@ -700,6 +829,8 @@ fn hash_specimen(width: u32, height: u32, rgba: &[u8]) -> u64 {
     };
     feed(&width.to_le_bytes());
     feed(&height.to_le_bytes());
-    feed(rgba);
+    feed(&fg);
+    feed(&bg);
+    feed(alpha);
     hash
 }

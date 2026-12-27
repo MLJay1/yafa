@@ -17,6 +17,20 @@ pub fn merge_catalog_entries(
 ) -> Vec<MergedCatalogFamily> {
     let local_slugs: HashSet<&str> = local_families.iter().map(|f| f.slug.as_str()).collect();
 
+    // Sort deterministically so cross-provider grouping and `-2` disambiguation never depend
+    // on input row order.
+    let mut entries = entries;
+    entries.sort_by(|a, b| {
+        a.slug
+            .cmp(&b.slug)
+            .then_with(|| {
+                source_priority(&a.provider, a.is_variable)
+                    .cmp(&source_priority(&b.provider, b.is_variable))
+            })
+            .then_with(|| a.provider.as_str().cmp(b.provider.as_str()))
+            .then_with(|| a.provider_font_id.cmp(&b.provider_font_id))
+    });
+
     let mut buckets: BTreeMap<String, Vec<Vec<CatalogEntry>>> = BTreeMap::new();
     for entry in entries {
         let groups = buckets.entry(entry.slug.clone()).or_default();
@@ -29,6 +43,9 @@ pub fn merge_catalog_entries(
         }
     }
 
+    // Reserve every primary base slug up front so `-2`/`-3` suffixes never collide with an
+    // existing real family like `"Foo 2"`.
+    let mut reserved_slugs: HashSet<String> = buckets.keys().cloned().collect();
     let mut merged = Vec::new();
     for (base_slug, groups) in buckets {
         for (index, mut group) in groups.into_iter().enumerate() {
@@ -39,7 +56,14 @@ pub fn merge_catalog_entries(
             let slug = if index == 0 {
                 base_slug.clone()
             } else {
-                format!("{base_slug}-{}", index + 1)
+                let mut suffix = index + 1;
+                loop {
+                    let candidate = format!("{base_slug}-{suffix}");
+                    if reserved_slugs.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                    suffix += 1;
+                }
             };
 
             let mut tags = BTreeSet::new();

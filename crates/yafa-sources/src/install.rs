@@ -238,13 +238,30 @@ impl GfFileRef {
 impl GfDownloadList {
     /// Web address of the variable font for one slope.
     pub(crate) fn variable_font_url(&self, italic: bool) -> Option<&str> {
-        self.file_refs
+        let vars: Vec<&GfFileRef> = self
+            .file_refs
             .iter()
-            .filter(|file| file.is_font() && !file.is_static_build())
-            .find(|file| {
-                file.filename.contains("VariableFont") && file.filename.contains("Italic") == italic
+            .filter(|file| {
+                file.is_font() && !file.is_static_build() && file.filename.contains("VariableFont")
             })
-            .map(|file| file.url.as_str())
+            .collect();
+        if let Some(exact) = vars
+            .iter()
+            .find(|file| file.filename.contains("Italic") == italic)
+        {
+            return Some(exact.url.as_str());
+        }
+        // Single-file variable fonts implement italics via an `ital` or `slnt` axis rather than
+        // shipping a separate `*Italic*VariableFont*` file.
+        if italic
+            && let Some(with_axis) = vars.iter().find(|file| {
+                let lower = file.filename.to_ascii_lowercase();
+                lower.contains("ital") || lower.contains("slnt")
+            })
+        {
+            return Some(with_axis.url.as_str());
+        }
+        None
     }
 }
 
@@ -287,10 +304,13 @@ async fn download_gf_files(
     };
     let fonts = selected
         .into_iter()
-        .map(|file| FontFile {
-            name: safe_leaf_filename(&file.filename),
-            url: file.url,
-            may_be_missing: false,
+        .filter_map(|file| {
+            let name = safe_leaf_filename(&file.filename);
+            (!name.is_empty()).then_some(FontFile {
+                name,
+                url: file.url,
+                may_be_missing: false,
+            })
         })
         .collect();
 
@@ -311,6 +331,8 @@ struct FontsourceDetail {
     #[serde(rename = "defSubset", default)]
     def_subset: Option<String>,
     #[serde(default)]
+    subsets: Vec<String>,
+    #[serde(default)]
     weights: Vec<u16>,
     #[serde(default)]
     styles: Vec<String>,
@@ -328,6 +350,8 @@ struct FontsourceVariant {
 struct FontsourceUrls {
     #[serde(default)]
     ttf: Option<String>,
+    #[serde(default)]
+    woff2: Option<String>,
 }
 
 async fn download_fontsource_files(
@@ -340,7 +364,11 @@ async fn download_fontsource_files(
         .await?
         .require_ok(url)?;
     let detail: FontsourceDetail = serde_json::from_slice(&resp.body)?;
-    let main_subset = detail.def_subset.as_deref().unwrap_or("latin");
+    let main_subset = detail
+        .def_subset
+        .as_deref()
+        .or_else(|| detail.subsets.first().map(String::as_str))
+        .unwrap_or("latin");
 
     let mut fonts = Vec::new();
     if detail.variants.is_empty() {
@@ -357,14 +385,20 @@ async fn download_fontsource_files(
     }
     for (weight, styles) in detail.variants {
         for (style, subsets) in styles {
-            let ttf = subsets
+            let file_url = subsets
                 .get(main_subset)
                 .or_else(|| subsets.values().next())
-                .and_then(|variant| variant.url.ttf.clone());
-            if let Some(ttf) = ttf {
+                .and_then(|variant| {
+                    variant
+                        .url
+                        .ttf
+                        .clone()
+                        .or_else(|| variant.url.woff2.clone())
+                });
+            if let Some(file_url) = file_url {
                 fonts.push(FontFile {
                     name: safe_leaf_filename(&format!("{}-{weight}-{style}.ttf", detail.id)),
-                    url: ttf,
+                    url: file_url,
                     may_be_missing: false,
                 });
             }
@@ -407,9 +441,42 @@ async fn download_files(
             "this source offers no desktop font files".into(),
         ));
     }
+    // Filter empty names and disambiguate duplicate leaf filenames so parallel downloads never
+    // race on the same target file path.
+    let mut seen_names = std::collections::HashSet::new();
+    let mut unique_files = Vec::with_capacity(files.len());
+    for mut file in files {
+        if file.name.is_empty() {
+            continue;
+        }
+        if !seen_names.insert(file.name.to_ascii_lowercase()) {
+            let p = Path::new(&file.name);
+            let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+            let ext = p
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            let mut n = 2usize;
+            loop {
+                let candidate = format!("{stem}_{n}{ext}");
+                if seen_names.insert(candidate.to_ascii_lowercase()) {
+                    file.name = candidate;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        unique_files.push(file);
+    }
+    if unique_files.is_empty() {
+        return Err(SourceError::Parse(
+            "this source offers no desktop font files".into(),
+        ));
+    }
+
     let bundle = DownloadedBundle::new(BundleKind::Files)?;
     let dir = bundle.files_dir();
-    let files_total = files.len();
+    let files_total = unique_files.len();
     let received = AtomicU64::new(0);
     let files_done = AtomicUsize::new(0);
     let report = |total| {
@@ -422,7 +489,7 @@ async fn download_files(
     };
     report(None);
 
-    let jobs: Vec<_> = files
+    let jobs: Vec<_> = unique_files
         .into_iter()
         .map(|file| {
             let (dir, received, files_done, report) = (&dir, &received, &files_done, &report);
@@ -444,7 +511,14 @@ async fn download_files(
                 match result {
                     Err(SourceError::Status { status: 404, .. }) if file.may_be_missing => {}
                     Err(err) => return Err(err),
-                    Ok(()) => finish_font_file(&path)?,
+                    Ok(()) => {
+                        let path_owned = path.clone();
+                        tokio::task::spawn_blocking(move || finish_font_file(&path_owned))
+                            .await
+                            .map_err(|e| {
+                                SourceError::Parse(format!("font post-processing failed: {e}"))
+                            })??;
+                    }
                 }
                 files_done.fetch_add(1, Ordering::Relaxed);
                 report(None);
@@ -460,12 +534,35 @@ async fn download_files(
 }
 
 /// Checks a downloaded font and gives it the format and file extension desktop apps expect.
+/// Avoids reading large already-desktop font files into RAM.
 fn finish_font_file(path: &Path) -> Result<()> {
-    let bytes = fs::read(path).map_err(|e| SourceError::io(path, e))?;
-    let font = to_desktop_font(bytes)?;
-    fs::remove_file(path).map_err(|e| SourceError::io(path, e))?;
-    let target = path.with_extension(font_extension(&font).unwrap_or("ttf"));
-    fs::write(&target, font).map_err(|e| SourceError::io(&target, e))
+    use std::io::Read;
+
+    let mut head = [0u8; 512];
+    let head_len = {
+        let mut f = fs::File::open(path).map_err(|e| SourceError::io(path, e))?;
+        f.read(&mut head).map_err(|e| SourceError::io(path, e))?
+    };
+    let head = &head[..head_len];
+
+    if head.starts_with(b"wOF2") {
+        let bytes = fs::read(path).map_err(|e| SourceError::io(path, e))?;
+        let font = to_desktop_font(bytes)?;
+        let ext = font_extension(&font).unwrap_or("ttf");
+        let target = path.with_extension(ext);
+        fs::remove_file(path).map_err(|e| SourceError::io(path, e))?;
+        return fs::write(&target, font).map_err(|e| SourceError::io(&target, e));
+    }
+
+    let Some(ext) = font_extension(head) else {
+        let _ = fs::remove_file(path);
+        return Err(not_a_font(head));
+    };
+    let target = path.with_extension(ext);
+    if target != path {
+        fs::rename(path, &target).map_err(|e| SourceError::io(&target, e))?;
+    }
+    Ok(())
 }
 
 /// Returns TTF, OTF and TTC data as it is and unpacks WOFF2.

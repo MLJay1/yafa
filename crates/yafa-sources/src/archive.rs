@@ -19,6 +19,42 @@ const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Largest unpacked size accepted for a whole archive. The biggest Nerd Font needs about 2 GB.
 const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Maximum number of files extracted from a single archive to prevent inode exhaustion.
+const MAX_EXTRACTED_ENTRIES: usize = 4096;
+
+/// Reader wrapper that errors once total bytes read exceed `limit`, stopping decompression bombs
+/// even when individual tar entries are skipped.
+struct LimitedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> LimitedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+        }
+    }
+}
+
+impl<R: Read> Read for LimitedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let max = (buf.len() as u64).min(self.remaining.saturating_add(1)) as usize;
+        let n = self.inner.read(&mut buf[..max])?;
+        if n as u64 > self.remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "archive decompressed stream exceeds size limit",
+            ));
+        }
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
 
 /// Unpacks the fonts and accompanying texts of a Nerd Fonts archive into `dest`, leaving out the
 /// Mono and Propo builds unless `extras` asks for them.
@@ -53,12 +89,14 @@ fn unpack_tar_xz(archive: &Path, dest: &Path, wanted: impl Fn(&str) -> bool) -> 
     let damaged = |e: io::Error| SourceError::Parse(format!("the archive is damaged: {e}"));
 
     let file = File::open(archive).map_err(|e| SourceError::io(archive, e))?;
-    let mut tar = tar::Archive::new(XzReader::new(BufReader::new(file), true));
-    let mut fonts = 0;
+    let xz = XzReader::new(BufReader::new(file), true);
+    let mut tar = tar::Archive::new(LimitedReader::new(xz, MAX_TOTAL_BYTES));
+    let mut fonts = 0usize;
+    let mut extracted = 0usize;
     let mut total = 0u64;
 
     for entry in tar.entries().map_err(damaged)? {
-        let mut entry = entry.map_err(damaged)?;
+        let entry = entry.map_err(damaged)?;
         if !entry.header().entry_type().is_file() {
             continue;
         }
@@ -78,7 +116,13 @@ fn unpack_tar_xz(archive: &Path, dest: &Path, wanted: impl Fn(&str) -> bool) -> 
         if !(is_font && wanted(&filename) || is_text) || entry.size() > MAX_ENTRY_BYTES {
             continue;
         }
-        total += entry.size();
+        extracted += 1;
+        if extracted > MAX_EXTRACTED_ENTRIES {
+            return Err(SourceError::Parse(
+                "the archive contains too many files to unpack".into(),
+            ));
+        }
+        total = total.saturating_add(entry.size());
         if total > MAX_TOTAL_BYTES {
             return Err(SourceError::Parse(
                 "the archive is too large to unpack".into(),
@@ -89,25 +133,68 @@ fn unpack_tar_xz(archive: &Path, dest: &Path, wanted: impl Fn(&str) -> bool) -> 
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| SourceError::io(parent, e))?;
         }
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(damaged)?;
-        fs::write(&target, bytes).map_err(|e| SourceError::io(&target, e))?;
+        let mut out = File::create(&target).map_err(|e| SourceError::io(&target, e))?;
+        let written = io::copy(&mut entry.take(MAX_ENTRY_BYTES + 1), &mut out).map_err(damaged)?;
+        if written > MAX_ENTRY_BYTES {
+            let _ = fs::remove_file(&target);
+            return Err(SourceError::Parse(
+                "an archive entry exceeded the size limit".into(),
+            ));
+        }
         fonts += usize::from(is_font);
     }
     Ok(fonts)
 }
 
-/// Path below the destination folder, or `None` if the entry tries to leave it.
+/// Path below the destination folder, or `None` if the entry tries to leave it or uses a
+/// reserved Windows device name.
 fn safe_relative_path(path: &Path) -> Option<PathBuf> {
     let mut safe = PathBuf::new();
     for component in path.components() {
         match component {
             Component::Normal(part) => {
-                safe.push(part.to_string_lossy().replace([':', '\\', '/'], "_"));
+                let cleaned = part
+                    .to_string_lossy()
+                    .replace([':', '\\', '/', '*', '?', '"', '<', '>', '|'], "_");
+                let trimmed = cleaned.trim_end_matches(['.', ' ']);
+                if trimmed.is_empty() || is_windows_reserved_name(trimmed) {
+                    return None;
+                }
+                safe.push(trimmed);
             }
             Component::CurDir => {}
             _ => return None,
         }
     }
     (!safe.as_os_str().is_empty()).then_some(safe)
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }

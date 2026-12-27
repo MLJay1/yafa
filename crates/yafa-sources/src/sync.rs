@@ -73,11 +73,15 @@ pub fn commit_provider_fetch_result(
             if entries.is_empty() {
                 return Err(SourceError::Parse("the font list was empty".into()));
             }
-            let count = entries.len();
-            let rows: Vec<CatalogCacheRow> = entries
-                .into_iter()
-                .map(|entry| CatalogCacheRow {
-                    id: format!("{}:{}", entry.provider.as_str(), entry.provider_font_id),
+            let mut seen_ids = std::collections::HashSet::with_capacity(entries.len());
+            let mut rows = Vec::with_capacity(entries.len());
+            for entry in entries {
+                let id = format!("{}:{}", entry.provider.as_str(), entry.provider_font_id);
+                if !seen_ids.insert(id.clone()) {
+                    continue;
+                }
+                rows.push(CatalogCacheRow {
+                    id,
                     slug: entry.slug.clone(),
                     provider: entry.provider.as_str().to_string(),
                     name: entry.name.clone(),
@@ -87,8 +91,9 @@ pub fn commit_provider_fetch_result(
                     tags: entry.tags.clone(),
                     metadata_json: serde_json::to_string(&entry).unwrap_or_else(|_| "{}".into()),
                     fetched_at: now,
-                })
-                .collect();
+                });
+            }
+            let count = rows.len();
 
             db.replace_provider_catalog_entries(provider_id, &rows)?;
             db.upsert_provider_sync_state(&ProviderSyncState {

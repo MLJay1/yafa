@@ -68,10 +68,14 @@ impl FontProvider for GoogleFontsProvider {
             let mut entries = parse_metadata_json(&raw_meta)?;
 
             // Fetch expressive mood tags best-effort (do not fail catalog sync if CSV is unreachable).
+            // Only cache ETag/Last-Modified when tags also succeeded so a transient CSV failure
+            // doesn't leave all Google Fonts tagless until metadata/fonts changes.
             let empty_headers = HttpRequestHeaders::default();
+            let mut tags_loaded = false;
             if let Ok(csv_resp) = http.get(&self.tags_csv_url, &empty_headers).await
                 && csv_resp.status == 200
             {
+                tags_loaded = true;
                 let csv_text = String::from_utf8_lossy(&csv_resp.body);
                 let tag_map = parse_tags_csv(&csv_text);
                 for entry in &mut entries {
@@ -95,8 +99,8 @@ impl FontProvider for GoogleFontsProvider {
 
             Ok(ProviderFetchResult::Updated {
                 entries,
-                etag: meta_resp.etag,
-                last_modified: meta_resp.last_modified,
+                etag: tags_loaded.then_some(meta_resp.etag).flatten(),
+                last_modified: tags_loaded.then_some(meta_resp.last_modified).flatten(),
             })
         })
     }
@@ -353,7 +357,7 @@ pub fn parse_tags_csv(csv: &str) -> BTreeMap<String, Vec<(String, f32)>> {
         }
 
         let weight = weight_str.trim().parse::<f32>().unwrap_or(50.0);
-        if weight < MIN_GOOGLE_TAG_WEIGHT {
+        if !weight.is_finite() || weight < MIN_GOOGLE_TAG_WEIGHT {
             continue;
         }
 

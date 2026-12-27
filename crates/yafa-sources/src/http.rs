@@ -1,11 +1,13 @@
-use std::fs::File;
 use std::future::Future;
-use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, USER_AGENT};
+use tokio::io::AsyncWriteExt;
+
+static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 use crate::error::{Result, SourceError};
 
@@ -195,7 +197,7 @@ impl HttpClient for ReqwestHttpClient {
         progress: &'a ByteProgress<'a>,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let resp = self
+            let mut resp = self
                 .client
                 .get(url)
                 .header(USER_AGENT, "yafa/0.1")
@@ -204,20 +206,65 @@ impl HttpClient for ReqwestHttpClient {
                 .map_err(|e| request_error(url, &e))?;
             require_ok_status(resp.status().as_u16(), url)?;
 
+            let too_large =
+                || SourceError::Http(format!("{} sent an unexpectedly large file", host_of(url)));
+            if resp
+                .content_length()
+                .is_some_and(|len| len > MAX_DOWNLOAD_BYTES)
+            {
+                return Err(too_large());
+            }
+
             let total = resp.content_length();
-            let mut file =
-                BufWriter::new(File::create(dest).map_err(|e| SourceError::io(dest, e))?);
+            let part_path = sibling_part_path(dest);
+            struct PartCleanup(Option<PathBuf>);
+            impl Drop for PartCleanup {
+                fn drop(&mut self) {
+                    if let Some(path) = self.0.take() {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+            let mut cleanup = PartCleanup(Some(part_path.clone()));
+
+            let raw_file = tokio::fs::File::create(&part_path)
+                .await
+                .map_err(|e| SourceError::io(&part_path, e))?;
+            let mut file = tokio::io::BufWriter::new(raw_file);
             let mut received = 0u64;
             progress(received, total);
-            read_body(url, resp, MAX_DOWNLOAD_BYTES, |chunk| {
-                file.write_all(chunk)
-                    .map_err(|e| SourceError::io(dest, e))?;
+            while let Some(chunk) = resp.chunk().await.map_err(|e| request_error(url, &e))? {
                 received += chunk.len() as u64;
+                if received > MAX_DOWNLOAD_BYTES {
+                    return Err(too_large());
+                }
+                file.write_all(&chunk)
+                    .await
+                    .map_err(|e| SourceError::io(&part_path, e))?;
                 progress(received, total);
-                Ok(())
-            })
-            .await?;
-            file.flush().map_err(|e| SourceError::io(dest, e))
+            }
+            file.flush()
+                .await
+                .map_err(|e| SourceError::io(&part_path, e))?;
+            drop(file);
+
+            if let Err(first_err) = tokio::fs::rename(&part_path, dest).await {
+                let _ = tokio::fs::remove_file(dest).await;
+                tokio::fs::rename(&part_path, dest)
+                    .await
+                    .map_err(|_| SourceError::io(dest, first_err))?;
+            }
+            cleanup.0 = None;
+            Ok(())
         })
     }
+}
+
+fn sibling_part_path(dest: &Path) -> PathBuf {
+    let nonce = PART_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "download".into());
+    dest.with_file_name(format!(".{name}.{}.{nonce}.part", std::process::id()))
 }

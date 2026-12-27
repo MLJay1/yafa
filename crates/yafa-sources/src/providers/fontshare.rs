@@ -54,6 +54,7 @@ impl FontProvider for FontshareProvider {
     ) -> BoxFuture<'a, Result<ProviderFetchResult>> {
         Box::pin(async move {
             let mut all_entries = Vec::new();
+            let mut seen_ids = std::collections::HashSet::new();
             let mut etag = None;
             let mut last_modified = None;
             let mut offset = 0usize;
@@ -85,7 +86,11 @@ impl FontProvider for FontshareProvider {
 
                 let raw = String::from_utf8_lossy(&resp.body);
                 let page = parse_fontshare_page(&raw)?;
-                all_entries.extend(page.entries);
+                for entry in page.entries {
+                    if seen_ids.insert(entry.provider_font_id.clone()) {
+                        all_entries.push(entry);
+                    }
+                }
                 if !page.has_more || page.listed == 0 {
                     break;
                 }
@@ -250,18 +255,30 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
         let is_variable =
             font.is_variable || !axes.is_empty() || font.styles.iter().any(|s| s.is_variable);
 
-        let format_style_file = |raw: &str| -> String {
-            let with_scheme = if raw.starts_with("http://") || raw.starts_with("https://") {
-                raw.to_string()
-            } else if raw.starts_with("//") {
-                format!("https:{raw}")
+        let format_style_file = |raw: &str| -> Option<String> {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                trimmed.to_string()
+            } else if trimmed.starts_with("//") {
+                format!("https:{trimmed}")
             } else {
-                format!("https://{raw}")
+                format!("https://{trimmed}")
             };
-            if with_scheme.ends_with(".ttf") || with_scheme.ends_with(".otf") {
-                with_scheme
+            let path_part = with_scheme
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(&with_scheme)
+                .to_ascii_lowercase();
+            if path_part.ends_with(".ttf")
+                || path_part.ends_with(".otf")
+                || path_part.ends_with(".woff2")
+            {
+                Some(with_scheme)
             } else {
-                format!("{with_scheme}.ttf")
+                Some(format!("{with_scheme}.ttf"))
             }
         };
 
@@ -272,7 +289,7 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
             .or_else(|| font.styles.iter().find(|s| s.default && s.file.is_some()))
             .or_else(|| font.styles.iter().find(|s| s.file.is_some()))
             .and_then(|s| s.file.as_deref())
-            .map(format_style_file);
+            .and_then(format_style_file);
 
         let styles: Vec<CatalogStyle> = font
             .styles
@@ -300,7 +317,7 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
                             format!("{weight_num}")
                         }
                     });
-                let style_preview_url = s.file.as_deref().map(format_style_file);
+                let style_preview_url = s.file.as_deref().and_then(format_style_file);
                 CatalogStyle {
                     name: style_name,
                     weight: weight_num,
@@ -350,24 +367,30 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
             .map(|s| s.chars().take(10).collect::<String>())
             .filter(|s| s.len() == 10);
 
+        let raw_slug = font.slug.trim();
+        let api_slug = if raw_slug.is_empty() {
+            slug.as_str()
+        } else {
+            raw_slug
+        };
+
         entries.push(CatalogEntry {
             provider: ProviderKind::Fontshare,
-            provider_font_id: font.slug.clone(),
-            slug,
+            provider_font_id: api_slug.to_string(),
+            slug: slug.clone(),
             name: font.name,
             designer,
             foundry,
             license,
             license_url: (license == LicenseKind::ItfFree)
                 .then(|| "https://www.fontshare.com/licenses/itf-ffl".to_string()),
-            homepage_url: Some(format!("https://www.fontshare.com/fonts/{}", font.slug)),
+            homepage_url: (!api_slug.is_empty())
+                .then(|| format!("https://www.fontshare.com/fonts/{api_slug}")),
             is_variable,
             axes,
             styles,
-            download_url: Some(format!(
-                "https://api.fontshare.com/v2/fonts/download/{}",
-                font.slug
-            )),
+            download_url: (!api_slug.is_empty())
+                .then(|| format!("https://api.fontshare.com/v2/fonts/download/{api_slug}")),
             preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),

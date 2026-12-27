@@ -15,6 +15,10 @@ use crate::install::{
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Serializes cache eviction scans so concurrent `put()` calls never race on `.tmp` files or
+/// fail on `NotFound` metadata lookups.
+static EVICT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
+
 /// Previews being fetched right now, so that one shown in two places is downloaded once.
 static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
     LazyLock::new(Mutex::default);
@@ -80,12 +84,16 @@ impl PreviewCache {
             std::process::id(),
             fnv1a_64(key.as_bytes())
         ));
-        fs::write(&tmp_path, bytes).map_err(|e| SourceError::io(&tmp_path, e))?;
-        if fs::rename(&tmp_path, &path).is_err() {
-            // Fallback on Windows if another reader momentarily has `path` open.
+        if let Err(err) = fs::write(&tmp_path, bytes) {
             let _ = fs::remove_file(&tmp_path);
-            if !path.is_file() {
-                fs::write(&path, bytes).map_err(|e| SourceError::io(&path, e))?;
+            return Err(SourceError::io(&tmp_path, err));
+        }
+        if let Err(first_err) = fs::rename(&tmp_path, &path) {
+            // On Windows, `rename` fails if `path` exists and isn't replaced atomically.
+            let _ = fs::remove_file(&path);
+            if fs::rename(&tmp_path, &path).is_err() {
+                let _ = fs::remove_file(&tmp_path);
+                fs::write(&path, bytes).map_err(|_| SourceError::io(&path, first_err))?;
             }
         }
         self.evict_over_limit(&path)?;
@@ -98,18 +106,33 @@ impl PreviewCache {
     /// download list with a `#variable` or `#variable-italic` ending.
     pub async fn get_or_fetch_preview(&self, url: &str, http: &dyn HttpClient) -> Result<PathBuf> {
         let key = Self::key(url);
-        if let Some(hit) = self.get(&key) {
+        let cache = self.clone();
+        let key_lookup = key.clone();
+        if let Some(hit) = tokio::task::spawn_blocking(move || cache.get(&key_lookup))
+            .await
+            .ok()
+            .flatten()
+        {
             return Ok(hit);
         }
 
         let lock = self.fetch_lock(&key);
         let _guard = lock.lock().await;
         // Another caller may have finished the same download in the meantime.
-        if let Some(hit) = self.get(&key) {
+        let cache = self.clone();
+        let key_lookup = key.clone();
+        if let Some(hit) = tokio::task::spawn_blocking(move || cache.get(&key_lookup))
+            .await
+            .ok()
+            .flatten()
+        {
             return Ok(hit);
         }
         let bytes = fetch_preview_font(url, http).await?;
-        self.put(&key, &bytes)
+        let cache = self.clone();
+        tokio::task::spawn_blocking(move || cache.put(&key, &bytes))
+            .await
+            .map_err(|e| SourceError::Parse(format!("preview cache write task failed: {e}")))?
     }
 
     /// Forgets the preview font for `url`, e.g. because it turned out to be damaged.
@@ -139,13 +162,17 @@ impl PreviewCache {
             return CacheStats::default();
         };
         let mut stats = CacheStats::default();
-        for meta in read_dir
-            .flatten()
-            .filter_map(|e| e.metadata().ok())
-            .filter(|m| m.is_file())
-        {
-            stats.file_count += 1;
-            stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            if is_temp_file(&path) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                stats.file_count += 1;
+                stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
+            }
         }
         stats
     }
@@ -189,16 +216,22 @@ impl PreviewCache {
     }
 
     fn evict_over_limit(&self, protected_path: &Path) -> Result<()> {
+        let _guard = EVICT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let mut entries = Vec::new();
         let mut total = 0u64;
 
         for entry in fs::read_dir(&self.dir).map_err(|e| SourceError::io(&self.dir, e))? {
             let entry = entry.map_err(|e| SourceError::io(&self.dir, e))?;
             let path = entry.path();
-            if !path.is_file() {
+            if is_temp_file(&path) {
                 continue;
             }
-            let meta = entry.metadata().map_err(|e| SourceError::io(&path, e))?;
+            let meta = match entry.metadata() {
+                Ok(meta) if meta.is_file() => meta,
+                Ok(_) => continue,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(SourceError::io(&path, err)),
+            };
             let len = meta.len();
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             total = total.saturating_add(len);
@@ -226,6 +259,12 @@ impl PreviewCache {
     }
 }
 
+fn is_temp_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+}
+
 async fn fetch_preview_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
     if is_gf_download_list(url) {
         let list_url = url.split('#').next().unwrap_or(url);
@@ -245,12 +284,22 @@ async fn fetch_preview_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>>
     };
     match extract_css_font_url(&body) {
         Some(font_url) => fetch_font(&font_url, http).await,
-        None => to_desktop_font(body),
+        None => decompress_if_woff2(body).await,
     }
 }
 
 async fn fetch_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
-    to_desktop_font(fetch(url, http).await?)
+    decompress_if_woff2(fetch(url, http).await?).await
+}
+
+async fn decompress_if_woff2(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if bytes.starts_with(b"wOF2") {
+        tokio::task::spawn_blocking(move || to_desktop_font(bytes))
+            .await
+            .map_err(|e| SourceError::Parse(format!("WOFF2 decode task failed: {e}")))?
+    } else {
+        to_desktop_font(bytes)
+    }
 }
 
 async fn fetch(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
