@@ -163,6 +163,10 @@ pub struct AppState {
     pub online_families: Vec<MergedCatalogFamily>,
     pub system_fonts: Vec<SystemFontEntry>,
     pub(crate) system_counts: (usize, usize, usize),
+    pub(crate) local_slugs_cached: HashSet<String>,
+    pub(crate) active_local_count_cached: usize,
+    pub(crate) enabled_online_count_cached: usize,
+    pub(crate) provider_counts_cached: HashMap<String, usize>,
     pub(crate) card_pool: CardPool,
     /// The cards on display after search and tags, in order.
     pub cached_cards: Vec<Arc<FontCardItem>>,
@@ -255,6 +259,10 @@ impl AppState {
             online_families: Vec::new(),
             system_fonts: Vec::new(),
             system_counts: (0, 0, 0),
+            local_slugs_cached: HashSet::new(),
+            active_local_count_cached: 0,
+            enabled_online_count_cached: 0,
+            provider_counts_cached: HashMap::new(),
             card_pool: CardPool::default(),
             cached_cards: Vec::new(),
             scroll_offset_y: 0.0,
@@ -354,15 +362,10 @@ impl AppState {
 
     /// Count of fonts in a provider (used in the Settings modal).
     pub fn cached_count_for_provider(&self, provider_id: &str) -> usize {
-        self.online_families
-            .iter()
-            .filter(|f| {
-                f.primary_source.provider.as_str() == provider_id
-                    || f.alternative_sources
-                        .iter()
-                        .any(|s| s.provider.as_str() == provider_id)
-            })
-            .count()
+        self.provider_counts_cached
+            .get(provider_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Returns true if a provider is enabled in user preferences.
@@ -376,23 +379,48 @@ impl AppState {
 
     /// Count of online families that have at least one enabled provider offer.
     pub fn enabled_online_count(&self) -> usize {
-        let disabled = &self.yafa_state.preferences.disabled_providers;
-        self.online_families
-            .iter()
-            .filter(|fam| {
-                std::iter::once(&fam.primary_source)
-                    .chain(fam.alternative_sources.iter())
-                    .any(|o| !disabled.contains(o.provider.as_str()))
-            })
-            .count()
+        self.enabled_online_count_cached
     }
 
     /// Count of local families currently active in the OS.
     pub fn active_local_count(&self) -> usize {
-        self.local_families
+        self.active_local_count_cached
+    }
+
+    /// Recomputes cached O(1) sidebar, provider, and local-slug lookup counts.
+    pub(crate) fn refresh_sidebar_counts(&mut self) {
+        self.local_slugs_cached = self.local_families.iter().map(|f| f.slug.clone()).collect();
+        self.active_local_count_cached = self
+            .local_families
             .iter()
             .filter(|f| self.yafa_state.active.contains_key(&f.slug))
-            .count()
+            .count();
+
+        let disabled = &self.yafa_state.preferences.disabled_providers;
+        let mut enabled_online = 0usize;
+        let mut by_provider: HashMap<String, usize> = HashMap::new();
+        for fam in &self.online_families {
+            let mut has_enabled = false;
+            let primary_id = fam.primary_source.provider.as_str();
+            *by_provider.entry(primary_id.to_string()).or_insert(0) += 1;
+            if !disabled.contains(primary_id) {
+                has_enabled = true;
+            }
+            for alt in &fam.alternative_sources {
+                let alt_id = alt.provider.as_str();
+                if alt_id != primary_id {
+                    *by_provider.entry(alt_id.to_string()).or_insert(0) += 1;
+                }
+                if !disabled.contains(alt_id) {
+                    has_enabled = true;
+                }
+            }
+            if has_enabled {
+                enabled_online += 1;
+            }
+        }
+        self.enabled_online_count_cached = enabled_online;
+        self.provider_counts_cached = by_provider;
     }
 
     /// Returns `(total_members, installed_local_count, active_local_count)` for a collection.
@@ -400,15 +428,16 @@ impl AppState {
         let Some(members) = self.yafa_state.collections.get(collection) else {
             return (0, 0, 0);
         };
-        let local_slugs: HashSet<&str> = self
-            .local_families
-            .iter()
-            .map(|f| f.slug.as_str())
-            .collect();
         let mut local = 0;
         let mut active = 0;
         for slug in members {
-            if local_slugs.contains(slug.as_str()) {
+            let is_local = if !self.local_slugs_cached.is_empty() || self.local_families.is_empty()
+            {
+                self.local_slugs_cached.contains(slug.as_str())
+            } else {
+                self.local_families.iter().any(|f| f.slug == *slug)
+            };
+            if is_local {
                 local += 1;
                 if self.yafa_state.active.contains_key(slug) {
                     active += 1;

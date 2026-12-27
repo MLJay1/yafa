@@ -501,6 +501,7 @@ impl DrawerState {
     pub(super) fn reset_for_new_font(&mut self) {
         self.inspection = None;
         self.glyph_specimen_bitmap = None;
+        self.coverage_result = None;
         self.feature_overrides.clear();
         self.axes.clear();
         self.axis_values.clear();

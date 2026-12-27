@@ -62,6 +62,13 @@ impl AppState {
         self.local_preview_files.clear();
         self.local_files_by_family.clear();
         self.license_texts.clear();
+        self.sample_text.clear();
+        self.sample_preset = SamplePreset::Names;
+        self.specimens.clear();
+        self.in_flight_renders.clear();
+        self.failed_previews.clear();
+        self.dropped_paths.clear();
+        self.bump_render_epoch();
         self.library_loading = true;
         self.refresh_local_statuses();
         self.rebuild_filtered_cards();
@@ -123,15 +130,44 @@ impl AppState {
             .rebase(snap.state, snap.saved_revision, &self.yafa_state);
         self.commercial_safe_only = self.yafa_state.preferences.commercial_safe_only;
         let mut needs_render = self.local_files_by_family != snap.local_files_by_family;
-        if let Some(sample) = &self.yafa_state.preferences.sample_text {
-            needs_render |= self.sample_text != *sample;
-            self.sample_text = sample.clone();
-            self.sample_preset = SamplePreset::Custom;
+        if needs_render {
+            // Repaired or overwritten local fonts should be retried on the next render.
+            for (slug, files) in &snap.local_files_by_family {
+                if self.local_files_by_family.get(slug) != Some(files)
+                    && let Some(paths) = &self.paths
+                {
+                    for file in files {
+                        self.failed_previews.remove(&super::PreviewFont::Local(
+                            paths.library.join(&file.rel_path),
+                        ));
+                    }
+                }
+            }
+        }
+        match &self.yafa_state.preferences.sample_text {
+            Some(sample) => {
+                needs_render |= self.sample_text != *sample;
+                self.sample_text = sample.clone();
+                self.sample_preset = SamplePreset::Custom;
+            }
+            None if self.sample_preset == SamplePreset::Custom => {
+                needs_render |= !self.sample_text.is_empty();
+                self.sample_text.clear();
+                self.sample_preset = SamplePreset::Names;
+            }
+            None => {}
         }
         self.local_families = snap.local_families;
         self.local_preview_files = snap.local_preview_files;
         self.local_files_by_family = snap.local_files_by_family;
         self.license_texts = snap.license_texts;
+        self.compare_items.retain(|item| match &item.font {
+            super::PreviewFont::Local(_) => self.local_files_by_family.contains_key(&item.slug),
+            super::PreviewFont::Online(_) => true,
+        });
+        if self.compare_items.is_empty() {
+            self.show_compare = false;
+        }
         self.refresh_local_statuses();
         self.refresh_drawer_files(effects);
         if let Some(notice) = snap.notice {
@@ -301,9 +337,18 @@ impl AppState {
         {
             self.active_preview = None;
         }
-        self.library_sequence = self.library_sequence.max(snapshot.sequence);
-        self.library_loading = false;
-        self.show_library(*snapshot, effects);
+        self.compare_items.retain(|item| !is_gone(&item.slug));
+        if self.compare_items.is_empty() {
+            self.show_compare = false;
+        }
+        if snapshot.sequence >= self.library_sequence {
+            self.library_sequence = snapshot.sequence;
+            self.library_loading = false;
+            self.show_library(*snapshot, effects);
+            if self.edits.has_unsaved(&self.yafa_state) {
+                effects.push(AppEffect::SaveAndSyncActive);
+            }
+        }
         self.notify(report.toast());
     }
 
@@ -451,7 +496,7 @@ impl AppState {
     }
 
     pub(super) fn refresh_catalog_pressed(&mut self, effects: &mut Vec<AppEffect>) {
-        if self.is_syncing_catalog {
+        if self.is_syncing_catalog || self.library_loading {
             return;
         }
         self.is_syncing_catalog = true;

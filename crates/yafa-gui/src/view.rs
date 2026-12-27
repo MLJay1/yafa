@@ -217,6 +217,31 @@ fn view_workspace<'a>(
         root_layers = root_layers.push(view_confirm_modal(action));
     }
 
+    // Keep toasts above modals so notifications triggered inside Settings/Overview/Compare are
+    // visible and clickable.
+    if let Some(toast) = view_toast(state) {
+        let bottom_offset = if state.has_modal_open() {
+            24.0
+        } else {
+            let covered = state.covered_height();
+            if covered > 0.0 { covered } else { 24.0 }
+        };
+        let left_offset = if state.has_modal_open() { 24.0 } else { 244.0 };
+        root_layers = root_layers.push(
+            container(toast)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::End)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 24.0,
+                    bottom: bottom_offset,
+                    left: left_offset,
+                }),
+        );
+    }
+
     if state.drag_hovered {
         root_layers = root_layers.push(view_drag_drop_overlay());
     }
@@ -224,16 +249,12 @@ fn view_workspace<'a>(
     root_layers.into()
 }
 
-/// Messages, installs and the actions for selected fonts, in front of the lower edge of the grid.
+/// Installs and the actions for selected fonts, in front of the lower edge of the grid.
 /// They come and go without moving the fonts.
 fn view_floating(state: &AppState) -> Element<'_, Message> {
-    // The keys tell iced which is which. Without them, a new message would scroll the installs
+    // The keys tell iced which is which. Without them, a new bar would scroll the installs
     // back to the first one.
-    let floating = [
-        view_toast(state),
-        view_installs(state),
-        view_selection_bar(state),
-    ];
+    let floating = [view_installs(state), view_selection_bar(state)];
     let floating = (0..)
         .zip(floating)
         .filter_map(|(key, element)| Some((key, element?)));
@@ -793,7 +814,9 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         slim_scrollable(collections_col).height(Length::Fill),
         create_col,
         space::vertical().height(10),
-        container(text(status_text).size(11).color(status_color)).height(Length::Fixed(34.0)),
+        container(text(status_text).size(11).color(status_color))
+            .height(Length::Fixed(34.0))
+            .clip(true),
         row![
             button(
                 container(

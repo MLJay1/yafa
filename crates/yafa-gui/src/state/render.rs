@@ -85,7 +85,9 @@ impl AppState {
         let cols = self.effective_columns();
         let total_rows = total_cards.div_ceil(cols);
         let h = self.card_height().max(1.0);
-        let first_visible = (self.scroll_offset_y.max(0.0) / h).floor() as usize;
+        let max_scroll = (total_rows as f32 * h - self.viewport_height).max(0.0);
+        let effective_scroll = self.scroll_offset_y.clamp(0.0, max_scroll);
+        let first_visible = (effective_scroll / h).floor() as usize;
         let visible_rows = (self.viewport_height.max(h) / h).ceil() as usize;
 
         let start = first_visible

@@ -14,7 +14,12 @@ impl AppState {
         if !self.show_compare || self.compare_items.is_empty() {
             return Vec::new();
         }
-        (0..self.compare_items.len())
+        let limit = if self.compare_pairing_mode {
+            self.compare_items.len().min(2)
+        } else {
+            self.compare_items.len()
+        };
+        (0..limit)
             .filter_map(|idx| self.compare_render_effect(idx))
             .collect()
     }

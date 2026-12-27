@@ -83,7 +83,7 @@ impl AppState {
         })
     }
 
-    /// Refreshes the overview of a font whose files were just installed or changed.
+    /// Refreshes the overview of a font whose files were just installed, changed, or removed.
     pub(super) fn refresh_drawer_files(&mut self, effects: &mut Vec<AppEffect>) {
         let Some(drawer) = &mut self.drawer else {
             return;
@@ -93,6 +93,22 @@ impl AppState {
             .get(&drawer.slug)
             .filter(|files| !files.is_empty())
         else {
+            if drawer.is_installed {
+                drawer.is_installed = false;
+                drawer.files.clear();
+                drawer.local_preview_path = None;
+                drawer.license_text = None;
+                if let Some(offer) = drawer.selected_offer().cloned() {
+                    drawer.styles = online_style_options(&offer);
+                    drawer.selected_style_idx = default_style_index(&drawer.styles);
+                    drawer.reset_for_new_font();
+                    effects.extend(self.drawer_render_effect());
+                    effects.extend(self.drawer_inspect_effect());
+                } else {
+                    // Purely local font was removed externally.
+                    self.drawer = None;
+                }
+            }
             return;
         };
         drawer.is_installed = true;
@@ -169,8 +185,8 @@ impl AppState {
             }
             drawer.selected_charset_idx = 0;
             drawer.inspection = Some(inspection);
+            effects.extend(self.drawer_glyph_render_effect());
         }
-        effects.extend(self.drawer_glyph_render_effect());
     }
 
     pub(super) fn open_drawer(&mut self, id_or_slug: String, effects: &mut Vec<AppEffect>) {
@@ -400,7 +416,7 @@ impl AppState {
     }
 
     pub(super) fn select_source_offer(&mut self, idx: usize, effects: &mut Vec<AppEffect>) {
-        if let Some(drawer) = &mut self.drawer
+        let new_font = if let Some(drawer) = &mut self.drawer
             && let Some(offer) = drawer.offers.get(idx).cloned()
         {
             drawer.selected_source_idx = idx;
@@ -413,27 +429,31 @@ impl AppState {
                 drawer.selected_style_idx = default_style_index(&drawer.styles);
                 drawer.reset_for_new_font();
             }
+            drawer.font()
+        } else {
+            None
+        };
+        if let Some(font) = &new_font {
+            self.failed_previews.remove(font);
         }
         effects.extend(self.drawer_render_effect());
         effects.extend(self.drawer_inspect_effect());
+        effects.extend(self.drawer_coverage_effect());
     }
 
     pub(super) fn reveal_in_folder(&mut self, slug: String, effects: &mut Vec<AppEffect>) {
-        // Select the active/preview font file inside the family folder when available.
+        // Pick the target purely from state; the background worker checks existence and falls
+        // back to the parent folder without blocking the UI thread.
         let file_target = self
             .drawer
             .as_ref()
             .filter(|d| d.slug == slug)
             .and_then(DrawerState::local_font_path)
-            .or_else(|| self.local_preview_files.get(&slug).cloned())
-            .filter(|p| p.exists());
+            .or_else(|| self.local_preview_files.get(&slug).cloned());
         if let Some(file_path) = file_target {
             effects.push(AppEffect::RevealFolder(file_path));
         } else if let Some(paths) = &self.paths {
-            let fam_dir = paths.family_dir(&slug);
-            if fam_dir.exists() {
-                effects.push(AppEffect::RevealFolder(fam_dir));
-            }
+            effects.push(AppEffect::RevealFolder(paths.family_dir(&slug)));
         }
     }
 }

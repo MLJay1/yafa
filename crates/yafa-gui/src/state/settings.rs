@@ -51,6 +51,13 @@ impl AppState {
 
     pub(super) fn window_resized(&mut self, width: u32, height: u32, effects: &mut Vec<AppEffect>) {
         if width >= 640 && height >= 480 {
+            let estimated_viewport = (height as f32 - 140.0).max(320.0);
+            let grew = estimated_viewport > self.viewport_height;
+            self.viewport_height = estimated_viewport;
+            if grew {
+                effects.extend(self.schedule_visible_renders());
+            }
+
             let mut geom = self.window_geometry.unwrap_or(WindowGeometry {
                 width,
                 height,
@@ -59,8 +66,10 @@ impl AppState {
             });
             geom.width = width;
             geom.height = height;
-            self.window_geometry = Some(geom);
-            effects.push(AppEffect::SaveWindowGeometry(geom));
+            if self.window_geometry != Some(geom) {
+                self.window_geometry = Some(geom);
+                effects.push(AppEffect::SaveWindowGeometry(geom));
+            }
         }
     }
 
@@ -73,18 +82,15 @@ impl AppState {
     }
 
     pub(super) fn window_moved(&mut self, x: i32, y: i32, effects: &mut Vec<AppEffect>) {
-        if let Some(mut geom) = self.window_geometry {
-            geom.x = Some(x);
-            geom.y = Some(y);
-            self.window_geometry = Some(geom);
-            effects.push(AppEffect::SaveWindowGeometry(geom));
-        } else {
-            let geom = WindowGeometry {
-                width: 1320,
-                height: 860,
-                x: Some(x),
-                y: Some(y),
-            };
+        let mut geom = self.window_geometry.unwrap_or(WindowGeometry {
+            width: 1320,
+            height: 860,
+            x: None,
+            y: None,
+        });
+        geom.x = Some(x);
+        geom.y = Some(y);
+        if self.window_geometry != Some(geom) {
             self.window_geometry = Some(geom);
             effects.push(AppEffect::SaveWindowGeometry(geom));
         }

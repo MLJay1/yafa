@@ -155,20 +155,30 @@ impl DebouncedWatcher {
     }
 
     /// Accepts that yafa itself has written `yafa.toml`, and nothing else.
+    #[cfg(test)]
     pub fn accept_state_file(&mut self, paths: &YafaPaths) {
+        self.accept_state_stamp(state_file_stamp(paths));
+    }
+
+    /// Accepts that yafa itself has written `yafa.toml` using a pre-read file stamp so the
+    /// caller doesn't perform disk I/O while holding the watcher mutex.
+    pub fn accept_state_stamp(&mut self, stamp: Option<(u64, i64, u32)>) {
         if let Some(baseline) = &mut self.baseline {
-            Arc::make_mut(baseline).state_file = state_file_stamp(paths);
+            Arc::make_mut(baseline).state_file = stamp;
         }
     }
 
     /// Accepts what yafa itself changed. New files waiting to be imported still count as a
-    /// change: they may have arrived just now.
+    /// change: they may have arrived just now. On the very first baseline (startup), keep the
+    /// scanned state intact so unsettled inbox leftovers don't trigger a spurious reload.
     pub fn accept(&mut self, mut current: WatchFingerprint) {
-        let known = self.baseline.take().unwrap_or_default();
-        current.inbox.retain(|entry| known.inbox.contains(entry));
-        current
-            .loose_library
-            .retain(|entry| known.loose_library.contains(entry));
+        if let Some(known) = self.baseline.take() {
+            current.inbox.retain(|entry| known.inbox.contains(entry));
+            current
+                .loose_library
+                .retain(|entry| known.loose_library.contains(entry));
+        }
+        self.pending = None;
         self.baseline = Some(Arc::new(current));
     }
 
@@ -212,7 +222,7 @@ fn stamps_in(folder: &Path) -> Vec<EntryStamp> {
     stamps
 }
 
-fn state_file_stamp(paths: &YafaPaths) -> Option<(u64, i64, u32)> {
+pub(crate) fn state_file_stamp(paths: &YafaPaths) -> Option<(u64, i64, u32)> {
     let meta = fs::metadata(&paths.state_file).ok()?;
     let (secs, nanos) = mtime_parts(&meta);
     Some((meta.len(), secs, nanos))

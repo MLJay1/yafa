@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
-use iced::widget::{Id, button, column, container, mouse_area, row, slider, space, text};
+use iced::widget::{
+    Id, button, column, container, keyed_column, mouse_area, row, slider, space, text,
+};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Size};
 use yafa_core::LicenseKind;
 use yafa_os::SystemFontOrigin;
@@ -125,9 +127,15 @@ pub(crate) fn view_grid<'a>(
     // Room to scroll the last row out from under what floats there.
     bottom_pad += state.covered_height();
 
-    let mut list_col = column![space::vertical().height(top_pad)]
-        .spacing(0)
-        .width(Length::Fill);
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum GridSlot {
+        TopPad,
+        Row(usize),
+        BottomPad,
+    }
+
+    let mut items: Vec<(GridSlot, Element<'a, Message>)> = Vec::with_capacity(row_range.len() + 2);
+    items.push((GridSlot::TopPad, space::vertical().height(top_pad).into()));
 
     for r in row_range {
         let start = r * cols;
@@ -157,10 +165,15 @@ pub(crate) fn view_grid<'a>(
         for _ in end..start + cols {
             grid_row = grid_row.push(space::horizontal().height(card_h));
         }
-        list_col = list_col.push(grid_row);
+        items.push((GridSlot::Row(r), grid_row.into()));
     }
 
-    list_col = list_col.push(space::vertical().height(bottom_pad));
+    items.push((
+        GridSlot::BottomPad,
+        space::vertical().height(bottom_pad).into(),
+    ));
+
+    let list_col = keyed_column(items).spacing(0).width(Length::Fill);
 
     let grid = slim_scrollable(list_col)
         .id(scrollable_id.clone())

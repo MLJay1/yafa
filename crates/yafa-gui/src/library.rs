@@ -354,37 +354,63 @@ pub fn import_dropped_paths(
 /// Resolves a filename collision by re-ingesting `source` with the user's chosen `policy`.
 /// When `settle_in_place` is `true` (e.g. an inbox file), the source is deleted if fully
 /// consumed or moved to `inbox/_skipped/` if skipped/leftover.
-pub fn resolve_collision(
+/// Applies a collision policy to one or more sources in a single pass, then reloads and syncs
+/// the library once at the end.
+pub fn resolve_collisions(
     paths: YafaPaths,
     os: Option<&dyn OsFontManager>,
-    source: &Path,
+    items: &[(PathBuf, bool)],
     policy: CollisionPolicy,
-    settle_in_place: bool,
 ) -> Result<LibrarySnapshot, String> {
     let mut state =
         open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
     let db = CacheDb::open(&paths.cache_db).map_err(|e| format!("Failed to open cache DB: {e}"))?;
 
-    let source_label = if settle_in_place {
-        "inbox"
-    } else {
-        "local-drop"
-    };
-    let (report, issues) = ingest_and_settle_source_with_woff2(
-        source,
-        &paths,
-        &db,
-        policy,
-        source_label,
-        settle_in_place,
-        state.preferences.convert_woff2_on_import,
-    )
-    .map_err(|e| format!("Could not resolve conflict: {e}"))?;
+    let mut seen_sources = std::collections::HashSet::new();
+    let mut all_issues = Vec::new();
+    let mut touched_families = BTreeSet::new();
+    let mut total_installed = 0usize;
+
+    for (source, settle_in_place) in items {
+        if !seen_sources.insert(source.clone()) {
+            continue;
+        }
+        let source_label = if *settle_in_place {
+            "inbox"
+        } else {
+            "local-drop"
+        };
+        match ingest_and_settle_source_with_woff2(
+            source,
+            &paths,
+            &db,
+            policy,
+            source_label,
+            *settle_in_place,
+            state.preferences.convert_woff2_on_import,
+        ) {
+            Ok((report, issues)) => {
+                total_installed += report.installed_files.len();
+                touched_families.extend(report.touched_families);
+                all_issues.extend(issues);
+            }
+            Err(err) => {
+                let subject = source
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| source.display().to_string());
+                all_issues.push(LibraryIssue::warning(
+                    subject,
+                    format!("Could not resolve conflict: {err}"),
+                ));
+            }
+        }
+    }
     drop(db);
 
-    if state.preferences.activate_on_install && !report.touched_families.is_empty() {
+    if state.preferences.activate_on_install && !touched_families.is_empty() {
         let mut modified = false;
-        for slug in &report.touched_families {
+        for slug in &touched_families {
             if !state.active.contains_key(slug) {
                 state.set_family_active(slug, true);
                 modified = true;
@@ -396,25 +422,40 @@ pub fn resolve_collision(
     }
 
     let mut snap = load_library(paths, os, LoadOptions::again());
-    snap.issues.extend(issues);
-    let installed = report.installed_files.len();
+    snap.issues.extend(all_issues);
     snap.notice = Some(match policy {
-        CollisionPolicy::Overwrite if installed > 0 => {
+        CollisionPolicy::Overwrite if total_installed > 0 => {
             format!(
-                "Updated {installed} font file{}.",
-                if installed == 1 { "" } else { "s" }
+                "Updated {total_installed} font file{}.",
+                if total_installed == 1 { "" } else { "s" }
             )
         }
-        CollisionPolicy::KeepBoth if installed > 0 => {
+        CollisionPolicy::KeepBoth if total_installed > 0 => {
             format!(
-                "Kept both versions ({installed} file{} added).",
-                if installed == 1 { "" } else { "s" }
+                "Kept both versions ({total_installed} file{} added).",
+                if total_installed == 1 { "" } else { "s" }
             )
         }
         CollisionPolicy::Skip => "Skipped conflicting font.".to_string(),
         _ => "Conflict handled.".to_string(),
     });
     Ok(snap)
+}
+
+/// Applies the user's collision policy to a single source.
+pub fn resolve_collision(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    source: &Path,
+    policy: CollisionPolicy,
+    settle_in_place: bool,
+) -> Result<LibrarySnapshot, String> {
+    resolve_collisions(
+        paths,
+        os,
+        &[(source.to_path_buf(), settle_in_place)],
+        policy,
+    )
 }
 
 fn reconcile_and_sync(

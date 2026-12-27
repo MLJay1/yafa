@@ -193,6 +193,7 @@ impl AppState {
         self.yafa_state.preferences.commercial_safe_only = self.commercial_safe_only;
         self.scroll_offset_y = 0.0;
         self.rebuild_filtered_cards();
+        effects.push(AppEffect::ScrollToTop);
         effects.push(AppEffect::SaveStateOnly);
         effects.extend(self.schedule_visible_renders());
     }

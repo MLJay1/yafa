@@ -285,7 +285,7 @@ impl Widget<Message, Theme, Renderer> for SpecimenInput<'_> {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
             | Event::Touch(touch::Event::FingerPressed { .. })
-                if pressed_at.is_some() =>
+                if pressed_at.is_some() && self.line.is_some() =>
             {
                 let position = pressed_at.unwrap_or_default();
                 let index = self.index_at(position.x, area, state.scroll);
@@ -318,7 +318,7 @@ impl Widget<Message, Theme, Renderer> for SpecimenInput<'_> {
             }
             Event::Mouse(mouse::Event::CursorMoved { .. })
             | Event::Touch(touch::Event::FingerMoved { .. })
-                if state.drag_from.is_some() =>
+                if state.drag_from.is_some() && self.line.is_some() =>
             {
                 if let (Some(from), Some(position)) = (state.drag_from, cursor.land().position()) {
                     let index = self.index_at(position.x, area, state.scroll);
@@ -339,29 +339,37 @@ impl Widget<Message, Theme, Renderer> for SpecimenInput<'_> {
                     Event::Window(window::Event::Unfocused) => {
                         state.is_window_unfocused = true;
                         state.shift = false;
+                        state.drag_from = None;
                     }
                     _ => {}
                 }
-                let mut messages = Vec::new();
-                let mut inner = Shell::new(&mut messages);
-                Widget::update(
-                    &mut self.input,
-                    &mut tree.children[0],
-                    event,
-                    layout.child(0),
-                    cursor,
-                    renderer,
-                    clipboard,
-                    &mut inner,
-                    viewport,
-                );
-                // Suggestions of an input method belong next to the visible cursor.
-                if let InputMethod::Enabled { cursor, .. } = inner.input_method_mut()
-                    && let Some(caret) = self.caret(input_of(tree), area, state.scroll)
-                {
-                    *cursor = caret;
+                // When rendering the specimen image, SpecimenInput manages its own caret blink
+                // schedule, so skip forwarding `RedrawRequested` to the hidden inner `TextInput`
+                // to avoid scheduling a second out-of-phase 500ms blink timer.
+                let skip_inner_redraw = self.line.is_some()
+                    && matches!(event, Event::Window(window::Event::RedrawRequested(_)));
+                if !skip_inner_redraw {
+                    let mut messages = Vec::new();
+                    let mut inner = Shell::new(&mut messages);
+                    Widget::update(
+                        &mut self.input,
+                        &mut tree.children[0],
+                        event,
+                        layout.child(0),
+                        cursor,
+                        renderer,
+                        clipboard,
+                        &mut inner,
+                        viewport,
+                    );
+                    // Suggestions of an input method belong next to the visible cursor.
+                    if let InputMethod::Enabled { cursor, .. } = inner.input_method_mut()
+                        && let Some(caret) = self.caret(input_of(tree), area, state.scroll)
+                    {
+                        *cursor = caret;
+                    }
+                    shell.merge(inner, std::convert::identity);
                 }
-                shell.merge(inner, std::convert::identity);
             }
         }
 
@@ -376,11 +384,12 @@ impl Widget<Message, Theme, Renderer> for SpecimenInput<'_> {
             shell.request_redraw();
         }
         if let Event::Window(window::Event::RedrawRequested(now)) = event
-            && shown.is_some()
+            && !state.is_window_unfocused
+            && matches!(shown, Some(cursor::State::Index(_)))
         {
             state.now = Some(*now);
             let since = *state.blinks_since.get_or_insert(*now);
-            let into_phase = (*now - since).as_millis() % BLINK.as_millis();
+            let into_phase = now.saturating_duration_since(since).as_millis() % BLINK.as_millis();
             let rest = BLINK - Duration::from_millis(into_phase as u64);
             shell.request_redraw_at(*now + rest + BLINK_TOLERANCE);
         }

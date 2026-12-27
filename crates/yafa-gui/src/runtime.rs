@@ -33,7 +33,7 @@ use crate::edits::StateEdit;
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
     LoadOptions, describe_problem, import_dropped_paths, load_library, read_library,
-    recover_library, resolve_collision, save_edits, uninstall_families,
+    recover_library, resolve_collisions, save_edits, uninstall_families,
 };
 use crate::state::{
     AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, PreviewFont, ProviderFailure,
@@ -77,6 +77,7 @@ pub struct YafaApp {
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
+    coverage_slot: RenderSlot,
     compare_slots: HashMap<String, RenderSlot>,
     latest_render_epoch: Arc<AtomicU64>,
     search_input_id: Id,
@@ -111,6 +112,9 @@ impl YafaApp {
             let paths = resolve_paths(&cfg);
             let mut state = AppState::workspace(paths.clone());
             state.window_geometry = cfg.window;
+            if let Some(geom) = cfg.window {
+                state.viewport_height = (geom.height as f32 - 140.0).max(320.0);
+            }
             state.library_loading = true;
             (
                 state,
@@ -149,6 +153,7 @@ impl YafaApp {
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
+            coverage_slot: RenderSlot::default(),
             compare_slots: HashMap::new(),
             latest_render_epoch,
             search_input_id,
@@ -332,10 +337,13 @@ impl YafaApp {
             self.card_handles
                 .insert(card_id, Picture::new(&specimen.bitmap));
         }
-        // Bound in-memory specimens and GPU handles via LRU eviction.
+        // Bound in-memory specimens and GPU handles via LRU eviction, and drop handles for any
+        // specimens cleared outright (e.g. when switching libraries).
         for evicted_id in state.prune_old_specimens() {
             self.card_handles.remove(&evicted_id);
         }
+        self.card_handles
+            .retain(|id, _| state.specimens.contains_key(id));
 
         let edited = state.active_preview.as_ref();
         self.card_preview
@@ -421,12 +429,20 @@ impl YafaApp {
                     let _ = messages.send(library_message(opened));
                 })
             }
-            AppEffect::ReloadLibrary => {
-                self.library_task(|paths, os| load_library(paths, os, LoadOptions::again()))
-            }
-            AppEffect::RecoverLibrary(recovery) => {
-                self.library_task(move |paths, os| recover_library(paths, os, recovery))
-            }
+            AppEffect::ReloadLibrary => self.library_task(|paths, os| {
+                let snap = load_library(paths, os, LoadOptions::again());
+                if snap.problem.is_none() {
+                    persist_library_root_if_changed(&snap.paths.root);
+                }
+                snap
+            }),
+            AppEffect::RecoverLibrary(recovery) => self.library_task(move |paths, os| {
+                let snap = recover_library(paths, os, recovery);
+                if snap.problem.is_none() {
+                    persist_library_root_if_changed(&snap.paths.root);
+                }
+                snap
+            }),
             AppEffect::LoadCatalog => {
                 let Some(paths) = self.state.paths.clone() else {
                     return Task::none();
@@ -644,10 +660,13 @@ impl YafaApp {
             ),
             AppEffect::CheckTextCoverage { font, text } => {
                 let loader = self.preview_loader();
+                let ticket = self.coverage_slot.next();
                 Task::future(async move {
-                    let Some(path) = loader.font_path(&font).await else {
-                        return Message::Noop;
-                    };
+                    if !ticket.is_current() {
+                        return None;
+                    }
+                    let path = loader.font_path(&font).await?;
+                    let turn = ticket.wait().await?;
                     let check_text = text.clone();
                     let checked = tokio::task::spawn_blocking(move || {
                         let key = font_key(&path);
@@ -658,16 +677,14 @@ impl YafaApp {
                     })
                     .await
                     .ok()
-                    .flatten();
-                    match checked {
-                        Some(coverage) => Message::TextCoverageChecked {
-                            font,
-                            text,
-                            coverage,
-                        },
-                        None => Message::Noop,
-                    }
+                    .flatten()?;
+                    turn.is_current().then_some(Message::TextCoverageChecked {
+                        font,
+                        text,
+                        coverage: checked,
+                    })
                 })
+                .then(|msg| msg.map_or_else(Task::none, Task::done))
             }
             AppEffect::RenderCompareSpecimen {
                 card_id,
@@ -733,30 +750,51 @@ impl YafaApp {
                 let loader = self.preview_loader();
                 Task::future(async move {
                     let Some(path) = loader.font_path(&font).await else {
-                        return Message::PreviewFailed(font);
+                        return Some(Message::PreviewFailed(font));
                     };
                     let inspected = tokio::task::spawn_blocking(move || {
                         let key = font_key(&path);
                         loader.renderer.inspect_from_path(&key, &path, 0).ok()
                     });
-                    match inspected.await.ok().flatten() {
-                        Some(inspection) => Message::FontInspected { font, inspection },
-                        None => Message::Noop,
-                    }
+                    inspected
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|inspection| Message::FontInspected { font, inspection })
                 })
+                .then(|msg| msg.map_or_else(Task::none, Task::done))
             }
-            AppEffect::RevealFolder(path) => match reveal_in_file_manager(&path) {
-                Ok(()) => Task::none(),
-                Err(err) => {
-                    Task::done(Message::SyncFailed(format!("Could not open folder: {err}")))
-                }
-            },
-            AppEffect::OpenExternalUrl(url) => match open_web_url(&url) {
-                Ok(()) => Task::none(),
-                Err(err) => Task::done(Message::SyncFailed(format!(
-                    "Opening the link failed: {err}"
-                ))),
-            },
+            AppEffect::RevealFolder(path) => Task::future(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    let target = if path.exists() {
+                        path
+                    } else if let Some(parent) = path.parent()
+                        && parent.exists()
+                    {
+                        parent.to_path_buf()
+                    } else {
+                        return Err("path does not exist".to_string());
+                    };
+                    reveal_in_file_manager(&target).map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                result
+                    .err()
+                    .map(|err| Message::SyncFailed(format!("Could not open folder: {err}")))
+            })
+            .then(|msg| msg.map_or_else(Task::none, Task::done)),
+            AppEffect::OpenExternalUrl(url) => Task::future(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    open_web_url(&url).map_err(|e| e.to_string())
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                result
+                    .err()
+                    .map(|err| Message::SyncFailed(format!("Opening the link failed: {err}")))
+            })
+            .then(|msg| msg.map_or_else(Task::none, Task::done)),
             AppEffect::ExportFamiliesDialog {
                 title,
                 families,
@@ -891,32 +929,16 @@ impl YafaApp {
                     return Task::none();
                 };
                 let library = Arc::clone(&self.library);
+                let batch: Vec<(PathBuf, bool)> = items
+                    .into_iter()
+                    .map(|item| (item.collision.incoming_source, item.settle_in_place))
+                    .collect();
                 Task::future(async move {
                     let loaded = library
                         .run(move |access| {
                             let manager = PlatformFontManager::new().ok();
                             let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
-                            let mut seen_sources: HashSet<PathBuf> = HashSet::new();
-                            let mut last_snap = None;
-                            let mut all_issues = Vec::new();
-                            for item in items {
-                                let src = item.collision.incoming_source;
-                                if !seen_sources.insert(src.clone()) {
-                                    continue;
-                                }
-                                let mut snap = resolve_collision(
-                                    paths.clone(),
-                                    os,
-                                    &src,
-                                    policy,
-                                    item.settle_in_place,
-                                )?;
-                                all_issues.append(&mut snap.issues);
-                                last_snap = Some(snap);
-                            }
-                            let mut snap = last_snap
-                                .unwrap_or_else(|| load_library(paths, os, LoadOptions::again()));
-                            snap.issues.extend(all_issues);
+                            let snap = resolve_collisions(paths, os, &batch, policy)?;
                             Ok(access.number(snap))
                         })
                         .await
@@ -933,8 +955,8 @@ impl YafaApp {
                         let _ =
                             tokio::task::spawn_blocking(move || save_window_geometry(geom)).await;
                     }
-                    Message::Noop
                 })
+                .discard()
             }
             AppEffect::ScrollToTop => operation::scroll_to(
                 self.scrollable_id.clone(),
@@ -964,6 +986,7 @@ impl YafaApp {
         if watch.paths != self.state.paths {
             watch.paths = self.state.paths.clone();
             watch.watcher = DebouncedWatcher::default();
+            watch.generation = watch.generation.wrapping_add(1);
         }
         let pending = self.state.pending_collisions.iter();
         let undecided = pending.map(|c| &c.collision.incoming_source);
@@ -972,6 +995,7 @@ impl YafaApp {
             || !ignored.clone().all(|path| watch.ignored.contains(path))
         {
             watch.ignored = ignored.cloned().collect();
+            watch.generation = watch.generation.wrapping_add(1);
         }
     }
 
@@ -1029,17 +1053,23 @@ impl YafaApp {
     ) -> Task<Message> {
         let loader = self.preview_loader();
         Task::future(async move {
+            if !ticket.is_current() {
+                return None;
+            }
             let Some(path) = loader.font_path(&font).await else {
-                return Message::PreviewFailed(font);
+                return ticket.is_current().then_some(Message::PreviewFailed(font));
             };
-            let Some(_turn) = ticket.wait().await else {
-                return Message::Noop;
-            };
-            match loader.render(&font, path, request).await {
+            let turn = ticket.wait().await?;
+            let result = loader.render(&font, path, request).await;
+            if !turn.is_current() {
+                return None;
+            }
+            Some(match result {
                 Some(specimen) => rendered(font, specimen),
                 None => Message::PreviewFailed(font),
-            }
+            })
         })
+        .then(|msg| msg.map_or_else(Task::none, Task::done))
     }
 }
 
@@ -1155,11 +1185,31 @@ impl RenderSlot {
     }
 }
 
+struct RenderTurn {
+    number: u64,
+    newest: Arc<AtomicU64>,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl RenderTurn {
+    fn is_current(&self) -> bool {
+        self.number == self.newest.load(Ordering::Relaxed)
+    }
+}
+
 impl RenderTicket {
+    fn is_current(&self) -> bool {
+        self.number == self.newest.load(Ordering::Relaxed)
+    }
+
     /// Waits until the slot is free. Returns `None` if there is a newer request by then.
-    async fn wait(self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
-        let turn = self.turn.lock_owned().await;
-        (self.number == self.newest.load(Ordering::Relaxed)).then_some(turn)
+    async fn wait(self) -> Option<RenderTurn> {
+        let guard = self.turn.lock_owned().await;
+        (self.number == self.newest.load(Ordering::Relaxed)).then_some(RenderTurn {
+            number: self.number,
+            newest: self.newest,
+            _guard: guard,
+        })
     }
 }
 
@@ -1222,6 +1272,9 @@ struct WatchState {
     /// Files the user already has been asked about.
     ignored: HashSet<PathBuf>,
     watcher: DebouncedWatcher,
+    /// Bumped whenever paths change or an authoritative `accept` lands so older in-flight
+    /// scans never overwrite a newer baseline.
+    generation: u64,
 }
 
 impl WatchState {
@@ -1230,23 +1283,28 @@ impl WatchState {
     }
 
     fn accept_state_file(watch: &Mutex<Self>) {
+        let paths = { Self::lock(watch).paths.clone() };
+        let Some(paths) = paths else {
+            return;
+        };
+        let stamp = crate::watcher::state_file_stamp(&paths);
         let mut watch = Self::lock(watch);
-        if let Some(paths) = watch.paths.clone() {
-            watch.watcher.accept_state_file(&paths);
+        if watch.paths.as_ref() == Some(&paths) {
+            watch.watcher.accept_state_stamp(stamp);
         }
     }
 
     /// Whether something has changed since the last time.
     fn poll(watch: &Mutex<Self>) -> bool {
         let look = Self::lock(watch).watcher.next_scan();
-        Self::scan_with(watch, look, DebouncedWatcher::poll).unwrap_or(false)
+        Self::scan_with(watch, look, false, DebouncedWatcher::poll).unwrap_or(false)
     }
 
     fn scan<T>(
         watch: &Mutex<Self>,
         found: impl FnOnce(&mut DebouncedWatcher, WatchFingerprint) -> T,
     ) -> Option<T> {
-        Self::scan_with(watch, WatchFingerprint::scan, found)
+        Self::scan_with(watch, WatchFingerprint::scan, true, found)
     }
 
     /// Looks at the library and hands the result to the watcher. The interface needs the lock
@@ -1254,17 +1312,30 @@ impl WatchState {
     fn scan_with<T>(
         watch: &Mutex<Self>,
         look: impl FnOnce(&YafaPaths, &HashSet<PathBuf>) -> WatchFingerprint,
+        bump_generation: bool,
         found: impl FnOnce(&mut DebouncedWatcher, WatchFingerprint) -> T,
     ) -> Option<T> {
-        let (paths, ignored) = {
+        let (paths, ignored, start_gen) = {
             let watch = Self::lock(watch);
-            (watch.paths.clone()?, watch.ignored.clone())
+            (
+                watch.paths.clone()?,
+                watch.ignored.clone(),
+                watch.generation,
+            )
         };
         let now = look(&paths, &ignored);
         let mut watch = Self::lock(watch);
-        // Otherwise this was a look at the previous library, or at files that don't count.
-        let is_current = watch.paths.as_ref() == Some(&paths) && watch.ignored == ignored;
-        is_current.then(|| found(&mut watch.watcher, now))
+        // Reject scans started before a library switch, ignored-set update, or newer accept.
+        let is_current = watch.paths.as_ref() == Some(&paths)
+            && watch.ignored == ignored
+            && watch.generation == start_gen;
+        if !is_current {
+            return None;
+        }
+        if bump_generation {
+            watch.generation = watch.generation.wrapping_add(1);
+        }
+        Some(found(&mut watch.watcher, now))
     }
 }
 
@@ -1623,6 +1694,24 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
         let _ = cfg.save(&path);
     }
     snapshot
+}
+
+fn persist_library_root_if_changed(root: &Path) {
+    let Ok(cfg_path) = default_config_file() else {
+        return;
+    };
+    let existing = AppConfig::load(&cfg_path).ok();
+    if existing
+        .as_ref()
+        .is_some_and(|cfg| cfg.library_path == root)
+    {
+        return;
+    }
+    let cfg = AppConfig {
+        library_path: root.to_path_buf(),
+        window: existing.and_then(|c| c.window),
+    };
+    let _ = cfg.save(&cfg_path);
 }
 
 fn save_window_geometry(geom: WindowGeometry) {

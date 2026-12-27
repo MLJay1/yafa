@@ -72,18 +72,21 @@ impl AppState {
     }
 
     pub(super) fn escape_pressed(&mut self) {
+        // Strictly match the top-to-bottom visual modal z-order in `view_workspace`.
         if self.confirm.is_some() {
             self.confirm = None;
-        } else if self.renaming_collection.is_some() {
-            self.renaming_collection = None;
-        } else if self.confirm_delete_collection.is_some() {
-            self.confirm_delete_collection = None;
+        } else if !self.pending_collisions.is_empty() {
+            // Blocking collision modal requires an explicit decision; do not leak Escape behind it.
         } else if self.show_settings {
             self.show_settings = false;
         } else if self.show_compare {
             self.show_compare = false;
         } else if self.drawer.is_some() {
             self.drawer = None;
+        } else if self.renaming_collection.is_some() {
+            self.renaming_collection = None;
+        } else if self.confirm_delete_collection.is_some() {
+            self.confirm_delete_collection = None;
         } else if self.active_preview.is_some() {
             self.active_preview = None;
         } else {

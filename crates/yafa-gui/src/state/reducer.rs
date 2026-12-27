@@ -212,7 +212,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::WindowOpened(_) => {}
         Message::ScaleFactorChanged(scale) => state.scale_factor_changed(scale, &mut effects),
         // Windows reports a far away position while the window is minimized.
-        Message::WindowMoved { x, y } if x < -10_000 || y < -10_000 => {}
+        Message::WindowMoved { x, y } if x <= -8_000 || y <= -8_000 => {}
         Message::WindowMoved { x, y } => state.window_moved(x, y, &mut effects),
 
         // --- Fontshare-style inline live preview on card ---
@@ -331,6 +331,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::SystemFontsScanned(fonts) => {
             state.system_fonts_status = LoadStatus::Done;
             state.system_fonts = fonts;
+            state.system_counts = state.count_system_families();
             state.rebuild_filtered_cards();
             effects.extend(state.schedule_visible_renders());
         }
@@ -439,9 +440,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::SelectSourceOffer(idx) => state.select_source_offer(idx, &mut effects),
         Message::RevealInFolder(slug) => state.reveal_in_folder(slug, &mut effects),
         Message::RevealPath(path) => {
-            if path.exists() {
-                effects.push(AppEffect::RevealFolder(path));
-            }
+            effects.push(AppEffect::RevealFolder(path));
         }
         Message::OpenExternalUrl(url) => {
             if url.starts_with("http://") || url.starts_with("https://") {

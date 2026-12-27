@@ -254,27 +254,41 @@ impl AppState {
     /// Builds the cards of the current view again and applies search, tags and sort order.
     /// Needed whenever fonts, favorites, collections or the view have changed.
     pub fn rebuild_filtered_cards(&mut self) {
-        self.system_counts = self.count_system_families();
+        if self.system_counts == (0, 0, 0) && !self.system_fonts.is_empty() {
+            self.system_counts = self.count_system_families();
+        }
+        self.refresh_sidebar_counts();
         self.card_pool = self.build_card_pool();
         self.refilter_cards();
     }
 
     fn build_card_pool(&self) -> CardPool {
         let is_cross_source_view = self.favorites_only || self.selected_collection.is_some();
+        let members = self
+            .selected_collection
+            .as_ref()
+            .map(|name| self.yafa_state.collections.get(name));
+        let wants_slug = |slug: &str| {
+            (!self.favorites_only || self.yafa_state.favorites.contains(slug))
+                && members.is_none_or(|set| set.is_some_and(|set| set.contains(slug)))
+        };
 
         let raw: Vec<FontCardItem> = if is_cross_source_view {
             // Favorites and Collections span Local Library, Online Catalog, and System Fonts
             // (deduplicated by slug, preferring Local > Online > System) so starred or collected
             // fonts always show up regardless of which tab the user was previously viewing.
+            // Pre-filter by slug membership before constructing cards to avoid cloning thousands
+            // of non-matching online/system items.
             let mut seen_slugs: HashSet<String> = HashSet::new();
             let mut combined = Vec::new();
             for fam in &self.local_families {
-                if seen_slugs.insert(fam.slug.clone()) {
+                if wants_slug(&fam.slug) && seen_slugs.insert(fam.slug.clone()) {
                     combined.push(self.build_local_card(fam, NavView::MyLibrary));
                 }
             }
             for fam in &self.online_families {
-                if !seen_slugs.contains(&fam.slug)
+                if wants_slug(&fam.slug)
+                    && !seen_slugs.contains(&fam.slug)
                     && let Some(card) = self.build_online_card(fam)
                 {
                     seen_slugs.insert(card.slug.clone());
@@ -282,7 +296,7 @@ impl AppState {
                 }
             }
             for card in self.build_system_cards() {
-                if seen_slugs.insert(card.slug.clone()) {
+                if wants_slug(&card.slug) && seen_slugs.insert(card.slug.clone()) {
                     combined.push(card);
                 }
             }
@@ -297,11 +311,11 @@ impl AppState {
                 NavView::MyLibrary | NavView::Active => self
                     .local_families
                     .iter()
-                    .map(|fam| self.build_local_card(fam, self.active_view))
-                    .filter(|item| {
+                    .filter(|fam| {
                         self.active_view != NavView::Active
-                            || item.local_status == LocalStatus::Active
+                            || self.yafa_state.active.contains_key(&fam.slug)
                     })
+                    .map(|fam| self.build_local_card(fam, self.active_view))
                     .collect(),
                 NavView::System => self
                     .build_system_cards()
@@ -320,16 +334,10 @@ impl AppState {
         };
 
         // Leave out what this view never shows, so tag counts reflect what is really there.
-        let members = self
-            .selected_collection
-            .as_ref()
-            .map(|name| self.yafa_state.collections.get(name));
         CardPool::new(raw.into_iter().filter(|card| {
-            (!self.favorites_only || card.is_favorite)
-                && members.is_none_or(|set| set.is_some_and(|set| set.contains(&card.slug)))
-                && !(self.commercial_safe_only
-                    && card.source_view == NavView::BrowseOnline
-                    && !card.license.is_commercial_safe())
+            !(self.commercial_safe_only
+                && card.source_view == NavView::BrowseOnline
+                && !card.license.is_commercial_safe())
         }))
     }
 
@@ -431,9 +439,10 @@ fn compare(order: SortOrder, seed: u64, a: &PoolEntry, b: &PoolEntry) -> Orderin
             .then_with(by_name),
         SortOrder::Oldest => {
             // Fonts without a date come last.
-            let date = |card: &FontCardItem| (card.date_added.is_none(), card.date_added.clone());
-            date(a)
-                .cmp(&date(b))
+            let a_key = (a.date_added.is_none(), a.date_added.as_deref());
+            let b_key = (b.date_added.is_none(), b.date_added.as_deref());
+            a_key
+                .cmp(&b_key)
                 .then_with(|| a.updated_at.cmp(&b.updated_at))
                 .then_with(by_name)
         }

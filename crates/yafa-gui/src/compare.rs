@@ -14,7 +14,7 @@ use crate::theme::{
     TEXT_PRIMARY, choice_btn_style, cream_slider_style, ghost_btn_style, hairline_border,
     minimal_input_style, slim_scrollbar_style,
 };
-use crate::widgets::{Picture, horizontal, modal, specimen_image};
+use crate::widgets::{Picture, horizontal, modal, specimen_image, truncate_label};
 
 pub fn view_compare_modal<'a>(
     state: &'a AppState,
@@ -146,7 +146,8 @@ pub fn view_compare_modal<'a>(
             .style(slim_scrollbar_style),
     )
     .padding(2)
-    .width(Length::Fixed(960.0))
+    .width(Length::Fill)
+    .max_width(960.0)
     .max_height(740.0)
     .style(|_| container::Style {
         background: Some(Background::Color(BG_SURFACE)),
@@ -214,11 +215,11 @@ fn view_compare_column<'a>(
 
     let col_header = row![
         column![
-            text(&item.name)
+            text(truncate_label(&item.name, 24))
                 .size(14)
                 .color(CREAM)
                 .wrapping(Wrapping::None),
-            text(&item.source_name)
+            text(truncate_label(&item.source_name, 26))
                 .size(10)
                 .color(TEXT_MUTED)
                 .wrapping(Wrapping::None),
@@ -291,7 +292,32 @@ fn view_pairing_layout<'a>(
 ) -> Element<'a, Message> {
     let alignment = state.yafa_state.preferences.preview_alignment;
     let heading_item = &state.compare_items[0];
-    let body_item = state.compare_items.get(1).unwrap_or(heading_item);
+    let Some(body_item) = state.compare_items.get(1) else {
+        return container(
+            column![
+                text("Pin a second font to preview Heading + Body pairing")
+                    .size(15)
+                    .color(TEXT_PRIMARY),
+                text(format!(
+                    "Currently pinned: {}. Click the Compare button on one more font card to pair it here.",
+                    heading_item.name
+                ))
+                .size(12)
+                .color(TEXT_MUTED),
+            ]
+            .spacing(8)
+            .align_x(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding([56, 24])
+        .center_x(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(BG_BASE)),
+            border: hairline_border(HAIRLINE),
+            ..Default::default()
+        })
+        .into();
+    };
 
     let inputs = row![
         text_input("Heading copy…", &state.compare_heading_text)
@@ -315,10 +341,13 @@ fn view_pairing_layout<'a>(
 
     let controls = row![
         row![
-            text(format!("HEADING · {}", heading_item.name))
-                .size(10)
-                .color(CREAM)
-                .wrapping(Wrapping::None),
+            text(format!(
+                "HEADING · {}",
+                truncate_label(&heading_item.name, 18)
+            ))
+            .size(10)
+            .color(CREAM)
+            .wrapping(Wrapping::None),
             text(format!("{:.0}px", heading_item.size_px))
                 .size(11)
                 .color(TEXT_MUTED)
@@ -330,14 +359,14 @@ fn view_pairing_layout<'a>(
                 }
             })
             .step(1.0_f32)
-            .width(110)
+            .width(100)
             .style(cream_slider_style),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
         space::horizontal(),
         row![
-            text(format!("BODY · {}", body_item.name))
+            text(format!("BODY · {}", truncate_label(&body_item.name, 18)))
                 .size(10)
                 .color(TEXT_PRIMARY)
                 .wrapping(Wrapping::None),

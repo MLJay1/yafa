@@ -307,11 +307,12 @@ pub(crate) fn view_overview_modal<'a>(
     };
 
     // Beside the preview, so that both can be seen while switching between styles.
+    let style_width = if drawer.paragraph_mode { 150.0 } else { 196.0 };
     let style_choice = (drawer.styles.len() > 1).then(|| {
         style_dropdown(
             &drawer.styles,
             drawer.selected_style_idx,
-            Size::new(196.0, 26.0),
+            Size::new(style_width, 26.0),
             TEXT_PRIMARY,
             Message::SelectModalStyle,
         )
@@ -325,6 +326,7 @@ pub(crate) fn view_overview_modal<'a>(
             .width(width)
             .align_x(Alignment::End)
     };
+    let track_slider_w = if drawer.paragraph_mode { 88 } else { 108 };
     let mut typography_bar = row![
         mode_toggle("Headline", false),
         mode_toggle("Paragraph", true),
@@ -347,15 +349,15 @@ pub(crate) fn view_overview_modal<'a>(
             Message::ModalLetterSpacingChanged,
         )
         .step(0.01_f32)
-        .width(108)
+        .width(track_slider_w)
         .style(cream_slider_style),
     )
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center);
 
     if drawer.paragraph_mode {
         typography_bar = typography_bar
-            .push(space::horizontal().width(10))
+            .push(space::horizontal().width(6))
             .push(slider_reset(
                 drawer.line_height,
                 DrawerState::DEFAULT_LINE_HEIGHT,
@@ -372,7 +374,7 @@ pub(crate) fn view_overview_modal<'a>(
                     Message::ModalLineHeightChanged,
                 )
                 .step(0.05_f32)
-                .width(100)
+                .width(84)
                 .style(cream_slider_style),
             );
     }
@@ -686,12 +688,19 @@ pub(crate) fn view_overview_modal<'a>(
             );
         }
 
+        let glyph_fallback_color = match state.canvas_theme {
+            CanvasTheme::Dark => TEXT_PRIMARY,
+            CanvasTheme::Light => INK_DARK,
+        };
         let glyph_visual: Element<'a, Message> = if let Some(gh) = glyph_handle {
             specimen_image(gh, PreviewAlignment::Left)
                 .height(Length::Fixed(56.0))
                 .into()
         } else if let Some(grp) = insp.charset_groups.get(drawer.selected_charset_idx) {
-            text(&grp.sample).size(18).color(TEXT_PRIMARY).into()
+            text(&grp.sample)
+                .size(18)
+                .color(glyph_fallback_color)
+                .into()
         } else {
             space::vertical().height(1).into()
         };
@@ -933,7 +942,8 @@ pub(crate) fn view_overview_modal<'a>(
     let modal_card = opaque(
         mouse_area(
             modal_panel(container(body).padding(32))
-                .width(Length::Fixed(860.0))
+                .width(Length::Fill)
+                .max_width(860.0)
                 .max_height(740.0),
         )
         .on_press(Message::Noop),
