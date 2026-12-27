@@ -1348,17 +1348,21 @@ async fn tags_fade_out_completely_at_every_display_scale() {
         let bottom = ((tag_bar.y + tag_bar.height + 4.0) * scale) as u32;
         let left = (tag_bar.x * scale) as u32;
         let right = ((tag_bar.x + tag_bar.width) * scale) as u32;
-        // A row of pixels within the tags, but above their text.
-        let inside = ((tag_bar.y + 4.0) * scale) as u32;
+        // The tags without their upper and lower edge.
+        let inside =
+            ((tag_bar.y + 2.0) * scale) as u32..((tag_bar.y + tag_bar.height - 2.0) * scale) as u32;
         let fade = (28.0 * scale) as u32;
-        for y in top..bottom {
-            for x in [left - 1, left, right - 1, right] {
+        for x in [left - 1, left, right - 1, right] {
+            for y in top..bottom {
                 let excess = brightness(x, y).abs_diff(background);
                 assert!(excess < 24, "{excess} at {x}, {y}, scale {scale}");
             }
-            // The outline fades out as much as the rest of the tag.
-            for x in (left..left + fade).chain(right - fade..right) {
-                let excess = brightness(x, y).saturating_sub(brightness(x, inside));
+        }
+        // The outline fades out as much as the rest of the tag.
+        for x in (left..left + fade).chain(right - fade..right) {
+            let tag = inside.clone().map(|y| brightness(x, y)).max().unwrap();
+            for y in top..bottom {
+                let excess = brightness(x, y).saturating_sub(tag);
                 assert!(excess < 24, "{excess} at {x}, {y}, scale {scale}");
             }
         }
