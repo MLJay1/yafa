@@ -220,6 +220,7 @@ impl AppState {
                 .map(|p| p.text.clone())
                 .unwrap_or_else(|| self.display_text_for_card(&card.name));
 
+            let headline_size_px = (self.font_size_px + 12.0).clamp(28.0, 96.0);
             let initial_bmp = self.specimens.get(&card.id).map(|s| s.bitmap.clone());
 
             self.drawer = Some(DrawerState {
@@ -234,10 +235,11 @@ impl AppState {
                 license: card.license,
                 is_installed,
                 modal_text,
-                modal_size_px: (self.font_size_px + 12.0).clamp(28.0, 96.0),
+                modal_size_px: headline_size_px,
+                headline_size_px,
                 paragraph_mode: false,
-                letter_spacing_em: 0.0,
-                line_height: 1.4,
+                letter_spacing_em: DrawerState::DEFAULT_LETTER_SPACING_EM,
+                line_height: DrawerState::DEFAULT_LINE_HEIGHT,
                 coverage_input: String::new(),
                 coverage_result: None,
                 axes: card.axes,
@@ -285,14 +287,14 @@ impl AppState {
                     drawer.modal_text = DEFAULT_PARAGRAPH_TEXT.to_string();
                 }
                 if drawer.modal_size_px > 32.0 {
-                    drawer.modal_size_px = 20.0;
+                    drawer.modal_size_px = drawer.default_size_px();
                 }
             } else {
                 if drawer.modal_text == DEFAULT_PARAGRAPH_TEXT {
                     drawer.modal_text = drawer.name.clone();
                 }
                 if drawer.modal_size_px < 28.0 {
-                    drawer.modal_size_px = 56.0;
+                    drawer.modal_size_px = drawer.default_size_px();
                 }
             }
         }

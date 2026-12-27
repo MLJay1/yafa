@@ -1169,3 +1169,58 @@ async fn snapshots_of_editing() {
     lab.set_scale(1.25);
     lab.capture("37_right_aligned_three_columns.png");
 }
+
+#[tokio::test]
+async fn sliders_are_reset_and_styles_chosen_beside_the_preview() {
+    let mut lab = Lab::new(build_library_state()).await;
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    let controls = |lab: &Lab| {
+        let drawer = lab.state.drawer.as_ref().unwrap();
+        (drawer.letter_spacing_em, drawer.modal_size_px)
+    };
+    const TRACK_RESET: (f32, f32) = (845.0, 253.0);
+    const SIZE_RESET: (f32, f32) = (843.0, 472.0);
+    let initial = controls(&lab);
+
+    // As long as nothing was changed, there is nothing to click.
+    let before = lab.effects.len();
+    lab.click(TRACK_RESET.0, TRACK_RESET.1);
+    lab.click(SIZE_RESET.0, SIZE_RESET.1);
+    assert_eq!(lab.effects.len(), before);
+
+    lab.send(Message::ModalLetterSpacingChanged(0.1));
+    lab.send(Message::ModalFontSizeChanged(100.0));
+    lab.click(TRACK_RESET.0, TRACK_RESET.1);
+    assert_eq!(controls(&lab), (initial.0, 100.0));
+    lab.click(SIZE_RESET.0, SIZE_RESET.1);
+    assert_eq!(controls(&lab), initial);
+
+    // Another style keeps text and size, so that only the style differs.
+    lab.send(Message::ModalFontSizeChanged(100.0));
+    lab.click(498.0, 253.0);
+    lab.capture("46_overview_style_menu.png");
+    lab.click(498.0, 298.0);
+    let drawer = lab.state.drawer.as_ref().unwrap();
+    assert_eq!(drawer.selected_style_idx, 1);
+    assert_eq!(drawer.modal_size_px, 100.0);
+
+    // Each mode has a size of its own to go back to.
+    lab.send(Message::SetModalParagraphMode(true));
+    assert_eq!(controls(&lab).1, 20.0);
+    lab.send(Message::SetModalParagraphMode(false));
+    assert_eq!(controls(&lab), initial);
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_type_controls() {
+    let mut lab = Lab::new(build_library_state()).await;
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.capture("43_overview_styles.png");
+    lab.send(Message::ModalLetterSpacingChanged(0.25));
+    lab.send(Message::ModalFontSizeChanged(80.0));
+    lab.capture("44_overview_slider_resets.png");
+    lab.send(Message::SetModalParagraphMode(true));
+    lab.send(Message::ModalLineHeightChanged(1.85));
+    lab.capture("45_overview_paragraph_resets.png");
+}

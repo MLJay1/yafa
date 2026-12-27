@@ -28,7 +28,7 @@
 | **Phase 5 (Extras, CI & Packaging)** | Paragraph preview with tracking & line-height, live character coverage & Cyrillic/Greek detection, Side-by-Side / Heading+Body comparison modal, collection `.zip` bundle export, opt-in `.woff2` import conversion, library folder switching, preview cache management & provider sync timestamps in Settings, GitHub Actions CI, and Windows/Linux release packaging scripts. | **Complete** |
 | **Final check** | Multi-selection with batch actions, text editing inside the preview (can be turned off), style dropdown, preview alignment, and the fixes listed in section 15 of the improvement report. Afterwards: previews in display resolution, line breaks for all scripts, a watcher that sees changes inside font folders, and `state.rs` split by area (section 16). | **Complete** |
 
-**Automated Test Coverage (Current):** `180` offline workspace tests (`yafa-core`: 54, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 14 + 1 ignored contact-sheet test, `yafa-gui`: 66 + 8 ignored snapshot runs with 42 scenes, `yafa-os`: 23), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `181` offline workspace tests (`yafa-core`: 54, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 14 + 1 ignored contact-sheet test, `yafa-gui`: 67 + 9 ignored snapshot runs with 46 scenes, `yafa-os`: 23), zero Clippy warnings (`-D warnings`).
 
 ---
 

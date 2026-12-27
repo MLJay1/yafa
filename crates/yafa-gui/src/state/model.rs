@@ -419,6 +419,8 @@ pub struct DrawerState {
     pub is_installed: bool,
     pub modal_text: String,
     pub modal_size_px: f32,
+    /// The size headlines are shown in at first.
+    pub headline_size_px: f32,
     pub paragraph_mode: bool,
     pub letter_spacing_em: f32,
     pub line_height: f32,
@@ -443,6 +445,19 @@ pub struct DrawerState {
 }
 
 impl DrawerState {
+    pub const DEFAULT_LETTER_SPACING_EM: f32 = 0.0;
+    pub const DEFAULT_LINE_HEIGHT: f32 = 1.4;
+    const PARAGRAPH_SIZE_PX: f32 = 20.0;
+
+    /// The size a reset goes back to.
+    pub fn default_size_px(&self) -> f32 {
+        if self.paragraph_mode {
+            Self::PARAGRAPH_SIZE_PX
+        } else {
+            self.headline_size_px
+        }
+    }
+
     pub fn variations(&self) -> Vec<(String, f32)> {
         self.axis_values
             .iter()

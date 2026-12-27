@@ -1,15 +1,19 @@
 //! Small building blocks shared by all parts of the window.
 
+use std::fmt;
+
 use iced::alignment::Horizontal;
 use iced::widget::text::Wrapping;
-use iced::widget::{button, container, image, mouse_area, opaque, row, scrollable, space, text};
+use iced::widget::{
+    button, container, image, mouse_area, opaque, pick_list, row, scrollable, space, text,
+};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Size};
 use yafa_core::PreviewAlignment;
 
-use crate::state::{AppState, Message, NavView, PreviewFont, SpecimenBitmap};
+use crate::state::{AppState, Message, NavView, PreviewFont, PreviewStyleOption, SpecimenBitmap};
 use crate::theme::{
     BG_SURFACE, HAIRLINE, HAIRLINE_HOVER, INK_DARK, TEXT_MUTED, TEXT_PRIMARY, cream_btn_style,
-    ghost_btn_style, hairline_border, slim_scrollbar_style,
+    dropdown_style, ghost_btn_style, hairline_border, menu_style, slim_scrollbar_style,
 };
 
 /// Height of a [`view_toggle_switch`].
@@ -236,4 +240,67 @@ pub(crate) fn horizontal(alignment: PreviewAlignment) -> Horizontal {
         PreviewAlignment::Center => Horizontal::Center,
         PreviewAlignment::Right => Horizontal::Right,
     }
+}
+
+/// A style in the dropdown. Two styles can have the same name.
+#[derive(Clone, PartialEq)]
+struct StyleChoice {
+    idx: usize,
+    label: String,
+}
+
+impl fmt::Display for StyleChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// Which style of a family is shown.
+pub(crate) fn style_dropdown<'a>(
+    styles: &[PreviewStyleOption],
+    selected: usize,
+    size: Size,
+    ink: Color,
+    on_select: fn(usize) -> Message,
+) -> Element<'a, Message> {
+    let choice = |(idx, style): (usize, &PreviewStyleOption)| StyleChoice {
+        idx,
+        label: truncate_label(&style.label, (size.width / 6.5) as usize - 3),
+    };
+    let choices: Vec<_> = styles.iter().enumerate().map(choice).collect();
+    let chosen = choices.get(selected).cloned();
+    const MAX_MENU_HEIGHT: f32 = 260.0;
+    // The line of text is a bit higher than its letters. Entries of the menu are as high as the
+    // closed dropdown.
+    let line_height = 11.0 * 1.3;
+    pick_list(choices, chosen, move |choice| on_select(choice.idx))
+        .text_size(11)
+        .padding([(size.height - line_height) / 2.0, 8.0])
+        .width(Length::Fixed(size.width))
+        .menu_height(Length::Fixed(
+            (styles.len() as f32 * size.height).min(MAX_MENU_HEIGHT),
+        ))
+        .style(dropdown_style(ink))
+        .menu_style(menu_style)
+        .into()
+}
+
+/// A small button beside a slider that brings back its first value. As long as the slider still
+/// has that value there is only an empty space, so nothing moves when the button appears.
+pub(crate) fn slider_reset<'a>(
+    value: f32,
+    initial: f32,
+    on_reset: impl Fn(f32) -> Message,
+) -> Element<'a, Message> {
+    const SIZE: f32 = 22.0;
+    if (value - initial).abs() < 0.001 {
+        return space().width(SIZE).height(SIZE).into();
+    }
+    button(container(text("↺").size(14).wrapping(Wrapping::None)).center(Length::Fill))
+        .width(Length::Fixed(SIZE))
+        .height(Length::Fixed(SIZE))
+        .padding(0)
+        .on_press(on_reset(initial))
+        .style(ghost_btn_style(false))
+        .into()
 }

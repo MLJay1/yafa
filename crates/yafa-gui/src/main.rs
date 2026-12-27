@@ -1,3 +1,6 @@
+// A release is a window application: without this, Windows opens a console along with it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use iced::{Point, Size, window};
 use yafa_core::{AppConfig, default_config_file};
 use yafa_gui::YafaApp;
@@ -23,10 +26,19 @@ fn main() -> iced::Result {
         }
     }
 
-    iced::application(YafaApp::boot, YafaApp::update, YafaApp::view)
+    let result = iced::application(YafaApp::boot, YafaApp::update, YafaApp::view)
         .title(YafaApp::title)
         .theme(YafaApp::theme)
         .subscription(YafaApp::subscription)
         .window(settings)
-        .run()
+        .run();
+    // Without a console nobody would see why the window doesn't open.
+    if let Err(problem) = &result {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("yafa")
+            .set_description(format!("yafa could not be started: {problem}"))
+            .show();
+    }
+    result
 }

@@ -4,8 +4,8 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, mouse_area, opaque, row, slider, space, text, text_input,
 };
-use iced::{Alignment, Background, Element, Length};
-use yafa_core::{ActiveMode, ActiveSelection, LicenseKind, PreviewAlignment};
+use iced::{Alignment, Background, Element, Length, Size};
+use yafa_core::{ActiveMode, ActiveSelection, AxisInfo, LicenseKind, PreviewAlignment};
 use yafa_os::SystemFontOrigin;
 
 use crate::state::{AppState, CanvasTheme, DrawerState, Message, NavView};
@@ -15,8 +15,8 @@ use crate::theme::{
     ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
 };
 use crate::widgets::{
-    Picture, horizontal, modal, modal_panel, preview_note, section_divider, specimen_image,
-    view_toggle_switch,
+    Picture, horizontal, modal, modal_panel, preview_note, section_divider, slider_reset,
+    specimen_image, style_dropdown, view_toggle_switch,
 };
 
 /// Centered floating Font Overview modal (breathable, scrollable, generous whitespace)
@@ -306,14 +306,41 @@ pub(crate) fn view_overview_modal<'a>(
         .style(choice_btn_style(active))
     };
 
+    // Beside the preview, so that both can be seen while switching between styles.
+    let style_choice = (drawer.styles.len() > 1).then(|| {
+        style_dropdown(
+            &drawer.styles,
+            drawer.selected_style_idx,
+            Size::new(196.0, 26.0),
+            TEXT_PRIMARY,
+            Message::SelectModalStyle,
+        )
+    });
+    // A fixed width keeps the reset button in place while the value changes.
+    let slider_label = |label: String, width: f32| {
+        text(label)
+            .size(11)
+            .color(TEXT_MUTED)
+            .wrapping(Wrapping::None)
+            .width(width)
+            .align_x(Alignment::End)
+    };
     let mut typography_bar = row![
         mode_toggle("Headline", false),
         mode_toggle("Paragraph", true),
-        space::horizontal(),
-        text(format!("Track {:+.2}em", drawer.letter_spacing_em))
-            .size(11)
-            .color(TEXT_MUTED)
-            .wrapping(Wrapping::None),
+    ]
+    .push(style_choice)
+    .push(space::horizontal())
+    .push(slider_reset(
+        drawer.letter_spacing_em,
+        DrawerState::DEFAULT_LETTER_SPACING_EM,
+        Message::ModalLetterSpacingChanged,
+    ))
+    .push(slider_label(
+        format!("Track {:+.2}em", drawer.letter_spacing_em),
+        76.0,
+    ))
+    .push(
         slider(
             -0.08_f32..=0.25_f32,
             drawer.letter_spacing_em,
@@ -322,19 +349,22 @@ pub(crate) fn view_overview_modal<'a>(
         .step(0.01_f32)
         .width(108)
         .style(cream_slider_style),
-    ]
+    )
     .spacing(8)
     .align_y(Alignment::Center);
 
     if drawer.paragraph_mode {
         typography_bar = typography_bar
-            .push(space::horizontal().width(8))
-            .push(
-                text(format!("Line {:.2}×", drawer.line_height))
-                    .size(11)
-                    .color(TEXT_MUTED)
-                    .wrapping(Wrapping::None),
-            )
+            .push(space::horizontal().width(10))
+            .push(slider_reset(
+                drawer.line_height,
+                DrawerState::DEFAULT_LINE_HEIGHT,
+                Message::ModalLineHeightChanged,
+            ))
+            .push(slider_label(
+                format!("Line {:.2}×", drawer.line_height),
+                56.0,
+            ))
             .push(
                 slider(
                     1.0_f32..=2.2_f32,
@@ -396,11 +426,16 @@ pub(crate) fn view_overview_modal<'a>(
                 .padding([10, 14])
                 .width(Length::Fill)
                 .style(minimal_input_style),
-            text(format!("{:.0}px", drawer.modal_size_px))
-                .size(12)
-                .color(TEXT_MUTED)
-                .wrapping(Wrapping::None)
-                .width(44),
+            row![
+                slider_reset(
+                    drawer.modal_size_px,
+                    drawer.default_size_px(),
+                    Message::ModalFontSizeChanged,
+                ),
+                slider_label(format!("{:.0}px", drawer.modal_size_px), 34.0),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             slider(
                 12.0_f32..=120.0_f32,
                 drawer.modal_size_px,
@@ -461,7 +496,6 @@ pub(crate) fn view_overview_modal<'a>(
                 .get(&axis.tag)
                 .copied()
                 .unwrap_or(axis.default_value);
-            let label = axis.name.as_deref().unwrap_or(&axis.tag);
             let tag = axis.tag.clone();
             let max = if axis.max_value <= axis.min_value {
                 axis.min_value + 1.0
@@ -478,7 +512,7 @@ pub(crate) fn view_overview_modal<'a>(
             };
             axes_grid = axes_grid.push(
                 row![
-                    text(format!("{label} ({})", axis.tag))
+                    text(axis_label(axis))
                         .size(12)
                         .color(TEXT_PRIMARY)
                         .width(170),
@@ -550,110 +584,79 @@ pub(crate) fn view_overview_modal<'a>(
         body = body.push(section_divider()).push(feat_rows);
     }
 
-    // --- Family Styles / Waterfall ---
-    if !drawer.styles.is_empty() || !drawer.files.is_empty() {
+    // --- Installed Files ---
+    if !drawer.files.is_empty() {
         let mut styles_section = column![
-            text(format!(
-                "FAMILY STYLES ({})",
-                if !drawer.files.is_empty() {
-                    drawer.files.len()
-                } else {
-                    drawer.styles.len()
-                }
-            ))
-            .size(11)
-            .color(TEXT_MUTED),
+            text(format!("FAMILY STYLES ({})", drawer.files.len()))
+                .size(11)
+                .color(TEXT_MUTED),
         ]
         .spacing(10);
 
-        if !drawer.files.is_empty() {
-            for (idx, file) in drawer.files.iter().enumerate() {
-                let is_selected = idx == drawer.selected_style_idx;
-                let file_active = match state.yafa_state.active.get(&drawer.slug) {
-                    Some(ActiveSelection::Mode(ActiveMode::All)) => true,
-                    Some(ActiveSelection::Files(set)) => set.contains(&file.filename),
-                    None => false,
-                };
-                styles_section =
-                    styles_section.push(
-                        container(
+        for (idx, file) in drawer.files.iter().enumerate() {
+            let is_selected = idx == drawer.selected_style_idx;
+            let file_active = match state.yafa_state.active.get(&drawer.slug) {
+                Some(ActiveSelection::Mode(ActiveMode::All)) => true,
+                Some(ActiveSelection::Files(set)) => set.contains(&file.filename),
+                None => false,
+            };
+            styles_section = styles_section.push(
+                container(
+                    row![
+                        button(
                             row![
-                                button(
-                                    row![
-                                        text(
-                                            drawer
-                                                .styles
-                                                .get(idx)
-                                                .map_or(&file.subfamily, |style| &style.label),
-                                        )
-                                        .size(13)
-                                        .color(if is_selected { CREAM } else { TEXT_PRIMARY }),
-                                        text(format!(
-                                            "{} · {}",
-                                            file.weight,
-                                            file.format.as_str().to_uppercase()
-                                        ))
-                                        .size(11)
-                                        .color(TEXT_MUTED),
-                                    ]
-                                    .spacing(10)
-                                    .align_y(Alignment::Center),
+                                text(
+                                    drawer
+                                        .styles
+                                        .get(idx)
+                                        .map_or(&file.subfamily, |style| &style.label),
                                 )
-                                .width(Length::Fill)
-                                .padding([4, 6])
-                                .on_press(Message::SelectModalStyle(idx))
-                                .style(transparent_btn_style()),
-                                view_toggle_switch(
-                                    file_active,
-                                    "Active",
-                                    "Off",
-                                    ACTIVE_GREEN,
-                                    Message::ToggleFileActive {
-                                        slug: drawer.slug.clone(),
-                                        filename: file.filename.clone(),
-                                    },
-                                ),
+                                .size(13)
+                                .color(if is_selected {
+                                    CREAM
+                                } else {
+                                    TEXT_PRIMARY
+                                }),
+                                text(format!(
+                                    "{} · {}",
+                                    file.weight,
+                                    file.format.as_str().to_uppercase()
+                                ))
+                                .size(11)
+                                .color(TEXT_MUTED),
                             ]
-                            .spacing(12)
+                            .spacing(10)
                             .align_y(Alignment::Center),
                         )
-                        .padding([8, 12])
-                        .style(move |_| container::Style {
-                            background: Some(Background::Color(if is_selected {
-                                BG_ELEVATED
-                            } else {
-                                BG_BASE
-                            })),
-                            border: hairline_border(if is_selected { CREAM } else { HAIRLINE }),
-                            ..Default::default()
-                        }),
-                    );
-            }
-        } else {
-            for (chunk_idx, chunk) in drawer.styles.chunks(4).enumerate() {
-                let base_i = chunk_idx * 4;
-                let mut r = row![].spacing(8);
-                for (offset, st) in chunk.iter().enumerate() {
-                    let idx = base_i + offset;
-                    let selected = idx == drawer.selected_style_idx;
-                    r = r.push(
-                        button(
-                            container(
-                                text(&st.label)
-                                    .size(12)
-                                    .color(if selected { INK_DARK } else { TEXT_PRIMARY })
-                                    .wrapping(Wrapping::None),
-                            )
-                            .center_y(Length::Fill),
-                        )
-                        .height(Length::Fixed(32.0))
-                        .padding([0, 12])
+                        .width(Length::Fill)
+                        .padding([4, 6])
                         .on_press(Message::SelectModalStyle(idx))
-                        .style(choice_btn_style(selected)),
-                    );
-                }
-                styles_section = styles_section.push(r);
-            }
+                        .style(transparent_btn_style()),
+                        view_toggle_switch(
+                            file_active,
+                            "Active",
+                            "Off",
+                            ACTIVE_GREEN,
+                            Message::ToggleFileActive {
+                                slug: drawer.slug.clone(),
+                                filename: file.filename.clone(),
+                            },
+                        ),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 12])
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(if is_selected {
+                        BG_ELEVATED
+                    } else {
+                        BG_BASE
+                    })),
+                    border: hairline_border(if is_selected { CREAM } else { HAIRLINE }),
+                    ..Default::default()
+                }),
+            );
         }
 
         body = body.push(section_divider()).push(styles_section);
@@ -964,5 +967,29 @@ fn license_label(kind: LicenseKind) -> &'static str {
         LicenseKind::CommercialFree => "Commercial Free",
         LicenseKind::PersonalOnly => "Personal Use Only",
         LicenseKind::Unknown => "Unknown",
+    }
+}
+
+/// The name of a variable axis. Many sources only give its tag.
+fn axis_label(axis: &AxisInfo) -> String {
+    let known = match axis.tag.as_str() {
+        "wght" => "Weight",
+        "wdth" => "Width",
+        "opsz" => "Optical Size",
+        "slnt" => "Slant",
+        "ital" => "Italic",
+        "GRAD" => "Grade",
+        tag => tag,
+    };
+    let name = axis.name.as_deref().map(str::trim).unwrap_or_default();
+    let name = if name.is_empty() || name == axis.tag {
+        known
+    } else {
+        name
+    };
+    if name == axis.tag {
+        name.to_string()
+    } else {
+        format!("{name} ({})", axis.tag)
     }
 }

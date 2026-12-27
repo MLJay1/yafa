@@ -1,14 +1,11 @@
 //! The scrolling grid or list of font cards.
 
 use std::collections::HashMap;
-use std::fmt;
 
 use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Id, button, column, container, mouse_area, pick_list, row, slider, space, text,
-};
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::widget::{Id, button, column, container, mouse_area, row, slider, space, text};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Size};
 use yafa_core::LicenseKind;
 use yafa_os::SystemFontOrigin;
 use yafa_sources::LocalStatus;
@@ -18,16 +15,16 @@ use crate::selection::shows_selection_bar;
 use crate::specimen_input::SpecimenInput;
 use crate::state::{
     AppState, CARD_FOOTER_HEIGHT, CARD_HEADER_HEIGHT, CARD_PADDING, CARD_SPACING, CanvasTheme,
-    CardPreviewState, FontCardItem, Message, NavView, PreviewStyleOption, RenderedText,
+    CardPreviewState, FontCardItem, Message, NavView, RenderedText,
 };
 use crate::theme::{
     ACTIVE_GREEN, ACTIVE_GREEN_INK, BG_BASE, CREAM, HAIRLINE, INK_DARK, PAPER_LIGHT, TEXT_MUTED,
     TEXT_PRIMARY, WARN_AMBER, WARN_AMBER_INK, card_action_btn_style, cream_btn_style,
-    cream_slider_style, dropdown_style, menu_style, transparent_btn_style,
+    cream_slider_style, transparent_btn_style,
 };
 use crate::widgets::{
-    Picture, horizontal, preview_note, slim_scrollable, specimen_image, truncate_label,
-    view_toggle_switch,
+    Picture, horizontal, preview_note, slim_scrollable, specimen_image, style_dropdown,
+    truncate_label, view_toggle_switch,
 };
 
 pub(crate) fn view_grid<'a>(
@@ -588,45 +585,6 @@ fn view_editor<'a>(
         .into()
 }
 
-/// A style in the dropdown. Two styles can have the same name.
-#[derive(Clone, PartialEq)]
-struct StyleChoice {
-    idx: usize,
-    label: String,
-}
-
-impl fmt::Display for StyleChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
-    }
-}
-
-/// Which style of the family is shown.
-fn view_style_choice<'a>(
-    preview: &'a CardPreviewState,
-    width: f32,
-    look: CardLook,
-) -> Element<'a, Message> {
-    let choice = |(idx, style): (usize, &PreviewStyleOption)| StyleChoice {
-        idx,
-        label: truncate_label(&style.label, (width / 6.5) as usize - 3),
-    };
-    let choices: Vec<_> = preview.styles.iter().enumerate().map(choice).collect();
-    let chosen = choices.get(preview.style_idx).cloned();
-    pick_list(choices, chosen, |choice| {
-        Message::CardPreviewSelectStyle(choice.idx)
-    })
-    .text_size(11)
-    .padding([3, 8])
-    .width(Length::Fixed(width))
-    .menu_height(Length::Fixed(
-        (preview.styles.len() as f32 * 21.0).min(240.0),
-    ))
-    .style(dropdown_style(look.ink))
-    .menu_style(menu_style)
-    .into()
-}
-
 fn weight_slider<'a>(preview: &CardPreviewState, width: f32) -> Option<Element<'a, Message>> {
     let (min, current, max) = preview.weight_slider()?;
     Some(
@@ -651,7 +609,13 @@ fn view_active_card<'a>(
     };
     let mut header = row![].spacing(8).align_y(Alignment::Center);
     if preview.styles.len() > 1 {
-        header = header.push(view_style_choice(preview, style_width, look));
+        header = header.push(style_dropdown(
+            &preview.styles,
+            preview.style_idx,
+            Size::new(style_width, 21.0),
+            look.ink,
+            Message::CardPreviewSelectStyle,
+        ));
     }
     // The text may say anything now, so this tells which font it is.
     let is_narrow = state.grid_columns >= 3 && preview.styles.len() > 1;
@@ -698,7 +662,13 @@ fn view_active_compact_row<'a>(
     look: CardLook,
 ) -> Element<'a, Message> {
     let title = if preview.styles.len() > 1 {
-        view_style_choice(preview, 190.0, look)
+        style_dropdown(
+            &preview.styles,
+            preview.style_idx,
+            Size::new(190.0, 21.0),
+            look.ink,
+            Message::CardPreviewSelectStyle,
+        )
     } else {
         small_text(truncate_label(&preview.font_name, 28), look.ink).into()
     };

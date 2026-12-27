@@ -373,3 +373,12 @@ The view code was one file of 3,600 lines and is now split by area (`view`, `gri
 - The Linux version has not been used on a real desktop yet.
 
 **Not covered:** the new version was not started against the real library, and sharp rendering was tested with simulated display scaling, not in a window.
+
+## 17. Overview controls and start
+
+| Area | Now |
+|---|---|
+| Reset buttons | Track, line height and size in the overview each get a small reset button as soon as they differ from their first value. Headlines and paragraphs have a size of their own to go back to. |
+| Styles beside the preview | The style is chosen from a dropdown right above the preview. Text, size and tracking stay as they are, so only the style differs. Installed fonts keep the list below, because their files are activated there. |
+| Axis names | Google Fonts only names the tag of an axis. "wght (wght)" is now "Weight (wght)". |
+| Console window | The release build no longer opens a console. If yafa can't start, a message box says why. |
