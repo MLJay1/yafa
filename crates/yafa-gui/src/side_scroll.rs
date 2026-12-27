@@ -18,6 +18,9 @@ use crate::state::Message;
 /// How far one step of the wheel moves the row.
 const PIXELS_PER_STEP: f32 = 80.0;
 const FADE_WIDTH: f32 = 28.0;
+/// The fade reaches this far beyond the row. Edges between two pixels are drawn on both, so a fade
+/// of the same height would leave a thin line of the row.
+const OVERLAP: f32 = 2.0;
 
 pub(crate) struct SideScroll<'a> {
     content: Element<'a, Message>,
@@ -112,9 +115,9 @@ impl Widget<Message, Theme, Renderer> for SideScroll<'_> {
             viewport,
         );
 
-        let bounds = layout.bounds();
+        let bounds = layout.bounds().expand(OVERLAP);
         let hidden = tree.state.downcast_ref::<Hidden>();
-        let right_edge = bounds.x + bounds.width - FADE_WIDTH;
+        let right_edge = bounds.x + bounds.width - FADE_WIDTH - OVERLAP;
         renderer.with_layer(bounds, |renderer| {
             // The angle points to the end at which the row disappears.
             for (hidden, x, angle) in [
@@ -128,11 +131,14 @@ impl Widget<Message, Theme, Renderer> for SideScroll<'_> {
                 let strength = (hidden / FADE_WIDTH).min(1.0);
                 let fade = Linear::new(Radians(angle))
                     .add_stop(0.0, self.background.scale_alpha(0.0))
-                    .add_stop(1.0, self.background.scale_alpha(strength));
+                    .add_stop(
+                        FADE_WIDTH / (FADE_WIDTH + OVERLAP),
+                        self.background.scale_alpha(strength),
+                    );
                 let quad = Quad {
                     bounds: Rectangle {
                         x,
-                        width: FADE_WIDTH,
+                        width: FADE_WIDTH + OVERLAP,
                         ..bounds
                     },
                     ..Quad::default()

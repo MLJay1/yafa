@@ -389,6 +389,12 @@ impl Lab {
     }
 
     fn capture(&mut self, name: &str) {
+        let (size, rgba) = self.screenshot();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");
+        save_png(&dir.join(name), size.width, size.height, &rgba);
+    }
+
+    fn screenshot(&mut self) -> (Size<u32>, Vec<u8>) {
         let (scale, theme) = (self.scale, app_theme());
         let size = Size::new(
             (WINDOW.width * scale) as u32,
@@ -406,8 +412,7 @@ impl Lab {
             renderer.screenshot(size, scale, BG_BASE)
         });
         assert_eq!(rgba.len(), (size.width * size.height * 4) as usize);
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-snapshots");
-        save_png(&dir.join(name), size.width, size.height, &rgba);
+        (size, rgba)
     }
 }
 
@@ -1313,13 +1318,58 @@ impl Operation for FindTagBar {
     }
 }
 
+fn find_tag_bar(lab: &mut Lab) -> Rectangle {
+    let mut tag_bar = FindTagBar::default();
+    lab.with_ui(|ui, renderer, _| ui.operate(renderer, &mut tag_bar));
+    tag_bar.0.expect("more tags than there is room for")
+}
+
+#[tokio::test]
+async fn tags_fade_out_completely_at_every_display_scale() {
+    for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+        let mut lab = Lab::new(build_state_with_many_tags()).await;
+        // Selected tags are bright, so that anything left of them stands out.
+        for (tag, _) in lab.state.available_tags.clone() {
+            lab.send(Message::ToggleTag(tag));
+        }
+        lab.set_scale(scale);
+        let tag_bar = find_tag_bar(&mut lab);
+        lab.move_to(tag_bar.center_x(), tag_bar.center_y());
+        lab.scroll(130.0);
+        lab.move_to(700.0, 700.0);
+        if scale == 1.5 {
+            lab.capture("52_selected_tags_fading_out.png");
+        }
+
+        let (size, rgba) = lab.screenshot();
+        let brightness = |x: u32, y: u32| rgba[((y * size.width + x) * 4) as usize];
+        let background = brightness((tag_bar.x * scale) as u32 - 5, (tag_bar.y * scale) as u32);
+        let top = ((tag_bar.y - 4.0) * scale) as u32;
+        let bottom = ((tag_bar.y + tag_bar.height + 4.0) * scale) as u32;
+        let left = (tag_bar.x * scale) as u32;
+        let right = ((tag_bar.x + tag_bar.width) * scale) as u32;
+        // A row of pixels within the tags, but above their text.
+        let inside = ((tag_bar.y + 4.0) * scale) as u32;
+        let fade = (28.0 * scale) as u32;
+        for y in top..bottom {
+            for x in [left - 1, left, right - 1, right] {
+                let excess = brightness(x, y).abs_diff(background);
+                assert!(excess < 24, "{excess} at {x}, {y}, scale {scale}");
+            }
+            // The outline fades out as much as the rest of the tag.
+            for x in (left..left + fade).chain(right - fade..right) {
+                let excess = brightness(x, y).saturating_sub(brightness(x, inside));
+                assert!(excess < 24, "{excess} at {x}, {y}, scale {scale}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
     let mut lab = Lab::new(build_state_with_many_tags()).await;
     let last_tag = lab.state.available_tags.last().unwrap().0.clone();
-    let mut tag_bar = FindTagBar::default();
-    lab.with_ui(|ui, renderer, _| ui.operate(renderer, &mut tag_bar));
-    let tag_bar = tag_bar.0.expect("more tags than there is room for");
+    let tag_bar = find_tag_bar(&mut lab);
     let y = tag_bar.center_y();
     let (first, last) = (tag_bar.x + 12.0, tag_bar.x + tag_bar.width - 12.0);
     let wheel = |y| {
