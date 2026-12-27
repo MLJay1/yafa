@@ -159,8 +159,9 @@ fn view_workspace<'a>(
         card_preview_handle,
     );
 
-    let center_pane = column![controls, meta_bar]
-        .push(view_collection_bar(state))
+    // In a column of their own, because iced recognizes a widget by its place among its
+    // neighbours. A note that comes or goes would otherwise move the grid back to its top.
+    let notes = column![view_collection_bar(state)]
         .push(
             state
                 .library_problem
@@ -170,6 +171,9 @@ fn view_workspace<'a>(
         .push(view_library_issues(state))
         .push(view_provider_failures(state))
         .push(view_installs(state))
+        .width(Length::Fill);
+
+    let center_pane = column![controls, meta_bar, notes]
         .push(stack![grid, view_floating(state)])
         .width(Length::Fill)
         .height(Length::Fill);

@@ -1211,6 +1211,49 @@ async fn sliders_are_reset_and_styles_chosen_beside_the_preview() {
     assert_eq!(controls(&lab), initial);
 }
 
+#[tokio::test]
+async fn notes_above_the_fonts_do_not_move_the_list_back_to_the_top() {
+    let mut state = build_demo_state();
+    state.online_families = (10..50)
+        .map(|n| {
+            let name = format!("Font {n}");
+            online_family(
+                &name,
+                ProviderKind::Fontsource,
+                LicenseKind::Ofl,
+                &["Regular"],
+                &[],
+            )
+        })
+        .collect();
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    let mut lab = Lab::new(state).await;
+    lab.move_to(700.0, 600.0);
+    lab.scroll(1500.0);
+    assert_eq!(lab.state.scroll_offset_y, 1500.0);
+
+    let slug = || "font-30".to_string();
+    let changes = [
+        Message::InstallOnlineFamily(slug()),
+        Message::InstallSaving(slug()),
+        Message::InstallFinished {
+            slug: slug(),
+            end: InstallEnd::Failed("example.com did not respond in time".into()),
+        },
+        Message::InstallOnlineFamily(slug()),
+        Message::InstallFinished {
+            slug: slug(),
+            end: InstallEnd::Cancelled,
+        },
+    ];
+    for (n, change) in (1..).zip(changes) {
+        lab.send(change);
+        // The list only tells where it is when it is scrolled.
+        lab.scroll(1.0);
+        assert_eq!(lab.state.scroll_offset_y, 1500.0 + n as f32, "change {n}");
+    }
+}
+
 /// A library with more tags than there is room for, and a font to compare.
 fn build_state_with_many_tags() -> AppState {
     let mut state = build_library_state();
