@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
@@ -8,7 +8,7 @@ use std::ptr;
 use directories::BaseDirs;
 use walkdir::WalkDir;
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, LocalFree,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, LocalFree,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     AddFontResourceW, DEFAULT_CHARSET, EnumFontFamiliesExW, GetDC, LOGFONTW, ReleaseDC,
@@ -18,6 +18,7 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW,
@@ -87,16 +88,19 @@ impl WindowsFontManager {
     }
 
     fn registry_value_name(target: &ActivationTarget) -> String {
-        let label = target
+        let raw_label = target
             .display_name
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&target.filename);
+        let label = raw_label.replace('\0', "");
+        let slug = target.family_slug.replace('\0', "");
+        let file = target.filename.replace('\0', "");
         let format_tag = match target.format {
             FontFormat::Ttf => "TrueType",
             FontFormat::Otf => "OpenType",
         };
-        format!("{label} ({format_tag}) [yafa]")
+        format!("{label} ({format_tag}) [yafa:{slug}/{file}]")
     }
 
     /// Copies, registers and loads one font. Returns `None` if it was already active.
@@ -105,14 +109,15 @@ impl WindowsFontManager {
         &self,
         hkey: HKEY,
         target: &ActivationTarget,
-        existing_reg_paths: &HashSet<String>,
+        existing_reg_paths: &mut HashSet<String>,
     ) -> Result<Option<PathBuf>> {
         let family_dir = self.yafa_fonts_dir.join(&target.family_slug);
         fs::create_dir_all(&family_dir).map_err(|e| OsError::io(&family_dir, e))?;
 
         let active_path = family_dir.join(&target.filename);
+        let norm_active_path = normalize_win_path(&active_path);
         let was_present = active_path.exists();
-        if was_present && existing_reg_paths.contains(&normalize_win_path(&active_path)) {
+        if was_present && existing_reg_paths.contains(&norm_active_path) {
             return Ok(None);
         }
 
@@ -152,45 +157,15 @@ impl WindowsFontManager {
             return Err(OsError::Config("Windows rejected this font file".into()));
         }
 
+        existing_reg_paths.insert(norm_active_path);
         Ok(Some(active_path))
     }
 
-    fn remove_registry_entries_for_path(&self, active_path: &Path) -> Result<()> {
-        let target_norm = normalize_win_path(active_path);
-        let Some(hkey) = open_reg_key(
-            HKEY_CURRENT_USER,
-            &self.registry_subkey,
-            KEY_READ | KEY_WRITE,
-        )?
-        else {
-            return Ok(());
-        };
-        let _guard = RegKeyGuard(hkey);
-
-        let mut to_delete = Vec::new();
-        for (name, value) in enum_reg_string_values(hkey)? {
-            if normalize_win_path(Path::new(&value)) == target_norm {
-                to_delete.push(name);
-            }
-        }
-
-        for name in to_delete {
-            let wide_name = to_wide_null(&name);
-            let status = unsafe { RegDeleteValueW(hkey, wide_name.as_ptr()) };
-            if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
-                return Err(OsError::Win32 {
-                    operation: "RegDeleteValueW",
-                    code: status,
-                });
-            }
-        }
-
-        Ok(())
-    }
-}
-
-impl OsFontManager for WindowsFontManager {
-    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
+    fn activate_fonts_inner(
+        &self,
+        targets: &[ActivationTarget],
+        flush: bool,
+    ) -> Result<ActivationReport> {
         let mut report = ActivationReport::default();
         if targets.is_empty() {
             return Ok(report);
@@ -202,14 +177,14 @@ impl OsFontManager for WindowsFontManager {
         let hkey = create_or_open_reg_key(HKEY_CURRENT_USER, &self.registry_subkey)?;
         let _guard = RegKeyGuard(hkey);
 
-        let existing_reg_paths: HashSet<String> = enum_reg_string_values(hkey)
+        let mut existing_reg_paths: HashSet<String> = enum_reg_string_values(hkey)
             .unwrap_or_default()
             .into_iter()
             .map(|(_, val)| normalize_win_path(Path::new(&val)))
             .collect();
 
         for target in targets {
-            match self.activate_one(hkey, target, &existing_reg_paths) {
+            match self.activate_one(hkey, target, &mut existing_reg_paths) {
                 Ok(Some(active_path)) => report.activated.push(active_path),
                 Ok(None) => report.skipped_already_active += 1,
                 Err(err) => report.failed.push(ActivationFailure {
@@ -220,17 +195,38 @@ impl OsFontManager for WindowsFontManager {
             }
         }
 
-        if !report.activated.is_empty() {
+        if flush && !report.activated.is_empty() {
             self.flush_os_cache()?;
         }
 
         Ok(report)
     }
 
-    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
+    fn deactivate_fonts_inner(
+        &self,
+        targets: &[(String, String)],
+        flush: bool,
+    ) -> Result<DeactivationReport> {
         let mut report = DeactivationReport::default();
         if targets.is_empty() {
             return Ok(report);
+        }
+
+        // Open and enumerate HKCU once for the entire batch instead of O(N * M) per font.
+        let reg_key = open_reg_key(
+            HKEY_CURRENT_USER,
+            &self.registry_subkey,
+            KEY_READ | KEY_WRITE,
+        )?;
+        let _reg_guard = reg_key.map(RegKeyGuard);
+        let mut reg_names_by_path: HashMap<String, Vec<String>> = HashMap::new();
+        if let Some(hkey) = reg_key {
+            for (name, value) in enum_reg_string_values(hkey)? {
+                reg_names_by_path
+                    .entry(normalize_win_path(Path::new(&value)))
+                    .or_default()
+                    .push(name);
+            }
         }
 
         let mut any_changed = false;
@@ -242,12 +238,24 @@ impl OsFontManager for WindowsFontManager {
             unsafe {
                 RemoveFontResourceW(wide_path.as_ptr());
             }
-            if let Err(err) = self.remove_registry_entries_for_path(&active_path) {
-                report.failed.push(ActivationFailure {
-                    family_slug: family_slug.clone(),
-                    filename: filename.clone(),
-                    reason: err.to_string(),
-                });
+            if let Some(hkey) = reg_key
+                && let Some(names) = reg_names_by_path.remove(&normalize_win_path(&active_path))
+            {
+                for name in names {
+                    let wide_name = to_wide_null(&name);
+                    let status = unsafe { RegDeleteValueW(hkey, wide_name.as_ptr()) };
+                    if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+                        report.failed.push(ActivationFailure {
+                            family_slug: family_slug.clone(),
+                            filename: filename.clone(),
+                            reason: OsError::Win32 {
+                                operation: "RegDeleteValueW",
+                                code: status,
+                            }
+                            .to_string(),
+                        });
+                    }
+                }
             }
 
             if active_path.exists() {
@@ -268,11 +276,32 @@ impl OsFontManager for WindowsFontManager {
             }
         }
 
-        if any_changed {
+        if flush && any_changed {
             self.flush_os_cache()?;
         }
 
         Ok(report)
+    }
+}
+
+impl OsFontManager for WindowsFontManager {
+    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
+        self.activate_fonts_inner(targets, true)
+    }
+
+    fn activate_fonts_deferred(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
+        self.activate_fonts_inner(targets, false)
+    }
+
+    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
+        self.deactivate_fonts_inner(targets, true)
+    }
+
+    fn deactivate_fonts_deferred(
+        &self,
+        targets: &[(String, String)],
+    ) -> Result<DeactivationReport> {
+        self.deactivate_fonts_inner(targets, false)
     }
 
     fn list_active_managed(&self) -> Result<Vec<ManagedActiveFont>> {
@@ -562,6 +591,17 @@ fn enum_reg_string_values(hkey: HKEY) -> Result<Vec<(String, String)>> {
         if status == ERROR_NO_MORE_ITEMS {
             break;
         }
+        if status == ERROR_MORE_DATA {
+            if name_len as usize >= name_buf.len() - 1 {
+                name_buf.resize(name_buf.len().saturating_mul(2), 0);
+            }
+            if data_len as usize > data_buf.len() {
+                data_buf.resize(data_len as usize, 0);
+            } else {
+                data_buf.resize(data_buf.len().saturating_mul(2), 0);
+            }
+            continue;
+        }
         if status != ERROR_SUCCESS {
             index += 1;
             continue;
@@ -577,7 +617,12 @@ fn enum_reg_string_values(hkey: HKEY) -> Result<Vec<(String, String)>> {
                 .map(|c| u16::from_le_bytes(*c))
                 .take_while(|&w| w != 0)
                 .collect();
-            let value = String::from_utf16_lossy(&words);
+            let raw_value = String::from_utf16_lossy(&words);
+            let value = if value_type == REG_EXPAND_SZ {
+                expand_env_strings(&raw_value).unwrap_or(raw_value)
+            } else {
+                raw_value
+            };
             values.push((name, value));
         }
 
@@ -585,6 +630,21 @@ fn enum_reg_string_values(hkey: HKEY) -> Result<Vec<(String, String)>> {
     }
 
     Ok(values)
+}
+
+fn expand_env_strings(input: &str) -> Option<String> {
+    let wide = to_wide_null(input);
+    let required = unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), ptr::null_mut(), 0) };
+    if required == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; required as usize];
+    let written = unsafe { ExpandEnvironmentStringsW(wide.as_ptr(), buf.as_mut_ptr(), required) };
+    if written == 0 || written > required {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
 }
 
 fn to_wide_null(s: impl AsRef<OsStr>) -> Vec<u16> {

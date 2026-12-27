@@ -14,12 +14,15 @@ use crate::model::{
 
 /// Up to 3, cached catalogs were classified differently and must be fetched again.
 /// 5 added [`CHANGE_TRACKING_TABLES`].
-const SCHEMA_VERSION: i32 = 5;
+/// 6 aligned `families_fts.rowid` with `local_families.rowid`, indexed `catalog_entries(provider, slug)`,
+/// and tracked indexed custom tags in `family_custom_tags`.
+const SCHEMA_VERSION: i32 = 6;
 
 /// Remember which files were read last, so unchanged ones are not read again.
 /// An older yafa version leaves these tables behind when it resets a newer database.
 const CHANGE_TRACKING_TABLES: &str = "
     DROP TABLE IF EXISTS family_manifests;
+    DROP TABLE IF EXISTS family_custom_tags;
     DROP TABLE IF EXISTS system_font_files;
 
     CREATE TABLE family_manifests (
@@ -27,6 +30,11 @@ const CHANGE_TRACKING_TABLES: &str = "
         size INTEGER NOT NULL,
         mtime_secs INTEGER NOT NULL,
         mtime_nanos INTEGER NOT NULL
+    );
+
+    CREATE TABLE family_custom_tags (
+        slug TEXT PRIMARY KEY REFERENCES local_families(slug) ON DELETE CASCADE,
+        tags_json TEXT NOT NULL
     );
 
     CREATE TABLE system_font_files (
@@ -236,12 +244,52 @@ impl CacheDb {
             return Ok(());
         }
 
-        if matches!(version, 2..=4) {
+        if matches!(version, 2..=5) {
             // Keep the local index: it is how a missing library folder is recognized.
             if version < 4 {
                 tx.execute_batch("DELETE FROM catalog_entries; DELETE FROM provider_sync_state;")?;
             }
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_catalog_entries_provider_slug
+                 ON catalog_entries(provider, slug);",
+            )?;
             tx.execute_batch(CHANGE_TRACKING_TABLES)?;
+            if version < 6 {
+                // Re-align families_fts.rowid with local_families.rowid for O(log N) deletes.
+                tx.execute_batch("DELETE FROM families_fts;")?;
+                let mut rows_to_index = Vec::new();
+                {
+                    let mut stmt = tx.prepare(
+                        "SELECT f.rowid, f.slug, f.name, COALESCE(f.designer, ''), f.tags_json,
+                                COALESCE((SELECT GROUP_CONCAT(lf.subfamily, ' ')
+                                          FROM local_files lf WHERE lf.family_slug = f.slug), '')
+                         FROM local_families f",
+                    )?;
+                    let rows = stmt.query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                        ))
+                    })?;
+                    for row in rows {
+                        rows_to_index.push(row?);
+                    }
+                }
+                let mut insert = tx.prepare(
+                    "INSERT INTO families_fts (rowid, slug, name, designer, tags, subfamilies)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                )?;
+                for (rowid, slug, name, designer, tags_json, subfamilies) in rows_to_index {
+                    let tags: BTreeSet<String> =
+                        serde_json::from_str(&tags_json).unwrap_or_default();
+                    let tags_text = tags.into_iter().collect::<Vec<_>>().join(" ");
+                    insert.execute(params![rowid, slug, name, designer, tags_text, subfamilies])?;
+                }
+            }
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
             return Ok(());
@@ -308,6 +356,8 @@ impl CacheDb {
                 fetched_at INTEGER NOT NULL
             );
 
+            CREATE INDEX idx_catalog_entries_provider_slug ON catalog_entries(provider, slug);
+
             CREATE TABLE provider_sync_state (
                 provider TEXT PRIMARY KEY,
                 etag TEXT,
@@ -365,17 +415,66 @@ impl CacheDb {
     }
 
     pub fn set_manifest_stamp(&mut self, slug: &str, stamp: FileStamp) -> Result<()> {
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT OR REPLACE INTO family_manifests (slug, size, mtime_secs, mtime_nanos)
              VALUES (?1, ?2, ?3, ?4)",
-            params![
-                slug,
-                stamp.size as i64,
-                stamp.mtime_secs,
-                i64::from(stamp.mtime_nanos)
-            ],
         )?;
+        stmt.execute(params![
+            slug,
+            stamp.size as i64,
+            stamp.mtime_secs,
+            i64::from(stamp.mtime_nanos)
+        ])?;
         Ok(())
+    }
+
+    /// Last-indexed custom tags per family slug, used to detect additions, edits, and removals.
+    pub fn indexed_custom_tags(&self) -> Result<HashMap<String, BTreeSet<String>>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT slug, tags_json FROM family_custom_tags")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (slug, tags_json) = row?;
+            let tags: BTreeSet<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            map.insert(slug, tags);
+        }
+        Ok(map)
+    }
+
+    pub fn set_indexed_custom_tags(
+        &mut self,
+        slug: &str,
+        tags: Option<&BTreeSet<String>>,
+    ) -> Result<()> {
+        match tags {
+            Some(tags) if !tags.is_empty() => {
+                let tags_json = serde_json::to_string(tags)?;
+                let mut stmt = self.conn.prepare_cached(
+                    "INSERT OR REPLACE INTO family_custom_tags (slug, tags_json)
+                     VALUES (?1, ?2)",
+                )?;
+                stmt.execute(params![slug, tags_json])?;
+            }
+            _ => {
+                let mut stmt = self
+                    .conn
+                    .prepare_cached("DELETE FROM family_custom_tags WHERE slug = ?1")?;
+                stmt.execute([slug])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Fast existence check for a family row without deserializing files or JSON.
+    pub fn family_exists(&self, slug: &str) -> Result<bool> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT 1 FROM local_families WHERE slug = ?1 LIMIT 1")?;
+        Ok(stmt.query_row([slug], |_| Ok(())).optional()?.is_some())
     }
 
     /// Everything known about the font files of the operating system, by path.
@@ -499,24 +598,26 @@ impl CacheDb {
         let now = unix_now_secs();
 
         let tx = self.conn.savepoint()?;
-        tx.execute(
-            "INSERT INTO local_families (
-                slug, name, designer, foundry, source, source_url, license, license_text_file,
-                is_variable, style_count, tags_json, axes_json, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT(slug) DO UPDATE SET
-                name = excluded.name,
-                designer = excluded.designer,
-                foundry = excluded.foundry,
-                source = excluded.source,
-                source_url = excluded.source_url,
-                license = excluded.license,
-                license_text_file = excluded.license_text_file,
-                is_variable = excluded.is_variable,
-                style_count = excluded.style_count,
-                tags_json = excluded.tags_json,
-                axes_json = excluded.axes_json",
-            params![
+        {
+            let mut upsert = tx.prepare_cached(
+                "INSERT INTO local_families (
+                    slug, name, designer, foundry, source, source_url, license, license_text_file,
+                    is_variable, style_count, tags_json, axes_json, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                 ON CONFLICT(slug) DO UPDATE SET
+                    name = excluded.name,
+                    designer = excluded.designer,
+                    foundry = excluded.foundry,
+                    source = excluded.source,
+                    source_url = excluded.source_url,
+                    license = excluded.license,
+                    license_text_file = excluded.license_text_file,
+                    is_variable = excluded.is_variable,
+                    style_count = excluded.style_count,
+                    tags_json = excluded.tags_json,
+                    axes_json = excluded.axes_json",
+            )?;
+            upsert.execute(params![
                 family.slug,
                 family.name,
                 family.designer,
@@ -530,38 +631,45 @@ impl CacheDb {
                 tags_json,
                 axes_json,
                 now,
-            ],
-        )?;
+            ])?;
 
-        tx.execute("DELETE FROM families_fts WHERE slug = ?1", [&family.slug])?;
-        tx.execute(
-            "INSERT INTO families_fts (slug, name, designer, tags, subfamilies)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
+            let mut rowid_stmt =
+                tx.prepare_cached("SELECT rowid FROM local_families WHERE slug = ?1")?;
+            let rowid: i64 = rowid_stmt.query_row([&family.slug], |row| row.get(0))?;
+
+            let mut del_fts = tx.prepare_cached("DELETE FROM families_fts WHERE rowid = ?1")?;
+            del_fts.execute([rowid])?;
+
+            let mut ins_fts = tx.prepare_cached(
+                "INSERT INTO families_fts (rowid, slug, name, designer, tags, subfamilies)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            ins_fts.execute(params![
+                rowid,
                 family.slug,
                 family.name,
                 family.designer.as_deref().unwrap_or(""),
                 tags_text,
                 subfamilies_text,
-            ],
-        )?;
+            ])?;
+        }
         tx.commit()?;
         Ok(())
     }
 
     /// Notes that fonts of this family were added or replaced, for sorting by date.
     pub fn mark_family_updated(&mut self, slug: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE local_families SET updated_at = ?2 WHERE slug = ?1",
-            params![slug, unix_now_secs()],
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare_cached("UPDATE local_families SET updated_at = ?2 WHERE slug = ?1")?;
+        stmt.execute(params![slug, unix_now_secs()])?;
         Ok(())
     }
 
     /// Inserts or updates a single font file record in `local_files`.
     pub fn upsert_file(&mut self, file: &IndexedFontFile) -> Result<()> {
         let axes_json = serde_json::to_string(&file.axes)?;
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO local_files (
                 rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
                 format, subfamily, full_name, postscript_name, weight, width, style,
@@ -583,25 +691,25 @@ impl CacheDb {
                 style = excluded.style,
                 is_variable = excluded.is_variable,
                 axes_json = excluded.axes_json",
-            params![
-                file.rel_path,
-                file.family_slug,
-                file.filename,
-                file.size as i64,
-                file.mtime_secs,
-                file.mtime_nanos as i64,
-                file.sha256,
-                file.format.as_str(),
-                file.subfamily,
-                file.full_name,
-                file.postscript_name,
-                file.weight as i64,
-                file.width as f64,
-                file.style.as_str(),
-                i32::from(file.is_variable),
-                axes_json,
-            ],
         )?;
+        stmt.execute(params![
+            file.rel_path,
+            file.family_slug,
+            file.filename,
+            file.size as i64,
+            file.mtime_secs,
+            file.mtime_nanos as i64,
+            file.sha256,
+            file.format.as_str(),
+            file.subfamily,
+            file.full_name,
+            file.postscript_name,
+            file.weight as i64,
+            file.width as f64,
+            file.style.as_str(),
+            i32::from(file.is_variable),
+            axes_json,
+        ])?;
         Ok(())
     }
 
@@ -624,14 +732,16 @@ impl CacheDb {
 
     /// Deletes families that have zero remaining files from both `local_families` and `families_fts`.
     pub fn prune_empty_families(&mut self) -> Result<Vec<String>> {
-        let empty_slugs: Vec<String> = {
-            let mut stmt = self.conn.prepare(
-                "SELECT f.slug FROM local_families f
+        let empty: Vec<(i64, String)> = {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT f.rowid, f.slug FROM local_families f
                  LEFT JOIN local_files lf ON lf.family_slug = f.slug
                  GROUP BY f.slug
                  HAVING COUNT(lf.rel_path) = 0",
             )?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?;
             let mut out = Vec::new();
             for row in rows {
                 out.push(row?);
@@ -639,22 +749,26 @@ impl CacheDb {
             out
         };
 
-        if empty_slugs.is_empty() {
+        if empty.is_empty() {
             return Ok(Vec::new());
         }
 
         let tx = self.conn.savepoint()?;
-        for slug in &empty_slugs {
-            tx.execute("DELETE FROM local_families WHERE slug = ?1", [slug])?;
-            tx.execute("DELETE FROM families_fts WHERE slug = ?1", [slug])?;
+        {
+            let mut del_fam = tx.prepare_cached("DELETE FROM local_families WHERE rowid = ?1")?;
+            let mut del_fts = tx.prepare_cached("DELETE FROM families_fts WHERE rowid = ?1")?;
+            for (rowid, _) in &empty {
+                del_fts.execute([rowid])?;
+                del_fam.execute([rowid])?;
+            }
         }
         tx.commit()?;
-        Ok(empty_slugs)
+        Ok(empty.into_iter().map(|(_, slug)| slug).collect())
     }
 
     /// Lists all indexed files belonging to `family_slug`.
     pub fn list_family_files(&self, family_slug: &str) -> Result<Vec<IndexedFontFile>> {
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
                     format, subfamily, full_name, postscript_name, weight, width, style,
                     is_variable, axes_json
@@ -668,6 +782,39 @@ impl CacheDb {
             files.push(row?);
         }
         Ok(files)
+    }
+
+    /// Batch-lists all indexed files for a set of family slugs in minimal SQL queries.
+    pub fn list_files_for_families(
+        &self,
+        slugs: &[&str],
+    ) -> Result<HashMap<String, Vec<IndexedFontFile>>> {
+        let mut out: HashMap<String, Vec<IndexedFontFile>> = HashMap::new();
+        if slugs.is_empty() {
+            return Ok(out);
+        }
+        // Chunk within SQLite's bind parameter limit (999).
+        for chunk in slugs.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(", ");
+            let sql = format!(
+                "SELECT rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
+                        format, subfamily, full_name, postscript_name, weight, width, style,
+                        is_variable, axes_json
+                 FROM local_files
+                 WHERE family_slug IN ({placeholders})
+                 ORDER BY weight ASC, style ASC, filename ASC"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(chunk.iter()),
+                row_to_indexed_file,
+            )?;
+            for row in rows {
+                let file = row?;
+                out.entry(file.family_slug.clone()).or_default().push(file);
+            }
+        }
+        Ok(out)
     }
 
     /// Returns a family and all of its indexed font files, if present.

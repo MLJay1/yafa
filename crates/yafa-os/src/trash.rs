@@ -33,13 +33,13 @@ pub(crate) fn normalize_windows_path_str(path: &Path) -> String {
     normalized
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 fn normalize_windows_trash_path(path: &Path) -> Result<String> {
     let abs = std::path::absolute(path).map_err(|e| OsError::io(path, e))?;
     Ok(normalize_windows_path_str(&abs))
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(test)]
 fn encode_double_null_utf16(s: &str) -> Result<Vec<u16>> {
     if s.contains('\0') {
         return Err(OsError::Config(
@@ -51,41 +51,106 @@ fn encode_double_null_utf16(s: &str) -> Result<Vec<u16>> {
 
 #[cfg(target_os = "windows")]
 fn move_to_trash_platform(path: &Path) -> Result<()> {
-    use std::ptr;
-    use windows_sys::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
-        SHFileOperationW,
+    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOFX_ADDUNDORECORD,
+        FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem,
+        SHCreateItemFromParsingName,
+    };
+    use windows::core::HSTRING;
+
+    let abs = std::path::absolute(path).map_err(|e| OsError::io(path, e))?;
+    let path_str = normalize_windows_path_str(&abs);
+
+    let run_sta = move || -> Result<()> {
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
+        }
+
+        let init_hr =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let _com = match init_hr {
+            S_OK | S_FALSE => ComGuard(true),
+            RPC_E_CHANGED_MODE => {
+                // Calling thread is already MTA; run IFileOperation on a dedicated STA thread.
+                let path_owned = path_str.clone();
+                return std::thread::spawn(move || -> Result<()> {
+                    let hr = unsafe {
+                        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)
+                    };
+                    let _guard = ComGuard(hr == S_OK || hr == S_FALSE);
+                    recycle_with_ifile_operation(&path_owned)
+                })
+                .join()
+                .map_err(|_| OsError::Config("Recycle Bin helper thread panicked".into()))?;
+            }
+            err => {
+                return Err(OsError::Win32 {
+                    operation: "CoInitializeEx",
+                    code: err.0 as u32,
+                });
+            }
+        };
+
+        recycle_with_ifile_operation(&path_str)
     };
 
-    let normalized = normalize_windows_trash_path(path)?;
-    let wide = encode_double_null_utf16(&normalized)?;
+    fn recycle_with_ifile_operation(path_str: &str) -> Result<()> {
+        let wide_path = HSTRING::from(path_str);
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&wide_path, None) }.map_err(|e| {
+                OsError::Win32 {
+                    operation: "SHCreateItemFromParsingName",
+                    code: e.code().0 as u32,
+                }
+            })?;
+        let op: IFileOperation = unsafe { CoCreateInstance(&FileOperation, None, CLSCTX_ALL) }
+            .map_err(|e| OsError::Win32 {
+                operation: "CoCreateInstance(FileOperation)",
+                code: e.code().0 as u32,
+            })?;
 
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: ptr::null_mut(),
-        wFunc: FO_DELETE,
-        pFrom: wide.as_ptr(),
-        pTo: ptr::null(),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
-        fAnyOperationsAborted: 0,
-        hNameMappings: ptr::null_mut(),
-        lpszProgressTitle: ptr::null(),
-    };
+        let flags = FOF_ALLOWUNDO
+            | FOF_NOCONFIRMATION
+            | FOF_NOERRORUI
+            | FOF_SILENT
+            | FOFX_RECYCLEONDELETE
+            | FOFX_ADDUNDORECORD
+            | FOFX_EARLYFAILURE;
+        unsafe { op.SetOperationFlags(flags) }.map_err(|e| OsError::Win32 {
+            operation: "IFileOperation::SetOperationFlags",
+            code: e.code().0 as u32,
+        })?;
+        unsafe { op.DeleteItem(&item, None) }.map_err(|e| OsError::Win32 {
+            operation: "IFileOperation::DeleteItem",
+            code: e.code().0 as u32,
+        })?;
+        unsafe { op.PerformOperations() }.map_err(|e| OsError::Win32 {
+            operation: "IFileOperation::PerformOperations",
+            code: e.code().0 as u32,
+        })?;
+        let aborted = unsafe { op.GetAnyOperationsAborted() }.map_err(|e| OsError::Win32 {
+            operation: "IFileOperation::GetAnyOperationsAborted",
+            code: e.code().0 as u32,
+        })?;
+        if aborted.as_bool() {
+            return Err(OsError::Config(format!(
+                "moving '{path_str}' to the Recycle Bin was aborted"
+            )));
+        }
+        Ok(())
+    }
 
-    // SAFETY: `wide` is double-NUL-terminated UTF-16 and outlives the `SHFileOperationW` call.
-    let status = unsafe { SHFileOperationW(&mut op) };
-    if status != 0 {
-        return Err(OsError::Win32 {
-            operation: "SHFileOperationW",
-            code: status as u32,
-        });
-    }
-    if op.fAnyOperationsAborted != 0 {
-        return Err(OsError::Config(format!(
-            "moving '{}' to the Recycle Bin was aborted",
-            path.display()
-        )));
-    }
-    Ok(())
+    run_sta()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -160,7 +225,10 @@ pub(crate) fn move_to_trash_in_dir(path: &Path, trash_root: &Path) -> Result<()>
     drop(info_file);
 
     if let Err(err) = move_entry_or_copy(path, &dest_path) {
-        let _ = fs::remove_file(&info_path);
+        // Keep `.trashinfo` if the copy already landed in trash so nothing is orphaned or lost.
+        if dest_path.symlink_metadata().is_err() {
+            let _ = fs::remove_file(&info_path);
+        }
         return Err(OsError::io(path, err));
     }
 
@@ -211,10 +279,9 @@ fn move_entry_or_copy(src: &Path, dst: &Path) -> std::io::Result<()> {
                 let _ = remove_entry(dst);
                 return Err(copy_err);
             }
-            if let Err(remove_err) = remove_entry(src) {
-                let _ = remove_entry(dst);
-                return Err(remove_err);
-            }
+            // Do not delete `dst` if removing `src` fails: `remove_dir_all` may have already
+            // deleted part of `src`, so `dst` is the only intact copy of those files.
+            remove_entry(src)?;
             Ok(())
         }
         Err(err) => Err(err),

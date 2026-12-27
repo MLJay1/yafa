@@ -223,9 +223,23 @@ impl YafaState {
             custom_tags,
         } = after;
         merge_set(&mut self.favorites, &before.favorites, favorites);
-        merge_map(&mut self.active, &before.active, active, |to, _, new| {
-            *to = new.clone();
-        });
+        merge_map(
+            &mut self.active,
+            &before.active,
+            active,
+            |to, old, new| match (to, old, new) {
+                (
+                    ActiveSelection::Files(to_files),
+                    Some(ActiveSelection::Files(old_files)),
+                    ActiveSelection::Files(new_files),
+                ) => {
+                    merge_set(to_files, old_files, new_files);
+                }
+                (to, _, new) => *to = new.clone(),
+            },
+        );
+        self.active
+            .retain(|_, sel| !matches!(sel, ActiveSelection::Files(files) if files.is_empty()));
         let none = BTreeSet::new();
         merge_map(
             &mut self.collections,

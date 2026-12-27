@@ -55,9 +55,13 @@ pub fn sync_active_fonts(
     fs::read_dir(&paths.library).map_err(|e| OsError::io(&paths.library, e))?;
 
     // Resolve desired active `(family_slug, filename)` -> `ActivationTarget`.
+    let active_slugs: Vec<&str> = state.active.keys().map(String::as_str).collect();
+    let files_by_family = db.list_files_for_families(&active_slugs)?;
     let mut desired: BTreeMap<(String, String), ActivationTarget> = BTreeMap::new();
     for (slug, selection) in &state.active {
-        let family_files = db.list_family_files(slug)?;
+        let Some(family_files) = files_by_family.get(slug) else {
+            continue;
+        };
         let allowed_files: Option<&BTreeSet<String>> = match selection {
             ActiveSelection::Mode(ActiveMode::All) => None,
             ActiveSelection::Files(files) => Some(files),
@@ -84,7 +88,7 @@ pub fn sync_active_fonts(
                 key,
                 ActivationTarget {
                     family_slug: slug.clone(),
-                    filename: file.filename,
+                    filename: file.filename.clone(),
                     source_path,
                     display_name,
                     format: FontFormat::from_str_lossy(file.format.as_str()),
@@ -137,10 +141,19 @@ pub fn sync_active_fonts(
         }
     }
 
+    let remaining_pending: HashSet<String> = if pending_set.is_empty() {
+        HashSet::new()
+    } else {
+        db.list_pending_cleanup()?.into_iter().collect()
+    };
+
     let to_deactivate: Vec<(String, String)> = current_map
-        .keys()
-        .filter(|key| !desired.contains_key(*key))
-        .cloned()
+        .iter()
+        .filter(|(key, entry)| {
+            !desired.contains_key(*key)
+                && !remaining_pending.contains(entry.active_path.to_string_lossy().as_ref())
+        })
+        .map(|(key, _)| key.clone())
         .collect();
 
     // Replace copies whose library file changed, but only with a file that is a usable font.
@@ -154,12 +167,14 @@ pub fn sync_active_fonts(
             false
         }
     });
+    let mut any_os_change = false;
     if !outdated.is_empty() {
         let keys: Vec<(String, String)> = outdated
             .iter()
             .map(|t| (t.family_slug.clone(), t.filename.clone()))
             .collect();
-        let removed = manager.deactivate_fonts(&keys)?;
+        let removed = manager.deactivate_fonts_deferred(&keys)?;
+        any_os_change |= !removed.deactivated.is_empty() || !removed.pending_cleanup.is_empty();
         // A copy locked by an open app is still the old version. It is re-registered below
         // and picked up again by the next sync, so it must not be queued for deletion.
         let mut locked = 0;
@@ -180,19 +195,25 @@ pub fn sync_active_fonts(
     }
 
     if !to_activate.is_empty() {
-        let act = manager.activate_fonts(&to_activate)?;
+        let act = manager.activate_fonts_deferred(&to_activate)?;
+        any_os_change |= !act.activated.is_empty();
         report.activated = act.activated.len();
         report.failures.extend(act.failed);
     }
 
     if !to_deactivate.is_empty() {
-        let deact = manager.deactivate_fonts(&to_deactivate)?;
+        let deact = manager.deactivate_fonts_deferred(&to_deactivate)?;
+        any_os_change |= !deact.deactivated.is_empty() || !deact.pending_cleanup.is_empty();
         report.deactivated = deact.deactivated.len();
         report.failures.extend(deact.failed);
         for locked in deact.pending_cleanup {
             db.add_pending_cleanup(&locked.to_string_lossy())?;
             report.pending_cleanup_recorded += 1;
         }
+    }
+
+    if any_os_change {
+        manager.flush_os_cache()?;
     }
 
     Ok(report)

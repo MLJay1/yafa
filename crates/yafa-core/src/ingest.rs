@@ -17,8 +17,12 @@ use crate::model::{
 };
 use crate::paths::YafaPaths;
 
-/// Maximum uncompressed size allowed for a single font/license entry read from a ZIP (64 MiB).
+/// Maximum uncompressed size allowed for a single font entry read from a ZIP (64 MiB).
 const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum total uncompressed bytes read from a single ZIP archive (512 MiB).
+const MAX_ZIP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum size allowed for a license text file read from a ZIP or directory (1 MiB).
+const MAX_LICENSE_BYTES: u64 = 1024 * 1024;
 
 /// How to handle a filename collision in `library/<family-slug>/` with different SHA-256 content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -126,13 +130,42 @@ struct Collected {
 enum FontData {
     Memory(Vec<u8>),
     File(PathBuf),
+    Woff2File(PathBuf),
+    ZipEntry { archive: PathBuf, index: usize },
+    Woff2ZipEntry { archive: PathBuf, index: usize },
 }
 
 impl FontData {
-    fn load(&self) -> std::io::Result<Cow<'_, [u8]>> {
+    fn load(&self, display_path: &str) -> Result<Cow<'_, [u8]>> {
         match self {
             Self::Memory(bytes) => Ok(Cow::Borrowed(bytes)),
-            Self::File(path) => fs::read(path).map(Cow::Owned),
+            Self::File(path) => fs::read(path)
+                .map(Cow::Owned)
+                .map_err(|e| YafaError::io(path, e)),
+            Self::Woff2File(path) => {
+                let raw = fs::read(path).map_err(|e| YafaError::io(path, e))?;
+                let out = wuff::decompress_woff2(&raw).map_err(|e| {
+                    YafaError::invalid_font(format!("WOFF2 decompression failed: {e}"))
+                })?;
+                Ok(Cow::Owned(out))
+            }
+            Self::ZipEntry { archive, index } => {
+                let file = File::open(archive).map_err(|e| YafaError::io(archive, e))?;
+                let mut zip = ZipArchive::new(file)?;
+                let entry = zip.by_index(*index)?;
+                let bytes = read_limited(entry, MAX_ZIP_ENTRY_BYTES, display_path)?;
+                Ok(Cow::Owned(bytes))
+            }
+            Self::Woff2ZipEntry { archive, index } => {
+                let file = File::open(archive).map_err(|e| YafaError::io(archive, e))?;
+                let mut zip = ZipArchive::new(file)?;
+                let entry = zip.by_index(*index)?;
+                let raw = read_limited(entry, MAX_ZIP_ENTRY_BYTES, display_path)?;
+                let out = wuff::decompress_woff2(&raw).map_err(|e| {
+                    YafaError::invalid_font(format!("WOFF2 decompression failed: {e}"))
+                })?;
+                Ok(Cow::Owned(out))
+            }
         }
     }
 }
@@ -232,14 +265,28 @@ pub fn ingest_with_options(
             found.files.push(name.clone());
             if ext == "woff2" && convert_woff2 {
                 let bytes = fs::read(source).map_err(|e| YafaError::io(source, e))?;
-                add_woff2_candidate(&name, &name, &bytes, &mut found.fonts, &mut report);
+                add_woff2_candidate(
+                    &name,
+                    &name,
+                    &bytes,
+                    Some(FontData::Woff2File(source.to_path_buf())),
+                    &mut found.fonts,
+                    &mut report,
+                );
             } else if FontFormat::is_webfont_extension(&ext) {
                 report.notices.push(IngestNotice::WebfontSkipped {
                     path: source.display().to_string(),
                 });
             } else if FontFormat::is_supported_font_extension(&ext) {
                 let bytes = fs::read(source).map_err(|e| YafaError::io(source, e))?;
-                add_font_candidate(&name, &name, bytes, None, &mut found.fonts, &mut report);
+                add_font_candidate(
+                    &name,
+                    &name,
+                    bytes,
+                    Some(FontData::File(source.to_path_buf())),
+                    &mut found.fonts,
+                    &mut report,
+                );
             }
         }
     } else if source.is_dir() {
@@ -299,6 +346,8 @@ pub fn ingest_with_options(
         let mut family_installed_any = false;
         let first_meta = candidates[0].metadata.clone();
 
+        // Filter out exact duplicates before checking collisions or writing files.
+        let mut pending = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             let existing_family = if family_hashes.contains(&candidate.sha256) {
                 Some(slug.clone())
@@ -311,42 +360,70 @@ pub fn ingest_with_options(
                 stored_hashes.insert(candidate.sha256);
                 continue;
             }
+            pending.push(candidate);
+        }
 
-            let mut target_path = family_dir.join(&candidate.filename);
-            if target_path.exists() {
-                match policy {
-                    CollisionPolicy::Prompt => {
-                        let existing_sha256 = match fs::read(&target_path) {
-                            Ok(bytes) => sha256_hex(&bytes),
-                            Err(err) => {
-                                report.notices.push(IngestNotice::WriteFailed {
-                                    path: candidate.display_path,
-                                    reason: YafaError::io(&target_path, err).to_string(),
-                                });
-                                continue;
-                            }
-                        };
-                        report.collisions.push(FamilyCollision {
+        // Under `Prompt`, pre-check all incoming files against existing library files before
+        // mutating `family_dir` so a late collision never leaves partial writes behind.
+        if policy == CollisionPolicy::Prompt {
+            let mut prompt_collisions = Vec::new();
+            let mut seen_target_names = HashSet::new();
+            for candidate in &pending {
+                let lower = candidate.filename.to_ascii_lowercase();
+                if !seen_target_names.insert(lower) {
+                    // Intra-batch duplicate filename is disambiguated on write rather than
+                    // triggering a spurious self-collision.
+                    continue;
+                }
+                let target_path = family_dir.join(&candidate.filename);
+                if target_path.exists() {
+                    match fs::read(&target_path) {
+                        Ok(bytes) => prompt_collisions.push(FamilyCollision {
                             family_slug: slug.clone(),
                             incoming_source: source.to_path_buf(),
                             target_path,
-                            incoming_sha256: candidate.sha256,
-                            existing_sha256,
-                        });
-                        continue;
+                            incoming_sha256: candidate.sha256.clone(),
+                            existing_sha256: sha256_hex(&bytes),
+                        }),
+                        Err(err) => report.notices.push(IngestNotice::WriteFailed {
+                            path: candidate.display_path.clone(),
+                            reason: YafaError::io(&target_path, err).to_string(),
+                        }),
                     }
-                    CollisionPolicy::Skip => continue,
+                }
+            }
+            if !prompt_collisions.is_empty() {
+                report.collisions.extend(prompt_collisions);
+                continue;
+            }
+        }
+
+        let mut written_targets: HashSet<String> = HashSet::new();
+        for candidate in pending {
+            let lower_name = candidate.filename.to_ascii_lowercase();
+            let mut target_path = family_dir.join(&candidate.filename);
+            if written_targets.contains(&lower_name) {
+                // Two distinct fonts in the same source share a filename; disambiguate so
+                // the second never silently overwrites and destroys the first.
+                target_path =
+                    next_unique_path_avoiding(&family_dir, &candidate.filename, &written_targets);
+            } else if target_path.exists() {
+                match policy {
+                    CollisionPolicy::Prompt | CollisionPolicy::Skip => continue,
                     CollisionPolicy::Overwrite => {}
                     CollisionPolicy::KeepBoth => {
-                        target_path = next_unique_path(&family_dir, &candidate.filename);
+                        target_path = next_unique_path_avoiding(
+                            &family_dir,
+                            &candidate.filename,
+                            &written_targets,
+                        );
                     }
                 }
             }
 
             let written = candidate
                 .data
-                .load()
-                .map_err(|e| YafaError::io(&candidate.display_path, e))
+                .load(&candidate.display_path)
                 .and_then(|bytes| write_atomic(&target_path, &bytes));
             if let Err(err) = written {
                 report.notices.push(IngestNotice::WriteFailed {
@@ -354,6 +431,9 @@ pub fn ingest_with_options(
                     reason: err.to_string(),
                 });
                 continue;
+            }
+            if let Some(final_name) = target_path.file_name() {
+                written_targets.insert(final_name.to_string_lossy().to_ascii_lowercase());
             }
             family_hashes.insert(candidate.sha256.clone());
             stored_hashes.insert(candidate.sha256.clone());
@@ -540,6 +620,7 @@ fn collect_from_zip(
 ) -> Result<()> {
     let file = File::open(zip_path).map_err(|e| YafaError::io(zip_path, e))?;
     let mut archive = ZipArchive::new(file)?;
+    let mut total_read = 0u64;
 
     for i in 0..archive.len() {
         let listed_name = archive
@@ -594,11 +675,29 @@ fn collect_from_zip(
         }
 
         let is_font = FontFormat::is_supported_font_extension(&ext);
-        if !is_font && !is_woff2_convert && !is_license_filename(&filename) {
+        let is_license = !is_font && !is_woff2_convert && is_license_filename(&filename);
+        if !is_font && !is_woff2_convert && !is_license {
             continue;
         }
-        let bytes = match read_limited(entry, MAX_ZIP_ENTRY_BYTES, &raw_name) {
-            Ok(bytes) => bytes,
+        let remaining = MAX_ZIP_TOTAL_BYTES.saturating_sub(total_read);
+        let entry_cap = if is_license {
+            MAX_LICENSE_BYTES
+        } else {
+            MAX_ZIP_ENTRY_BYTES
+        };
+        let limit = entry_cap.min(remaining);
+        if limit == 0 {
+            report.notices.push(IngestNotice::UnreadableSkipped {
+                path: raw_name,
+                reason: "archive exceeds max total uncompressed size".into(),
+            });
+            continue;
+        }
+        let bytes = match read_limited(entry, limit, &raw_name) {
+            Ok(bytes) => {
+                total_read = total_read.saturating_add(bytes.len() as u64);
+                bytes
+            }
             Err(err) => {
                 report.notices.push(IngestNotice::UnreadableSkipped {
                     path: raw_name,
@@ -608,9 +707,29 @@ fn collect_from_zip(
             }
         };
         if is_woff2_convert {
-            add_woff2_candidate(&raw_name, &filename, &bytes, &mut found.fonts, report);
+            add_woff2_candidate(
+                &raw_name,
+                &filename,
+                &bytes,
+                Some(FontData::Woff2ZipEntry {
+                    archive: zip_path.to_path_buf(),
+                    index: i,
+                }),
+                &mut found.fonts,
+                report,
+            );
         } else if is_font {
-            add_font_candidate(&raw_name, &filename, bytes, None, &mut found.fonts, report);
+            add_font_candidate(
+                &raw_name,
+                &filename,
+                bytes,
+                Some(FontData::ZipEntry {
+                    archive: zip_path.to_path_buf(),
+                    index: i,
+                }),
+                &mut found.fonts,
+                report,
+            );
         } else {
             add_license_candidate(raw_name, filename, bytes, &mut found.licenses);
         }
@@ -670,27 +789,51 @@ fn collect_from_dir(
             continue;
         }
         let is_font = FontFormat::is_supported_font_extension(&ext);
-        if !is_font && !is_woff2_convert && !is_license_filename(&filename) {
+        let is_license = !is_font && !is_woff2_convert && is_license_filename(&filename);
+        if !is_font && !is_woff2_convert && !is_license {
             continue;
         }
-        let bytes = match fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                report.notices.push(IngestNotice::UnreadableSkipped {
-                    path: display_path,
-                    reason: err.to_string(),
-                });
-                continue;
+        let bytes = if is_license {
+            match File::open(path)
+                .map_err(|e| YafaError::io(path, e))
+                .and_then(|f| read_limited(f, MAX_LICENSE_BYTES, &display_path))
+            {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    report.notices.push(IngestNotice::UnreadableSkipped {
+                        path: display_path,
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
+            }
+        } else {
+            match fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    report.notices.push(IngestNotice::UnreadableSkipped {
+                        path: display_path,
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
             }
         };
         if is_woff2_convert {
-            add_woff2_candidate(&display_path, &filename, &bytes, &mut found.fonts, report);
+            add_woff2_candidate(
+                &display_path,
+                &filename,
+                &bytes,
+                Some(FontData::Woff2File(path.to_path_buf())),
+                &mut found.fonts,
+                report,
+            );
         } else if is_font {
             add_font_candidate(
                 &display_path,
                 &filename,
                 bytes,
-                Some(path),
+                Some(FontData::File(path.to_path_buf())),
                 &mut found.fonts,
                 report,
             );
@@ -719,6 +862,7 @@ fn add_woff2_candidate(
     display_path: &str,
     filename: &str,
     compressed_bytes: &[u8],
+    reread: Option<FontData>,
     fonts: &mut Vec<CandidateFont>,
     report: &mut IngestReport,
 ) {
@@ -752,7 +896,7 @@ fn add_woff2_candidate(
     fonts.push(CandidateFont {
         display_path: display_path.to_string(),
         filename: desktop_filename,
-        data: FontData::Memory(decompressed),
+        data: reread.unwrap_or(FontData::Memory(decompressed)),
         sha256,
         metadata,
         dedupe_key,
@@ -770,7 +914,7 @@ fn add_font_candidate(
     display_path: &str,
     filename: &str,
     bytes: Vec<u8>,
-    reread_from: Option<&Path>,
+    reread: Option<FontData>,
     fonts: &mut Vec<CandidateFont>,
     report: &mut IngestReport,
 ) {
@@ -792,10 +936,7 @@ fn add_font_candidate(
     fonts.push(CandidateFont {
         display_path: display_path.to_string(),
         filename: filename.to_string(),
-        data: match reread_from {
-            Some(path) => FontData::File(path.to_path_buf()),
-            None => FontData::Memory(bytes),
-        },
+        data: reread.unwrap_or(FontData::Memory(bytes)),
         sha256,
         metadata,
         dedupe_key,
@@ -954,7 +1095,11 @@ fn path_extension(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn next_unique_path(dir: &Path, filename: &str) -> PathBuf {
+fn next_unique_path_avoiding(
+    dir: &Path,
+    filename: &str,
+    reserved_lower: &HashSet<String>,
+) -> PathBuf {
     let path = Path::new(filename);
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let ext = path
@@ -963,8 +1108,12 @@ fn next_unique_path(dir: &Path, filename: &str) -> PathBuf {
         .unwrap_or_default();
     let mut n = 2usize;
     loop {
-        let candidate = dir.join(format!("{stem} ({n}){ext}"));
-        if candidate.symlink_metadata().is_err() && !candidate.exists() {
+        let name = format!("{stem} ({n}){ext}");
+        let candidate = dir.join(&name);
+        if !reserved_lower.contains(&name.to_ascii_lowercase())
+            && candidate.symlink_metadata().is_err()
+            && !candidate.exists()
+        {
             return candidate;
         }
         n += 1;

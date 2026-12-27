@@ -103,6 +103,11 @@ fn write_families_zip(
     let mut exported_infos = Vec::new();
 
     for slug in family_slugs {
+        if !is_safe_slug(slug) {
+            return Err(YafaError::Config(format!(
+                "invalid family slug '{slug}' in export request"
+            )));
+        }
         let family_dir = paths.family_dir(slug);
         if !family_dir.is_dir() {
             report.missing_families.push(slug.clone());
@@ -244,6 +249,15 @@ fn build_readme(title: &str, exported: &[ExportedFamilyInfo], missing: &[String]
     }
 
     out
+}
+
+fn is_safe_slug(slug: &str) -> bool {
+    if slug.is_empty() || slug.contains('/') || slug.contains('\\') {
+        return false;
+    }
+    let mut components = Path::new(slug).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
 }
 
 fn replace_file(tmp_path: &Path, target: &Path) -> Result<()> {

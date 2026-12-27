@@ -115,7 +115,8 @@ pub fn reconcile_library(
 
     let mut report = ReconcileReport::default();
 
-    let indexed_files = db.get_file_fingerprints()?.len();
+    let existing_fingerprints = db.get_file_fingerprints()?;
+    let indexed_files = existing_fingerprints.len();
     if indexed_files > 0 && !options.allow_empty_library && !has_family_dirs(&paths.library)? {
         report.problem = Some(LibraryProblem::LibraryEmpty {
             path: paths.library.clone(),
@@ -124,7 +125,13 @@ pub fn reconcile_library(
         return Ok(report);
     }
 
-    let mut known_fonts = db.known_font_paths(&paths.library)?;
+    let mut known_fonts = KnownFonts::new();
+    for (rel_path, fp) in &existing_fingerprints {
+        known_fonts
+            .entry(fp.sha256.clone())
+            .or_default()
+            .push(paths.library.join(rel_path));
+    }
 
     let convert_woff2 = state.preferences.convert_woff2_on_import;
 
@@ -151,7 +158,6 @@ pub fn reconcile_library(
     )?;
 
     // 3. Fast `(path, size, mtime)` scan of `library/<family-slug>/*`.
-    let existing_fingerprints = db.get_file_fingerprints()?;
     let mut seen_rel_paths: HashSet<String> = HashSet::new();
     let mut populated_families: BTreeSet<String> = BTreeSet::new();
     let mut dirty_families: BTreeSet<String> = BTreeSet::new();
@@ -366,10 +372,17 @@ pub fn reconcile_library(
         }
     }
 
-    // Ensure dirty families (and any families with custom tags in `yafa.toml`) have synced
-    // `local_families` + `families_fts` rows.
-    for slug in state.custom_tags.keys() {
-        if populated_families.contains(slug) {
+    // Mark families dirty whenever their custom tags in `yafa.toml` differ from what was
+    // last indexed (covering additions, edits, and removals without re-indexing unchanged ones).
+    let indexed_custom_tags = db.indexed_custom_tags()?;
+    let empty_tags = BTreeSet::new();
+    for slug in state.custom_tags.keys().chain(indexed_custom_tags.keys()) {
+        if !populated_families.contains(slug) {
+            continue;
+        }
+        let current = state.custom_tags.get(slug).unwrap_or(&empty_tags);
+        let indexed = indexed_custom_tags.get(slug).unwrap_or(&empty_tags);
+        if current != indexed {
             dirty_families.insert(slug.clone());
         }
     }
@@ -380,9 +393,7 @@ pub fn reconcile_library(
         let mut updated_families = BTreeSet::new();
         for (file, face) in &new_files {
             // The family row must exist first (foreign key constraint).
-            if updated_families.insert(&file.family_slug)
-                && db.get_family_detail(&file.family_slug)?.is_none()
-            {
+            if updated_families.insert(&file.family_slug) && !db.family_exists(&file.family_slug)? {
                 db.upsert_family(&placeholder_record(file, face), &file.subfamily)?;
             }
             db.upsert_file(file)?;
@@ -1025,5 +1036,6 @@ fn refresh_family_record(
     };
 
     db.upsert_family(&record, &subfamilies_text)?;
+    db.set_indexed_custom_tags(slug, state.custom_tags.get(slug))?;
     Ok(manifest_is_readable)
 }

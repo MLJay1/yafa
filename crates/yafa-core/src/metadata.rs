@@ -114,7 +114,8 @@ fn extract_face_metadata(font: &FontRef<'_>, face_index: u32) -> Result<ParsedFo
 
 fn read_string(font: &FontRef<'_>, id: StringId) -> Option<String> {
     let raw = font.localized_strings(id).english_or_first()?.to_string();
-    let trimmed = raw.trim();
+    let cleaned = raw.replace('\0', "");
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         None
     } else {

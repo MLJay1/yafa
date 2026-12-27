@@ -3,8 +3,6 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
 
 use directories::BaseDirs;
 use walkdir::WalkDir;
@@ -18,11 +16,9 @@ use crate::types::{
 };
 
 /// Linux font activation manager using symlinks under `~/.local/share/fonts/yafa/`
-/// and debounced `fc-cache` refreshes.
+/// and `fc-cache` refreshes.
 pub struct LinuxFontManager {
     yafa_fonts_dir: PathBuf,
-    fc_cache_debounce: Duration,
-    last_fc_cache: Mutex<Option<Instant>>,
 }
 
 impl LinuxFontManager {
@@ -36,20 +32,18 @@ impl LinuxFontManager {
 
     /// Creates a manager with an explicit fonts directory (useful for isolated tests).
     pub fn with_fonts_dir(yafa_fonts_dir: PathBuf) -> Self {
-        Self {
-            yafa_fonts_dir,
-            fc_cache_debounce: Duration::from_millis(500),
-            last_fc_cache: Mutex::new(None),
-        }
+        Self { yafa_fonts_dir }
     }
 
     pub fn yafa_fonts_dir(&self) -> &Path {
         &self.yafa_fonts_dir
     }
-}
 
-impl OsFontManager for LinuxFontManager {
-    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
+    fn activate_fonts_inner(
+        &self,
+        targets: &[ActivationTarget],
+        flush: bool,
+    ) -> Result<ActivationReport> {
         let mut report = ActivationReport::default();
         if targets.is_empty() {
             return Ok(report);
@@ -66,8 +60,10 @@ impl OsFontManager for LinuxFontManager {
                 continue;
             }
 
-            let linked = fs::create_dir_all(&family_dir)
-                .and_then(|()| symlink(&target.source_path, &link_path));
+            let abs_source = std::path::absolute(&target.source_path)
+                .unwrap_or_else(|_| target.source_path.clone());
+            let linked =
+                fs::create_dir_all(&family_dir).and_then(|()| symlink(&abs_source, &link_path));
             match linked {
                 Ok(()) => report.activated.push(link_path),
                 Err(err) => report.failed.push(ActivationFailure {
@@ -78,14 +74,18 @@ impl OsFontManager for LinuxFontManager {
             }
         }
 
-        if !report.activated.is_empty() {
+        if flush && !report.activated.is_empty() {
             self.flush_os_cache()?;
         }
 
         Ok(report)
     }
 
-    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
+    fn deactivate_fonts_inner(
+        &self,
+        targets: &[(String, String)],
+        flush: bool,
+    ) -> Result<DeactivationReport> {
         let mut report = DeactivationReport::default();
         if targets.is_empty() {
             return Ok(report);
@@ -110,11 +110,32 @@ impl OsFontManager for LinuxFontManager {
             }
         }
 
-        if any_changed {
+        if flush && any_changed {
             self.flush_os_cache()?;
         }
 
         Ok(report)
+    }
+}
+
+impl OsFontManager for LinuxFontManager {
+    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
+        self.activate_fonts_inner(targets, true)
+    }
+
+    fn activate_fonts_deferred(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
+        self.activate_fonts_inner(targets, false)
+    }
+
+    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
+        self.deactivate_fonts_inner(targets, true)
+    }
+
+    fn deactivate_fonts_deferred(
+        &self,
+        targets: &[(String, String)],
+    ) -> Result<DeactivationReport> {
+        self.deactivate_fonts_inner(targets, false)
     }
 
     fn list_active_managed(&self) -> Result<Vec<ManagedActiveFont>> {
@@ -232,16 +253,6 @@ impl OsFontManager for LinuxFontManager {
     }
 
     fn flush_os_cache(&self) -> Result<()> {
-        let mut last = self.last_fc_cache.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        if let Some(prev) = *last
-            && now.duration_since(prev) < self.fc_cache_debounce
-        {
-            return Ok(());
-        }
-        *last = Some(now);
-        drop(last);
-
         match Command::new("fc-cache")
             .arg("-f")
             .arg(&self.yafa_fonts_dir)

@@ -303,6 +303,46 @@ fn reconcile_respects_activate_on_install_preference_and_syncs_custom_tags() {
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].slug, "auto-active-sans");
+
+    // Removing the last custom tag must also clear it from cache.db and FTS on next reconcile.
+    state.remove_custom_tag("auto-active-sans", "brand-hero");
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+    let after_remove = db
+        .search_local_families(&yafa_core::SearchQuery {
+            text: Some("brand".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(after_remove.is_empty());
+}
+
+#[test]
+fn intra_batch_filename_collisions_preserve_both_fonts() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+
+    let regular = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Twin Name")
+            .with_subfamily("Regular"),
+    );
+    let bold = build_test_font(
+        &TestFontSpec::default()
+            .with_family("Twin Name")
+            .with_subfamily("Bold"),
+    );
+    let zip_bytes = build_zip(&[("regular/Font.ttf", &regular), ("bold/Font.ttf", &bold)]);
+    let zip_path = paths.inbox.join("twin.zip");
+    common::write_settled(&zip_path, &zip_bytes);
+
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+    let report =
+        reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Overwrite).unwrap();
+    assert!(report.collisions.is_empty());
+    let files = db.list_family_files("twin-name").unwrap();
+    assert_eq!(files.len(), 2, "both intra-batch fonts must be preserved");
 }
 
 #[test]

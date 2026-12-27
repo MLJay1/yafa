@@ -118,14 +118,18 @@ fn reveal_platform(path: &Path, is_dir: bool) -> Result<()> {
     }
 
     if let Ok(file_url) = Url::from_file_path(path) {
+        // `dbus-send` splits `array:string:` items on commas, so percent-encode them.
+        let dbus_url = file_url.as_str().replace(',', "%2C");
         let ok = Command::new("dbus-send")
             .args([
                 "--session",
+                "--print-reply=literal",
+                "--reply-timeout=2000",
                 "--dest=org.freedesktop.FileManager1",
                 "--type=method_call",
                 "/org/freedesktop/FileManager1",
                 "org.freedesktop.FileManager1.ShowItems",
-                &format!("array:string:{file_url}"),
+                &format!("array:string:{dbus_url}"),
                 "string:",
             ])
             .stdout(Stdio::null())

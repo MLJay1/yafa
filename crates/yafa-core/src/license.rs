@@ -152,34 +152,42 @@ impl LicenseKind {
     }
 
     /// Exact classification of an SPDX license expression such as `OFL-1.1-no-RFN`,
-    /// `Bitstream-Vera AND MIT` or `MIT OR OFL-1.1`. Unrecognized identifiers stay `Unknown`.
+    /// `Bitstream-Vera AND MIT`, `MIT OR OFL-1.1`, or `(OFL-1.1 OR MIT) AND CC-BY-NC-4.0`.
+    /// Respects parentheses and `AND` > `OR` precedence. Unrecognized or malformed expressions
+    /// stay `Unknown`.
     pub fn from_spdx(expression: &str) -> Self {
-        let lower = expression
-            .trim()
-            .to_ascii_lowercase()
-            .replace(['(', ')'], "");
-        // `OR` lets the user choose, so the best alternative counts.
-        let alternatives: Vec<Self> = lower
-            .split(" or ")
-            .map(Self::from_spdx_conjunction)
-            .collect();
-        alternatives
-            .iter()
-            .copied()
-            .find(Self::is_commercial_safe)
-            .or_else(|| alternatives.first().copied())
-            .unwrap_or(Self::Unknown)
+        let tokens = tokenize_spdx(expression);
+        if tokens.is_empty() {
+            return Self::Unknown;
+        }
+        let mut pos = 0;
+        match parse_spdx_or(&tokens, &mut pos) {
+            Some(kind) if pos == tokens.len() => kind,
+            _ => Self::Unknown,
+        }
     }
 
-    /// `AND` means every part applies, so one unsafe part decides the whole expression.
-    fn from_spdx_conjunction(expression: &str) -> Self {
-        let parts: Vec<Self> = expression.split(" and ").map(Self::from_spdx_id).collect();
-        if let Some(bad) = parts.iter().copied().find(|k| !k.is_commercial_safe()) {
-            return bad;
+    fn combine_spdx_and(left: Self, right: Self) -> Self {
+        if !left.is_commercial_safe() {
+            return left;
         }
-        match parts.as_slice() {
-            [first, rest @ ..] if rest.iter().all(|k| k == first) => *first,
-            _ => Self::OpenSource,
+        if !right.is_commercial_safe() {
+            return right;
+        }
+        if left == right {
+            left
+        } else {
+            Self::OpenSource
+        }
+    }
+
+    fn combine_spdx_or(left: Self, right: Self) -> Self {
+        if left.is_commercial_safe() {
+            left
+        } else if right.is_commercial_safe() {
+            right
+        } else {
+            left
         }
     }
 
@@ -215,6 +223,92 @@ impl LicenseKind {
             _ if id.starts_with("cc-by-nc") => Self::PersonalOnly,
             _ => Self::Unknown,
         }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SpdxToken {
+    LParen,
+    RParen,
+    And,
+    Or,
+    Word(String),
+}
+
+fn tokenize_spdx(expression: &str) -> Vec<SpdxToken> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let flush = |current: &mut String, tokens: &mut Vec<SpdxToken>| {
+        if current.is_empty() {
+            return;
+        }
+        let word = std::mem::take(current).to_ascii_lowercase();
+        match word.as_str() {
+            "and" => tokens.push(SpdxToken::And),
+            "or" => tokens.push(SpdxToken::Or),
+            _ => tokens.push(SpdxToken::Word(word)),
+        }
+    };
+    for ch in expression.chars() {
+        if ch == '(' {
+            flush(&mut current, &mut tokens);
+            tokens.push(SpdxToken::LParen);
+        } else if ch == ')' {
+            flush(&mut current, &mut tokens);
+            tokens.push(SpdxToken::RParen);
+        } else if ch.is_whitespace() {
+            flush(&mut current, &mut tokens);
+        } else {
+            current.push(ch);
+        }
+    }
+    flush(&mut current, &mut tokens);
+    tokens
+}
+
+fn parse_spdx_or(tokens: &[SpdxToken], pos: &mut usize) -> Option<LicenseKind> {
+    let mut acc = parse_spdx_and(tokens, pos)?;
+    while matches!(tokens.get(*pos), Some(SpdxToken::Or)) {
+        *pos += 1;
+        let rhs = parse_spdx_and(tokens, pos)?;
+        acc = LicenseKind::combine_spdx_or(acc, rhs);
+    }
+    Some(acc)
+}
+
+fn parse_spdx_and(tokens: &[SpdxToken], pos: &mut usize) -> Option<LicenseKind> {
+    let mut acc = parse_spdx_atom(tokens, pos)?;
+    while matches!(tokens.get(*pos), Some(SpdxToken::And)) {
+        *pos += 1;
+        let rhs = parse_spdx_atom(tokens, pos)?;
+        acc = LicenseKind::combine_spdx_and(acc, rhs);
+    }
+    Some(acc)
+}
+
+fn parse_spdx_atom(tokens: &[SpdxToken], pos: &mut usize) -> Option<LicenseKind> {
+    match tokens.get(*pos)? {
+        SpdxToken::LParen => {
+            *pos += 1;
+            let inner = parse_spdx_or(tokens, pos)?;
+            if !matches!(tokens.get(*pos), Some(SpdxToken::RParen)) {
+                return None;
+            }
+            *pos += 1;
+            Some(inner)
+        }
+        SpdxToken::Word(first) => {
+            let mut phrase = first.clone();
+            *pos += 1;
+            // Handle `<id> WITH <exception>` clauses as a single atom.
+            while let Some(SpdxToken::Word(next)) = tokens.get(*pos) {
+                phrase.push(' ');
+                phrase.push_str(next);
+                *pos += 1;
+            }
+            Some(LicenseKind::from_spdx_id(&phrase))
+        }
+        _ => None,
     }
 }
 
@@ -291,6 +385,16 @@ mod tests {
             ("LicenseRef-Monofur", LicenseKind::Unknown),
             ("MIT AND LicenseRef-Monofur", LicenseKind::Unknown),
             ("CC-BY-NC-4.0", LicenseKind::PersonalOnly),
+            (
+                "(OFL-1.1 OR MIT) AND CC-BY-NC-4.0",
+                LicenseKind::PersonalOnly,
+            ),
+            (
+                "(MIT OR Apache-2.0) AND LicenseRef-Proprietary",
+                LicenseKind::Unknown,
+            ),
+            ("MIT OR (OFL-1.1 AND CC-BY-NC-4.0)", LicenseKind::Mit),
+            ("(OFL-1.1", LicenseKind::Unknown),
             ("", LicenseKind::Unknown),
         ] {
             assert_eq!(LicenseKind::from_spdx(id), expected, "{id:?}");
