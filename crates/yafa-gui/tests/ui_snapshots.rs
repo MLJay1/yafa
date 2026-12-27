@@ -13,10 +13,10 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use iced::advanced::widget::operation::{focusable, text_input};
+use iced::advanced::widget::operation::{Operation, Scrollable, focusable, text_input};
 use iced::keyboard::{self, Modifiers, key};
 use iced::widget::Id;
-use iced::{Color, Event, Font, Pixels, Point, Size, window};
+use iced::{Color, Event, Font, Pixels, Point, Rectangle, Size, Vector, window};
 use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
@@ -1289,19 +1289,46 @@ fn build_state_with_many_tags() -> AppState {
     state
 }
 
+/// Finds what is scrolled sideways, which only the tags are. Their place and width depend on the
+/// fonts of the system.
+#[derive(Default)]
+struct FindTagBar(Option<Rectangle>);
+
+impl Operation for FindTagBar {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        _id: Option<&Id>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn Scrollable,
+    ) {
+        if content_bounds.width > bounds.width {
+            self.0 = Some(bounds);
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
     let mut lab = Lab::new(build_state_with_many_tags()).await;
     let last_tag = lab.state.available_tags.last().unwrap().0.clone();
-    // Right before the button that opens the comparison.
-    const LAST_TAG: (f32, f32) = (829.0, 119.0);
+    let mut tag_bar = FindTagBar::default();
+    lab.with_ui(|ui, renderer, _| ui.operate(renderer, &mut tag_bar));
+    let tag_bar = tag_bar.0.expect("more tags than there is room for");
+    let y = tag_bar.center_y();
+    let (first, last) = (tag_bar.x + 12.0, tag_bar.x + tag_bar.width - 12.0);
     let wheel = |y| {
         Event::Mouse(mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Lines { x: 0.0, y },
         })
     };
 
-    lab.move_to(LAST_TAG.0, LAST_TAG.1);
+    lab.move_to(last, y);
     lab.capture("47_tags_from_the_start.png");
     lab.event(wheel(-3.0));
     lab.capture("48_tags_in_the_middle.png");
@@ -1309,7 +1336,7 @@ async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
         lab.event(wheel(-1.0));
     }
     lab.capture("49_tags_at_the_end.png");
-    lab.click(LAST_TAG.0, LAST_TAG.1);
+    lab.click(last, y);
     assert!(lab.state.selected_tags.contains(&last_tag));
     assert!(!lab.state.show_compare);
 
@@ -1320,7 +1347,7 @@ async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
         lab.event(wheel(1.0));
     }
     lab.hold(Modifiers::empty());
-    lab.click(320.0, 119.0);
+    lab.click(first, y);
     let first_tag = &lab.state.available_tags[0].0;
     assert!(lab.state.selected_tags.contains(first_tag));
 }
