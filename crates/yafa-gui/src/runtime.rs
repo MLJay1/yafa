@@ -32,9 +32,7 @@ use yafa_sources::{
 
 use crate::dialogs::RENAME_INPUT_ID;
 use crate::edits::StateEdit;
-use crate::icon::window_icon;
-#[cfg(target_os = "windows")]
-use crate::icon::window_pixels;
+use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
     LoadOptions, Rebuild, copy_system_family, describe_problem, import_dropped_paths, load_library,
@@ -43,6 +41,7 @@ use crate::library::{
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
+use crate::startup::{Curtain, with_handle};
 use crate::state::{
     AppEffect, AppState, CanvasTheme, CatalogSyncResult, GlyphTile, LibrarySnapshot, Message,
     PreviewFont, ProviderFailure, RenderedText, Screen, SpecimenBitmap, SyncScope, apply_message,
@@ -75,6 +74,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 pub struct YafaApp {
     state: AppState,
     window: Option<window::Id>,
+    curtain: Curtain,
     renderer: Arc<FontRenderer>,
     http: Arc<ReqwestHttpClient>,
     preview_semaphore: Arc<Semaphore>,
@@ -165,6 +165,7 @@ impl YafaApp {
         let mut app = Self {
             state,
             window: None,
+            curtain: Curtain::default(),
             renderer,
             http,
             preview_semaphore,
@@ -253,6 +254,10 @@ impl YafaApp {
             _ => None,
         });
 
+        let mut subscriptions = vec![events];
+        if self.curtain.is_drawing() {
+            subscriptions.push(window::frames().map(|_| Message::FrameDrawn));
+        }
         if self.state.screen == Screen::Workspace
             && self.state.library_problem.is_none()
             && !self.state.library_loading
@@ -262,10 +267,9 @@ impl YafaApp {
                 state: Arc::clone(&self.watch),
                 library: Arc::clone(&self.library),
             };
-            Subscription::batch([events, Subscription::run_with(watch, LibraryWatch::changes)])
-        } else {
-            events
+            subscriptions.push(Subscription::run_with(watch, LibraryWatch::changes));
         }
+        Subscription::batch(subscriptions)
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -288,6 +292,11 @@ impl YafaApp {
             Message::WindowOpened(id) => Some(*id),
             _ => None,
         };
+        let curtain = match (&message, self.window) {
+            (Message::FrameDrawn, Some(id)) => self.curtain.frame_drawn(id),
+            (Message::WindowIsLate, Some(id)) => self.curtain.open(id),
+            _ => Task::none(),
+        };
         let previous_toast = self.state.toast.clone();
 
         let effects = apply_message(&mut self.state, message);
@@ -300,9 +309,14 @@ impl YafaApp {
         self.show_bitmaps(rendered_card);
         self.update_watch();
 
-        let mut tasks = vec![self.dispatch_effects(effects)];
+        let mut tasks = vec![curtain, self.dispatch_effects(effects)];
         if let Some(id) = opened_window {
             self.window = Some(id);
+            let is_maximized = self
+                .state
+                .window_geometry
+                .is_some_and(|geom| geom.maximized);
+            tasks.push(self.curtain.window_opened(id, is_maximized));
             tasks.push(window::scale_factor(id).map(Message::ScaleFactorChanged));
             tasks.push(show_icon(id, self.state.appearance.icon));
         }
@@ -1309,30 +1323,16 @@ fn show_icon(id: window::Id, icon: AppIcon) -> Task<Message> {
     let Some(small) = window_icon(icon) else {
         return Task::none();
     };
-    let title_bar = window::set_icon(id, small);
     // iced leaves out the icon that Windows shows in the taskbar.
-    #[cfg(target_os = "windows")]
-    let title_bar = title_bar.chain(
-        window::run(id, move |window| {
-            use iced::window::raw_window_handle::RawWindowHandle;
-            if let Some(pixels) = window_pixels(icon)
-                && let Ok(handle) = window.window_handle()
-                && let RawWindowHandle::Win32(handle) = handle.as_raw()
-            {
-                // SAFETY: iced lends the window for the time of this call.
-                unsafe {
-                    yafa_os::set_taskbar_icon(
-                        handle.hwnd.get(),
-                        &pixels.rgba,
-                        pixels.width,
-                        pixels.height,
-                    );
-                }
+    let taskbar = with_handle(id, move |handle| {
+        if let Some(pixels) = window_pixels(icon) {
+            // SAFETY: iced lends the window for the time of this call.
+            unsafe {
+                yafa_os::set_taskbar_icon(handle, &pixels.rgba, pixels.width, pixels.height);
             }
-        })
-        .discard(),
-    );
-    title_bar
+        }
+    });
+    window::set_icon(id, small).chain(taskbar)
 }
 
 /// Runs `work` in the background. Messages arrive in the order it sends them.

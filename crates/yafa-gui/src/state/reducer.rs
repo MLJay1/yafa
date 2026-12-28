@@ -368,7 +368,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.window_resized(width, height, &mut effects)
         }
         Message::WindowPlaced { maximized } => state.window_placed(maximized, &mut effects),
-        Message::WindowOpened(_) => {}
+        Message::WindowOpened(_) | Message::FrameDrawn | Message::WindowIsLate => {}
         Message::ScaleFactorChanged(scale) => state.scale_factor_changed(scale, &mut effects),
         // Windows reports a far away position while the window is minimized.
         Message::WindowMoved { x, y } if x <= -8_000 || y <= -8_000 => {}

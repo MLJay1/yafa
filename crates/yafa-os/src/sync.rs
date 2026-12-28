@@ -175,7 +175,7 @@ pub fn sync_active_fonts(
             .iter()
             .map(|t| (t.family_slug.clone(), t.filename.clone()))
             .collect();
-        let removed = manager.deactivate_fonts_deferred(&keys)?;
+        let removed = manager.deactivate_fonts(&keys)?;
         any_os_change |= !removed.deactivated.is_empty() || !removed.pending_cleanup.is_empty();
         // A copy locked by an open app is still the old version. It is re-registered below
         // and picked up again by the next sync, so it must not be queued for deletion.
@@ -197,14 +197,14 @@ pub fn sync_active_fonts(
     }
 
     if !to_activate.is_empty() {
-        let act = manager.activate_fonts_deferred(&to_activate)?;
+        let act = manager.activate_fonts(&to_activate)?;
         any_os_change |= !act.activated.is_empty();
         report.activated = act.activated.len();
         report.failures.extend(act.failed);
     }
 
     if !to_deactivate.is_empty() {
-        let deact = manager.deactivate_fonts_deferred(&to_deactivate)?;
+        let deact = manager.deactivate_fonts(&to_deactivate)?;
         any_os_change |= !deact.deactivated.is_empty() || !deact.pending_cleanup.is_empty();
         report.deactivated = deact.deactivated.len();
         report.failures.extend(deact.failed);

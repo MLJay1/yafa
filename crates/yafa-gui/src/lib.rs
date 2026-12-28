@@ -22,6 +22,7 @@ mod shortcut_views;
 pub mod shortcuts;
 mod side_scroll;
 mod specimen_input;
+pub mod startup;
 pub mod state;
 pub mod theme;
 mod tooltip;

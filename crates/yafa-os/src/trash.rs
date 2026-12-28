@@ -14,41 +14,6 @@ pub fn move_to_trash(path: &Path) -> Result<()> {
     move_to_trash_platform(path)
 }
 
-/// Strips Windows extended-length prefixes (`\\?\` and `\\?\UNC\`) and normalizes
-/// path separators to backslashes.
-pub(crate) fn normalize_windows_path_str(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        raw.into_owned()
-    };
-    let mut normalized = stripped.replace('/', "\\");
-    // Strip trailing backslashes except for drive roots like `C:\`.
-    while normalized.ends_with('\\') && normalized.len() > 3 {
-        normalized.pop();
-    }
-    normalized
-}
-
-#[cfg(test)]
-fn normalize_windows_trash_path(path: &Path) -> Result<String> {
-    let abs = std::path::absolute(path).map_err(|e| OsError::io(path, e))?;
-    Ok(normalize_windows_path_str(&abs))
-}
-
-#[cfg(test)]
-fn encode_double_null_utf16(s: &str) -> Result<Vec<u16>> {
-    if s.contains('\0') {
-        return Err(OsError::Config(
-            "path contains an interior NUL character".into(),
-        ));
-    }
-    Ok(s.encode_utf16().chain([0u16, 0u16]).collect())
-}
-
 #[cfg(target_os = "windows")]
 fn move_to_trash_platform(path: &Path) -> Result<()> {
     use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
@@ -64,7 +29,7 @@ fn move_to_trash_platform(path: &Path) -> Result<()> {
     use windows::core::HSTRING;
 
     let abs = std::path::absolute(path).map_err(|e| OsError::io(path, e))?;
-    let path_str = normalize_windows_path_str(&abs);
+    let path_str = crate::win_path::clean(&abs);
 
     let run_sta = move || -> Result<()> {
         struct ComGuard(bool);
@@ -574,13 +539,11 @@ fn format_unix_timestamp_iso8601(secs_since_epoch: u64) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
 
     use tempfile::TempDir;
 
     use super::{
-        encode_double_null_utf16, format_unix_timestamp_iso8601, move_to_trash,
-        move_to_trash_in_dir, normalize_windows_path_str, normalize_windows_trash_path,
+        format_unix_timestamp_iso8601, move_to_trash, move_to_trash_in_dir,
         percent_encode_path_bytes,
     };
 
@@ -590,50 +553,6 @@ mod tests {
         let missing = dir.path().join("does_not_exist.ttf");
         let err = move_to_trash(&missing).expect_err("missing path should fail");
         assert!(err.to_string().contains("does_not_exist.ttf"), "{err}");
-    }
-
-    #[test]
-    fn normalizes_windows_paths_and_strips_extended_prefixes() {
-        assert_eq!(
-            normalize_windows_path_str(Path::new(r"\\?\C:\Users\Alice\Fonts\Inter.ttf")),
-            r"C:\Users\Alice\Fonts\Inter.ttf"
-        );
-        assert_eq!(
-            normalize_windows_path_str(Path::new(r"\\?\UNC\server\share\Fonts\Inter.ttf")),
-            r"\\server\share\Fonts\Inter.ttf"
-        );
-        assert_eq!(
-            normalize_windows_path_str(Path::new("C:/Users/Alice/Fonts/Inter.ttf")),
-            r"C:\Users\Alice\Fonts\Inter.ttf"
-        );
-        assert_eq!(
-            normalize_windows_path_str(Path::new(r"C:\Users\Alice\Fonts\")),
-            r"C:\Users\Alice\Fonts"
-        );
-        assert_eq!(normalize_windows_path_str(Path::new(r"C:\")), r"C:\");
-    }
-
-    #[test]
-    fn normalize_windows_trash_path_makes_relative_paths_absolute() {
-        let normalized = normalize_windows_trash_path(Path::new("relative/font.ttf")).unwrap();
-        assert!(!normalized.starts_with(r"\\?\"));
-        assert!(normalized.ends_with(r"\relative\font.ttf"), "{normalized}");
-    }
-
-    #[test]
-    fn encodes_utf16_with_double_nul_terminator() {
-        let encoded = encode_double_null_utf16(r"C:\a\é.ttf").unwrap();
-        let len = encoded.len();
-        assert!(len >= 2);
-        assert_eq!(encoded[len - 1], 0);
-        assert_eq!(encoded[len - 2], 0);
-        assert_ne!(encoded[len - 3], 0);
-        assert_eq!(
-            String::from_utf16(&encoded[..len - 2]).unwrap(),
-            r"C:\a\é.ttf"
-        );
-
-        assert!(encode_double_null_utf16("bad\0path").is_err());
     }
 
     #[test]

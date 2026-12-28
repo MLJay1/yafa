@@ -194,6 +194,10 @@ pub enum Message {
         maximized: bool,
     },
     WindowOpened(window::Id),
+    /// Only sent until the window is shown.
+    FrameDrawn,
+    /// The window should have been shown by now.
+    WindowIsLate,
     /// How many pixels the display shows per unit of length.
     ScaleFactorChanged(f32),
 

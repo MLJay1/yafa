@@ -7,7 +7,6 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use directories::BaseDirs;
-use walkdir::WalkDir;
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, LocalFree,
 };
@@ -33,11 +32,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use yafa_core::FontFormat;
 
 use crate::error::{OsError, Result};
+use crate::font_files::{files_in, is_font_file, list_managed};
 use crate::sync::{files_match, remove_dir_if_empty};
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
     OsFontManager, SystemFontOrigin,
 };
+use crate::win_path::{self, to_wide_null};
 
 pub const DEFAULT_FONTS_REG_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
 
@@ -118,7 +119,7 @@ impl WindowsFontManager {
         fs::create_dir_all(&family_dir).map_err(|e| OsError::io(&family_dir, e))?;
 
         let active_path = family_dir.join(&target.filename);
-        let norm_active_path = normalize_win_path(&active_path);
+        let norm_active_path = win_path::key(&active_path);
         let was_present = active_path.exists();
         if was_present && existing_reg_paths.contains(&norm_active_path) {
             return Ok(None);
@@ -163,12 +164,10 @@ impl WindowsFontManager {
         existing_reg_paths.insert(norm_active_path);
         Ok(Some(active_path))
     }
+}
 
-    fn activate_fonts_inner(
-        &self,
-        targets: &[ActivationTarget],
-        flush: bool,
-    ) -> Result<ActivationReport> {
+impl OsFontManager for WindowsFontManager {
+    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
         let mut report = ActivationReport::default();
         if targets.is_empty() {
             return Ok(report);
@@ -183,7 +182,7 @@ impl WindowsFontManager {
         let mut existing_reg_paths: HashSet<String> = enum_reg_string_values(hkey)
             .unwrap_or_default()
             .into_iter()
-            .map(|(_, val)| normalize_win_path(Path::new(&val)))
+            .map(|(_, val)| win_path::key(Path::new(&val)))
             .collect();
 
         for target in targets {
@@ -198,18 +197,10 @@ impl WindowsFontManager {
             }
         }
 
-        if flush && !report.activated.is_empty() {
-            self.flush_os_cache()?;
-        }
-
         Ok(report)
     }
 
-    fn deactivate_fonts_inner(
-        &self,
-        targets: &[(String, String)],
-        flush: bool,
-    ) -> Result<DeactivationReport> {
+    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
         let mut report = DeactivationReport::default();
         if targets.is_empty() {
             return Ok(report);
@@ -226,13 +217,12 @@ impl WindowsFontManager {
         if let Some(hkey) = reg_key {
             for (name, value) in enum_reg_string_values(hkey)? {
                 reg_names_by_path
-                    .entry(normalize_win_path(Path::new(&value)))
+                    .entry(win_path::key(Path::new(&value)))
                     .or_default()
                     .push(name);
             }
         }
 
-        let mut any_changed = false;
         for (family_slug, filename) in targets {
             let family_dir = self.yafa_fonts_dir.join(family_slug);
             let active_path = family_dir.join(filename);
@@ -241,16 +231,13 @@ impl WindowsFontManager {
             unsafe {
                 RemoveFontResourceW(wide_path.as_ptr());
             }
-            let mut removed_reg = false;
             if let Some(hkey) = reg_key
-                && let Some(names) = reg_names_by_path.remove(&normalize_win_path(&active_path))
+                && let Some(names) = reg_names_by_path.remove(&win_path::key(&active_path))
             {
                 for name in names {
                     let wide_name = to_wide_null(&name);
                     let status = unsafe { RegDeleteValueW(hkey, wide_name.as_ptr()) };
-                    if status == ERROR_SUCCESS {
-                        removed_reg = true;
-                    } else if status != ERROR_FILE_NOT_FOUND {
+                    if !matches!(status, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND) {
                         report.failed.push(ActivationFailure {
                             family_slug: family_slug.clone(),
                             filename: filename.clone(),
@@ -275,47 +262,15 @@ impl WindowsFontManager {
                         report.pending_cleanup.push(active_path);
                     }
                 }
-                any_changed = true;
             } else {
                 let _ = remove_dir_if_empty(&family_dir);
-                any_changed |= removed_reg;
             }
-        }
-
-        if flush && any_changed {
-            self.flush_os_cache()?;
         }
 
         Ok(report)
     }
-}
-
-impl OsFontManager for WindowsFontManager {
-    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
-        self.activate_fonts_inner(targets, true)
-    }
-
-    fn activate_fonts_deferred(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
-        self.activate_fonts_inner(targets, false)
-    }
-
-    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
-        self.deactivate_fonts_inner(targets, true)
-    }
-
-    fn deactivate_fonts_deferred(
-        &self,
-        targets: &[(String, String)],
-    ) -> Result<DeactivationReport> {
-        self.deactivate_fonts_inner(targets, false)
-    }
 
     fn list_active_managed(&self) -> Result<Vec<ManagedActiveFont>> {
-        let mut entries = Vec::new();
-        if !self.yafa_fonts_dir.exists() {
-            return Ok(entries);
-        }
-
         // Open HKCU once so `sync_active_fonts` can detect on-disk copies whose registry entry
         // is missing (e.g. after a `cache.db` reset or failed reactivation).
         let registered_paths: HashSet<String> =
@@ -327,71 +282,31 @@ impl OsFontManager for WindowsFontManager {
                     enum_reg_string_values(hkey)
                         .unwrap_or_default()
                         .into_iter()
-                        .map(|(_, val)| normalize_win_path(Path::new(&val)))
+                        .map(|(_, val)| win_path::key(Path::new(&val)))
                         .collect()
                 })
                 .unwrap_or_default();
 
-        for fam_entry in
-            fs::read_dir(&self.yafa_fonts_dir).map_err(|e| OsError::io(&self.yafa_fonts_dir, e))?
-        {
-            let fam_entry = fam_entry.map_err(|e| OsError::io(&self.yafa_fonts_dir, e))?;
-            let fam_path = fam_entry.path();
-            if !fam_path.is_dir() {
-                continue;
-            }
-            let Some(family_slug) = fam_path
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-            else {
-                continue;
-            };
-
-            for file_entry in fs::read_dir(&fam_path).map_err(|e| OsError::io(&fam_path, e))? {
-                let file_entry = file_entry.map_err(|e| OsError::io(&fam_path, e))?;
-                let active_path = file_entry.path();
-                if !active_path.is_file() {
-                    continue;
-                }
-                let Some(filename) = active_path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                else {
-                    continue;
-                };
-                let is_registered = registered_paths.contains(&normalize_win_path(&active_path));
-                entries.push(ManagedActiveFont {
-                    family_slug: family_slug.clone(),
-                    filename,
-                    active_path,
-                    is_registered,
-                });
-            }
-        }
-
-        Ok(entries)
+        list_managed(&self.yafa_fonts_dir, |path| {
+            registered_paths.contains(&win_path::key(path))
+        })
     }
 
     fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {
-        let excluded_prefix = normalize_win_path(&self.yafa_fonts_dir);
+        let excluded_prefix = win_path::key(&self.yafa_fonts_dir);
         let excluded_prefix_sep = format!("{excluded_prefix}\\");
         let windows_fonts_dir = windows_system_fonts_dir();
-        let windows_fonts_norm = normalize_win_path(&windows_fonts_dir);
+        let windows_fonts_norm = win_path::key(&windows_fonts_dir);
         let windows_fonts_sep = format!("{windows_fonts_norm}\\");
         let mut candidate_paths: Vec<PathBuf> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
         let mut push_path = |path: PathBuf, known_file: bool| {
-            let norm = normalize_win_path(&path);
+            let norm = win_path::key(&path);
             if norm == excluded_prefix || norm.starts_with(&excluded_prefix_sep) {
                 return;
             }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if !FontFormat::is_supported_font_extension(&ext) {
+            if !is_font_file(&path) {
                 return;
             }
             if seen.insert(norm) && (known_file || path.is_file()) {
@@ -399,36 +314,19 @@ impl OsFontManager for WindowsFontManager {
             }
         };
 
-        // 1. Standard system fonts folder.
-        if windows_fonts_dir.is_dir() {
-            for entry in WalkDir::new(&windows_fonts_dir).max_depth(2) {
-                if let Ok(e) = entry
-                    && e.file_type().is_file()
-                {
-                    push_path(e.into_path(), true);
-                }
+        // 1. Standard system fonts folder and user fonts folder (excluding `yafa\`).
+        let user_fonts_dir =
+            BaseDirs::new().map(|base| base.cache_dir().join(r"Microsoft\Windows\Fonts"));
+        for dir in [Some(&windows_fonts_dir), user_fonts_dir.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            for path in files_in(dir, 2) {
+                push_path(path, true);
             }
         }
 
-        // 2. User fonts folder (excluding `yafa\`).
-        if let Some(base) = BaseDirs::new() {
-            let user_fonts = base
-                .cache_dir()
-                .join("Microsoft")
-                .join("Windows")
-                .join("Fonts");
-            if user_fonts.is_dir() {
-                for entry in WalkDir::new(&user_fonts).max_depth(2) {
-                    if let Ok(e) = entry
-                        && e.file_type().is_file()
-                    {
-                        push_path(e.into_path(), true);
-                    }
-                }
-            }
-        }
-
-        // 3. HKLM and HKCU font registry entries.
+        // 2. HKLM and HKCU font registry entries.
         for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
             if let Ok(Some(hkey)) = open_reg_key(root, DEFAULT_FONTS_REG_SUBKEY, KEY_READ) {
                 let _guard = RegKeyGuard(hkey);
@@ -671,17 +569,6 @@ fn expand_env_strings(input: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
-fn to_wide_null(s: impl AsRef<OsStr>) -> Vec<u16> {
-    s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
-}
-
-fn normalize_win_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
-}
-
 fn windows_system_fonts_dir() -> PathBuf {
     std::env::var_os("WINDIR")
         .map(PathBuf::from)
@@ -697,7 +584,7 @@ fn windows_system_fonts_dir() -> PathBuf {
 /// - Fonts inside `%WINDIR%\Fonts` owned by `NT SERVICE\TrustedInstaller` are `OsBundled`;
 ///   files owned by users, Administrators, or third-party installers (`SYSTEM`) are `UserInstalled`.
 fn classify_windows_font_origin(path: &Path, windows_fonts_sep: &str) -> SystemFontOrigin {
-    let norm = normalize_win_path(path);
+    let norm = win_path::key(path);
     if !norm.starts_with(windows_fonts_sep) {
         return SystemFontOrigin::UserInstalled;
     }

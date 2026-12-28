@@ -3,15 +3,20 @@
 
 use iced::{Point, Size, window};
 use yafa_core::{AppConfig, WindowGeometry, default_config_file};
+use yafa_gui::startup::{OPENS_HIDDEN, choose_graphics_card};
 use yafa_gui::{YafaApp, window_icon};
 
 fn main() -> iced::Result {
+    // SAFETY: Nothing has started another thread yet.
+    unsafe { choose_graphics_card() };
+
     let mut settings = window::Settings {
         size: Size::new(
             WindowGeometry::DEFAULT.width as f32,
             WindowGeometry::DEFAULT.height as f32,
         ),
         min_size: Some(Size::new(900.0, 600.0)),
+        visible: !OPENS_HIDDEN,
         ..window::Settings::default()
     };
 
@@ -33,7 +38,8 @@ fn main() -> iced::Result {
         let w = (geom.width as f32).clamp(900.0, 3840.0);
         let h = (geom.height as f32).clamp(600.0, 2160.0);
         settings.size = Size::new(w, h);
-        settings.maximized = geom.maximized;
+        // Otherwise it is maximized just before it is shown.
+        settings.maximized = geom.maximized && !OPENS_HIDDEN;
         if let (Some(x), Some(y)) = (geom.x, geom.y)
             && yafa_os::is_on_a_screen(x, y, w as u32)
         {

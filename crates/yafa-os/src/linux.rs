@@ -5,10 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use directories::BaseDirs;
-use walkdir::WalkDir;
-use yafa_core::FontFormat;
 
 use crate::error::{OsError, Result};
+use crate::font_files::{files_in, is_font_file, list_managed};
 use crate::sync::remove_dir_if_empty;
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
@@ -38,12 +37,10 @@ impl LinuxFontManager {
     pub fn yafa_fonts_dir(&self) -> &Path {
         &self.yafa_fonts_dir
     }
+}
 
-    fn activate_fonts_inner(
-        &self,
-        targets: &[ActivationTarget],
-        flush: bool,
-    ) -> Result<ActivationReport> {
+impl OsFontManager for LinuxFontManager {
+    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
         let mut report = ActivationReport::default();
         if targets.is_empty() {
             return Ok(report);
@@ -74,24 +71,15 @@ impl LinuxFontManager {
             }
         }
 
-        if flush && !report.activated.is_empty() {
-            self.flush_os_cache()?;
-        }
-
         Ok(report)
     }
 
-    fn deactivate_fonts_inner(
-        &self,
-        targets: &[(String, String)],
-        flush: bool,
-    ) -> Result<DeactivationReport> {
+    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
         let mut report = DeactivationReport::default();
         if targets.is_empty() {
             return Ok(report);
         }
 
-        let mut any_changed = false;
         for (family_slug, filename) in targets {
             let family_dir = self.yafa_fonts_dir.join(family_slug);
             let link_path = family_dir.join(filename);
@@ -106,81 +94,14 @@ impl LinuxFontManager {
                 }
                 let _ = remove_dir_if_empty(&family_dir);
                 report.deactivated.push(link_path);
-                any_changed = true;
             }
-        }
-
-        if flush && any_changed {
-            self.flush_os_cache()?;
         }
 
         Ok(report)
     }
-}
-
-impl OsFontManager for LinuxFontManager {
-    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
-        self.activate_fonts_inner(targets, true)
-    }
-
-    fn activate_fonts_deferred(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
-        self.activate_fonts_inner(targets, false)
-    }
-
-    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
-        self.deactivate_fonts_inner(targets, true)
-    }
-
-    fn deactivate_fonts_deferred(
-        &self,
-        targets: &[(String, String)],
-    ) -> Result<DeactivationReport> {
-        self.deactivate_fonts_inner(targets, false)
-    }
 
     fn list_active_managed(&self) -> Result<Vec<ManagedActiveFont>> {
-        let mut entries = Vec::new();
-        if !self.yafa_fonts_dir.exists() {
-            return Ok(entries);
-        }
-
-        for fam_entry in
-            fs::read_dir(&self.yafa_fonts_dir).map_err(|e| OsError::io(&self.yafa_fonts_dir, e))?
-        {
-            let fam_entry = fam_entry.map_err(|e| OsError::io(&self.yafa_fonts_dir, e))?;
-            let fam_path = fam_entry.path();
-            if !fam_path.is_dir() {
-                continue;
-            }
-            let Some(family_slug) = fam_path
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-            else {
-                continue;
-            };
-
-            for file_entry in fs::read_dir(&fam_path).map_err(|e| OsError::io(&fam_path, e))? {
-                let file_entry = file_entry.map_err(|e| OsError::io(&fam_path, e))?;
-                let active_path = file_entry.path();
-                if active_path.symlink_metadata().is_err() {
-                    continue;
-                }
-                let Some(filename) = active_path
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                else {
-                    continue;
-                };
-                entries.push(ManagedActiveFont {
-                    family_slug: family_slug.clone(),
-                    filename,
-                    active_path,
-                    is_registered: true,
-                });
-            }
-        }
-
-        Ok(entries)
+        list_managed(&self.yafa_fonts_dir, |_| true)
     }
 
     /// Links always show the current library file; only a link to another place is outdated.
@@ -191,63 +112,32 @@ impl OsFontManager for LinuxFontManager {
     }
 
     fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {
-        let excluded = &self.yafa_fonts_dir;
-        let mut paths = Vec::new();
-        let mut seen = HashSet::new();
-
-        let mut push_path = |path: PathBuf| {
-            if path.starts_with(excluded) {
-                return;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if !FontFormat::is_supported_font_extension(&ext) {
-                return;
-            }
-            if seen.insert(path.clone()) && path.is_file() {
-                paths.push(path);
-            }
-        };
-
         // Prefer `fc-list`, fall back to standard font directories if unavailable.
-        if let Ok(output) = Command::new("fc-list")
+        let listed = Command::new("fc-list")
             .args(["--format=%{file}\n"])
             .output()
-            && output.status.success()
-        {
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() {
-                    push_path(PathBuf::from(trimmed));
-                }
-            }
+            .ok()
+            .filter(|output| output.status.success());
+        let candidates: Vec<PathBuf> = if let Some(output) = listed {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| PathBuf::from(line.trim()))
+                .collect()
         } else {
-            let mut roots = vec![
-                PathBuf::from("/usr/share/fonts"),
-                PathBuf::from("/usr/local/share/fonts"),
-            ];
-            if let Some(base) = BaseDirs::new() {
-                roots.push(base.data_local_dir().join("fonts"));
-            }
-            for root in roots {
-                if !root.is_dir() {
-                    continue;
-                }
-                for entry in WalkDir::new(root).follow_links(true) {
-                    if let Ok(e) = entry
-                        && e.file_type().is_file()
-                    {
-                        push_path(e.into_path());
-                    }
-                }
-            }
-        }
+            let user_fonts = BaseDirs::new().map(|base| base.data_local_dir().join("fonts"));
+            ["/usr/share/fonts", "/usr/local/share/fonts"]
+                .into_iter()
+                .map(PathBuf::from)
+                .chain(user_fonts)
+                .flat_map(|root| files_in(&root, usize::MAX))
+                .collect()
+        };
 
-        Ok(paths
+        let mut seen = HashSet::new();
+        Ok(candidates
             .into_iter()
+            .filter(|path| !path.starts_with(&self.yafa_fonts_dir) && is_font_file(path))
+            .filter(|path| seen.insert(path.clone()) && path.is_file())
             .map(|path| {
                 let origin = classify_linux_font_origin(&path);
                 (path, origin)

@@ -119,23 +119,12 @@ pub struct SystemFontEntry {
 pub trait OsFontManager: Send + Sync {
     /// Activates the provided library fonts in the OS user font space.
     /// A font that cannot be activated is listed in `failed` and does not stop the others.
+    /// Call [`Self::flush_os_cache`] after the last change.
     fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport>;
 
-    /// Like [`Self::activate_fonts`], but lets batch callers defer [`Self::flush_os_cache`].
-    fn activate_fonts_deferred(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
-        self.activate_fonts(targets)
-    }
-
     /// Deactivates the provided `(family_slug, filename)` pairs from the OS user font space.
+    /// Call [`Self::flush_os_cache`] after the last change.
     fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport>;
-
-    /// Like [`Self::deactivate_fonts`], but lets batch callers defer [`Self::flush_os_cache`].
-    fn deactivate_fonts_deferred(
-        &self,
-        targets: &[(String, String)],
-    ) -> Result<DeactivationReport> {
-        self.deactivate_fonts(targets)
-    }
 
     /// Lists all font files currently present under `yafa`'s managed OS activation folder.
     fn list_active_managed(&self) -> Result<Vec<ManagedActiveFont>>;
