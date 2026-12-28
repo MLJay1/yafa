@@ -171,13 +171,20 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 
 ---
 
-## 10. Remaining Roadmap & Identified Feature Gaps
+## 10. Remaining Roadmap & Feature Milestones
 
-### Future Ideas (Post-v1.1)
+The approved post-v1.0 designer feature roadmap is split into six self-contained, single-session milestones in **[docs/MILESTONES.md](./MILESTONES.md)**:
+1. **M1:** In-App Import Picker, System-to-Library Copy & Overview-Only Copy Actions
+2. **M2:** Categorized Filter & Tag Popover, Provider/Status/Script Filters & Batch/Custom Tagging
+3. **M3:** Overview Specimen Power Tools (Waterfall Mode, Interactive Glyph Browser & Named `fvar` Instances)
+4. **M4:** Local Metadata/Notes Editor, Static↔Variable Format Switch, Custom Preview Colors (WCAG Contrast) & Compare Style/Weight/Tracking Controls
+5. **M5:** Right-Click Context Menu, `Deactivate All`, Sidebar Collection Active Toggles & `Ctrl+Z` Undo Stack
+6. **M6:** App-Wide Hover Tooltips (with live Shortcuts & Settings Explainers), `?` Shortcuts Overlay & Shortcut Rebinding Menu
+
+### Future Ideas (Post-Milestones)
 - **`yafa-cli` companion:** `search`, `install`, `activate`, `deactivate`, `sync`, `refresh`, `status` powered directly by `yafa-core`.
-- **Batch tagging:** Add custom tags to all selected fonts.
 - **Expanded Indie Foundries & Community Manifests:** Open Foundry, Collletttivo, additional Velvetyne & LOMT releases, and user-supplied JSON provider manifests.
-- **Native Installers / AppImage / Flatpak:** Wrap the portable archives built by `scripts/package-windows.ps1` and `scripts/package-linux.sh` into MSI/Inno Setup and AppImage/Flatpak bundles.
+- **Native Installers / AppImage / Flatpak:** Wrap the portable archives built by `scripts/package-windows.ps1` and `scripts/package-linux.sh` into MSI/Inno Setup / Velopack and AppImage/Flatpak bundles.
 
 ---
 
