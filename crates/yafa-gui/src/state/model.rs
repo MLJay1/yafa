@@ -188,8 +188,45 @@ impl SortOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsPage {
     #[default]
-    General,
+    Appearance,
+    Views,
+    Installing,
+    Sources,
+    Storage,
     Shortcuts,
+}
+
+impl SettingsPage {
+    pub const ALL: [Self; 6] = [
+        Self::Appearance,
+        Self::Views,
+        Self::Installing,
+        Self::Sources,
+        Self::Storage,
+        Self::Shortcuts,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Appearance",
+            Self::Views => "Views & Previews",
+            Self::Installing => "Installing",
+            Self::Sources => "Font Sources",
+            Self::Storage => "Library & Storage",
+            Self::Shortcuts => "Keyboard Shortcuts",
+        }
+    }
+
+    pub(crate) fn hint(self) -> &'static str {
+        match self {
+            Self::Appearance => "Theme, contrast and app icon",
+            Self::Views => "What yafa opens with, layouts and text in previews",
+            Self::Installing => "Activating, file formats and conversion",
+            Self::Sources => "Which websites online fonts come from",
+            Self::Storage => "Your library folder and the space for previews",
+            Self::Shortcuts => "See and change the keys for everything",
+        }
+    }
 }
 
 /// Quick sample-text preset modes inspired by Fontshare.

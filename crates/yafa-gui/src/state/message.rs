@@ -7,7 +7,8 @@ use iced::widget::text_editor;
 use iced::{Point, keyboard, window};
 use yafa_core::{
     AppIcon, AppTheme, Appearance, CollisionPolicy, ExportReport, FamilyDetails, FormatPreference,
-    GridLayout, LicenseKind, NerdFontVariant, PreviewAlignment, ViewLayouts, WindowGeometry,
+    GridLayout, LicenseKind, NerdFontVariant, PreviewAlignment, StartView, ViewLayouts,
+    WindowGeometry,
 };
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
@@ -88,6 +89,8 @@ pub enum Message {
     SetDefaultLayout(GridLayout),
     /// Forget the layouts chosen in single views.
     UseDefaultLayoutEverywhere,
+    /// For the next start.
+    SetStartView(StartView),
     ResetFilters,
     ScrollToTop,
     ToggleSettings,
@@ -587,6 +590,7 @@ pub enum AppEffect {
     CheckMaximized,
     SaveAppearance(Appearance),
     SaveLayouts(ViewLayouts),
+    SaveStartView(StartView),
     /// In the title bar and the taskbar.
     ShowIcon(AppIcon),
     ScrollToTop,

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use yafa_core::{GridLayout, ViewLayouts, normalize_tag};
+use yafa_core::{GridLayout, StartView, ViewLayouts, normalize_tag};
 
 use super::{
     AppEffect, AppState, DEFAULT_FONT_SIZE_PX, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, NavView,
@@ -13,6 +13,20 @@ use crate::facets::{self, CardFilters};
 use crate::installs::plural;
 
 impl AppState {
+    /// Before anything is loaded.
+    pub fn open_start_view(&mut self, start: StartView) {
+        self.start_view = start;
+        self.choose_start_view = start == StartView::MyLibrary;
+        self.favorites_only = start == StartView::Favorites;
+        self.active_view = match start {
+            StartView::MyLibrary | StartView::Favorites => NavView::MyLibrary,
+            StartView::BrowseOnline => NavView::BrowseOnline,
+            StartView::Active => NavView::Active,
+            StartView::System => NavView::System,
+        };
+        self.sort_order = default_sort_for_view(self.active_view);
+    }
+
     pub(super) fn select_view(&mut self, view: NavView, effects: &mut Vec<AppEffect>) {
         self.active_view = view;
         self.show_filters = false;

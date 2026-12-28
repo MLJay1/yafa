@@ -14,4 +14,4 @@ Flaticon's free license asks for this link on the website where yafa can be down
 <a href="https://www.flaticon.com/free-icons/letter-y" title="letter y icons">Letter y icons created by NajmunNahar - Flaticon</a>
 ```
 
-The same credit is at the end of the settings in yafa.
+The same credit is in the `README.md` of the repository, and in yafa under Settings → Appearance.

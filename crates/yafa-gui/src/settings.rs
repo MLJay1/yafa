@@ -4,117 +4,153 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, keyed_column, mouse_area, opaque, row, slider, space, text,
 };
-use iced::{Alignment, Background, Element, Length};
+use iced::{Alignment, Background, Border, Element, Length, Padding};
 use yafa_core::{
     AppIcon, AppTheme, Appearance, FormatPreference, GridLayout, NerdFontVariant, PreviewAlignment,
-    ViewLayouts,
+    StartView, ViewLayouts,
 };
 use yafa_sources::{ALL_PROVIDERS, ProviderTagSupport};
 
 use crate::library::describe_age;
 use crate::shortcut_views::view_shortcut_settings;
+use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, Message, SettingsPage};
 use crate::theme::{
-    Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_elevated,
-    choice_btn_style, ghost_btn_style, hairline, hairline_border, on_accent, text_muted,
-    text_primary, warn_amber,
+    Palette, accent, accent_slider_style, active_green, bg_base, bg_elevated, bg_surface,
+    choice_btn_style, ghost_btn_style, hairline, hairline_border, hairline_hover, on_accent,
+    text_muted, text_primary, warn_amber,
 };
-use crate::tooltip::tip;
-use crate::widgets::{label_btn, modal, modal_panel, slider_reset, view_toggle_switch};
+use crate::tooltip::{Side, tip, with_tooltip};
+use crate::widgets::{
+    label_btn, modal, section_divider, slider_reset, slim_scrollable, view_toggle_switch,
+};
 
 const ICON_CREDIT_URL: &str = "https://www.flaticon.com/free-icons/letter-y";
 
-/// Floating modal window centered over an opaque dimmed backdrop, disabling all input
-/// to the workspace behind it until closed.
-pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
-    let header = row![
-        text("Settings").size(20).color(text_primary()),
-        space::horizontal(),
-        button(
-            container(
-                text("✕")
-                    .size(14)
-                    .color(text_muted())
-                    .wrapping(Wrapping::None)
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-        )
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(32.0))
-        .padding(0)
-        .on_press(Message::ToggleSettings)
-        .style(ghost_btn_style(false)),
-    ]
-    .align_y(Alignment::Center);
+/// The modal has the same size on every page, so that nothing jumps.
+const WIDTH: f32 = 820.0;
+const HEIGHT: f32 = 640.0;
+const PAGES_WIDTH: f32 = 196.0;
 
-    let page_btn = |label: &'static str, page: SettingsPage, hint: &'static str| {
-        let is_open = state.settings_page == page;
-        let color = if is_open { on_accent() } else { text_muted() };
-        let button = label_btn(label, 12.0, color, 30.0)
-            .on_press(Message::ShowSettingsPage(page))
-            .style(choice_btn_style(is_open));
-        tip(button, hint)
-    };
-    let pages = row![
-        page_btn(
-            "General",
-            SettingsPage::General,
-            "Appearance, previews, installing and font sources"
-        ),
-        page_btn(
-            "Keyboard Shortcuts",
-            SettingsPage::Shortcuts,
-            "See and change the keys for everything"
-        ),
-    ]
-    .spacing(6);
-    let page = match state.settings_page {
-        SettingsPage::General => view_general_settings(state),
+/// Floating modal window centered over an opaque dimmed backdrop, disabling all input
+/// to the workspace behind it until closed. The pages are on the left, the open one is on the
+/// right.
+pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
+    let page = state.settings_page;
+    let pages = SettingsPage::ALL.map(|page| view_page_button(page, page == state.settings_page));
+    let sidebar = container(
+        column![
+            container(text("Settings").size(20).color(text_primary())).padding([0, 10]),
+            column(pages).spacing(4),
+        ]
+        .spacing(20),
+    )
+    .width(Length::Fixed(PAGES_WIDTH))
+    .height(Length::Fill)
+    .padding(Padding::from([21, 12]))
+    .style(|_| container::Style {
+        background: Some(Background::Color(bg_base())),
+        ..Default::default()
+    });
+
+    let close = label_btn("✕", 14.0, text_muted(), 32.0)
+        .padding([0, 10])
+        .on_press(Message::ToggleSettings)
+        .style(ghost_btn_style(false));
+    let close = with_tooltip(
+        close,
+        "Close. Everything is saved already.",
+        state.shortcut(ShortcutAction::OpenSettings),
+        Side::Below,
+    );
+    let header = container(
+        row![
+            text(page.label()).size(16).color(text_primary()),
+            space::horizontal(),
+            close,
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding(Padding::from([18, 24]).bottom(14));
+
+    let settings = match page {
+        SettingsPage::Appearance => view_appearance_page(state),
+        SettingsPage::Views => view_views_page(state),
+        SettingsPage::Installing => view_installing_page(state),
+        SettingsPage::Sources => view_sources_page(state),
+        SettingsPage::Storage => view_storage_page(state),
         SettingsPage::Shortcuts => view_shortcut_settings(state),
     };
-    let done = button(
-        container(
-            text("Done")
-                .size(12)
-                .color(on_accent())
-                .wrapping(Wrapping::None),
-        )
-        .center_y(Length::Fill),
-    )
-    .height(Length::Fixed(34.0))
-    .padding([0, 22])
-    .on_press(Message::ToggleSettings)
-    .style(accent_btn_style());
-    let footer = row![icon_credit(), space::horizontal(), done].align_y(Alignment::Center);
+    let settings = container(settings)
+        .width(Length::Fill)
+        .padding(Padding::from([20, 24]).bottom(24));
+    // The key makes iced start at the top of another page.
+    let settings = keyed_column([(page as usize, slim_scrollable(settings).into())])
+        .width(Length::Fill)
+        .height(Length::Fill);
 
-    let content = container(column![header, pages, page, footer].spacing(18)).padding(26);
-    // The key makes iced start at the top of the other page.
-    let panel = keyed_column([(
-        state.settings_page as usize,
-        modal_panel(content)
-            .width(Length::Fixed(620.0))
-            .max_height(680.0)
-            .into(),
-    )]);
+    let content = row![
+        sidebar,
+        vertical_divider(),
+        column![header, section_divider(), settings].width(Length::Fill),
+    ];
+    let panel = container(content)
+        .max_width(WIDTH)
+        .max_height(HEIGHT)
+        // Nothing covers the outline.
+        .padding(1)
+        .style(|_| container::Style {
+            background: Some(Background::Color(bg_surface())),
+            border: hairline_border(hairline_hover()),
+            ..Default::default()
+        });
     let modal_card = opaque(mouse_area(panel).on_press(Message::Noop));
 
     modal(modal_card, Message::ToggleSettings)
 }
 
-fn view_general_settings(state: &AppState) -> Element<'_, Message> {
+fn view_page_button<'a>(page: SettingsPage, is_open: bool) -> Element<'a, Message> {
+    let color = if is_open { on_accent() } else { text_primary() };
+    let button = label_btn(page.label(), 13.0, color, 34.0)
+        .width(Length::Fill)
+        .padding([0, 10])
+        .on_press(Message::ShowSettingsPage(page))
+        .style(move |theme, status| {
+            let is_marked = is_open || matches!(status, button::Status::Hovered);
+            let style = choice_btn_style(is_open)(theme, status);
+            button::Style {
+                background: style.background.filter(|_| is_marked),
+                border: Border::default(),
+                ..style
+            }
+        });
+    with_tooltip(button, page.hint(), None, Side::Right)
+}
+
+fn vertical_divider<'a>() -> Element<'a, Message> {
+    container(space::vertical())
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(Background::Color(hairline())),
+            ..Default::default()
+        })
+        .into()
+}
+
+fn view_appearance_page(state: &AppState) -> Element<'_, Message> {
+    column![
+        view_theme_setting(state.appearance),
+        view_contrast_setting(state.appearance),
+        view_icon_setting(state.appearance.icon),
+        icon_credit(),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn view_views_page(state: &AppState) -> Element<'_, Message> {
     let preferences = &state.yafa_state.preferences;
-    let format_btn = |label, preference, hint: &'static str| {
-        let button = choice_btn(
-            label,
-            72.0,
-            preferences.format_preference == preference,
-            Message::SetFormatPreference(preference),
-        );
-        tip(button, hint)
-    };
     let alignment_btn = |label, alignment, hint: &'static str| {
         let button = choice_btn(
             label,
@@ -125,14 +161,9 @@ fn view_general_settings(state: &AppState) -> Element<'_, Message> {
         tip(button, hint)
     };
 
-    let general_col = column![
-        text("APPEARANCE").size(11).color(text_muted()),
-        view_theme_setting(state.appearance),
-        view_contrast_setting(state.appearance),
-        view_icon_setting(state.appearance.icon),
+    column![
+        view_start_setting(state.start_view),
         view_layout_setting(&state.layouts),
-        space::vertical().height(4),
-        text("PREVIEWS").size(11).color(text_muted()),
         setting_box(
             "Edit text inside previews",
             tip(
@@ -155,9 +186,23 @@ fn view_general_settings(state: &AppState) -> Element<'_, Message> {
             .spacing(6),
             "Where the sample text sits in cards, lists, the overview and comparisons.",
         ),
-        view_preview_cache_setting(state),
-        space::vertical().height(4),
-        text("INSTALLATION").size(11).color(text_muted()),
+    ]
+    .spacing(10)
+    .into()
+}
+
+fn view_installing_page(state: &AppState) -> Element<'_, Message> {
+    let preferences = &state.yafa_state.preferences;
+    let format_btn = |label, preference, hint: &'static str| {
+        let button = choice_btn(
+            label,
+            72.0,
+            preferences.format_preference == preference,
+            Message::SetFormatPreference(preference),
+        );
+        tip(button, hint)
+    };
+    column![
         setting_box(
             "Activate fonts on install",
             tip(
@@ -207,10 +252,12 @@ fn view_general_settings(state: &AppState) -> Element<'_, Message> {
             "Decompress .woff2 files to desktop .ttf/.otf automatically when dropped into inbox or onto the window.",
         ),
     ]
-    .spacing(10);
+    .spacing(10)
+    .into()
+}
 
+fn view_sources_page(state: &AppState) -> Element<'_, Message> {
     let mut providers_col = column![
-        text("ONLINE FONT PROVIDERS").size(11).color(text_muted()),
         text("Toggle sources individually. Tag compatibility indicates whether mood and style tags work consistently in yafa.")
             .size(12)
             .color(text_muted()),
@@ -288,41 +335,55 @@ fn view_general_settings(state: &AppState) -> Element<'_, Message> {
         ));
     }
 
-    let library_info = state
-        .paths
-        .as_ref()
-        .map(|p| p.root.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Not configured".to_string());
+    providers_col.into()
+}
 
-    let mut library_row = row![
-        column![
-            text("LIBRARY FOLDER").size(10).color(text_muted()),
-            text(library_info).size(12).color(text_primary()),
-        ]
-        .spacing(4)
-        .width(Length::Fill),
+fn view_storage_page(state: &AppState) -> Element<'_, Message> {
+    column![
+        view_library_setting(state),
+        view_preview_cache_setting(state)
     ]
     .spacing(10)
-    .align_y(Alignment::Center);
+    .into()
+}
 
-    if let Some(paths) = &state.paths {
-        library_row = library_row
-            .push(tip(
+fn view_library_setting(state: &AppState) -> Element<'_, Message> {
+    let folder = match &state.paths {
+        Some(paths) => paths.root.to_string_lossy().into_owned(),
+        None => "Not configured".to_string(),
+    };
+    let actions = state.paths.as_ref().map(|paths| {
+        row![
+            tip(
                 label_btn("Change Folder…", 11.0, accent(), 28.0)
                     .on_press(Message::PickNewLibraryFolder)
                     .style(ghost_btn_style(false)),
                 "Open another library, or start one in an empty folder. Your fonts are not moved.",
-            ))
-            .push(tip(
+            ),
+            tip(
                 label_btn("Reveal Folder", 11.0, text_primary(), 28.0)
                     .on_press(Message::RevealPath(paths.root.clone()))
                     .style(ghost_btn_style(false)),
                 "Show the folder with your fonts, favorites and collections",
-            ));
-    }
-    column![general_col, providers_col, library_row]
-        .spacing(18)
-        .into()
+            ),
+        ]
+        .spacing(6)
+    });
+    outlined(
+        column![
+            row![
+                text("Library folder").size(14).color(text_primary()),
+                space::horizontal(),
+            ]
+            .push(actions)
+            .align_y(Alignment::Center),
+            text(folder).size(12).color(text_primary()),
+            text("Holds your fonts, favorites, tags and collections. Put it into a synced folder to use it on several computers.")
+                .size(11)
+                .color(text_muted()),
+        ]
+        .spacing(6),
+    )
 }
 
 /// The credit that Flaticon's free license asks for. See `assets/icon/README.md`.
@@ -535,6 +596,28 @@ fn theme_hint(theme: AppTheme) -> &'static str {
     }
 }
 
+/// The entry of the sidebar that is open after the start.
+fn view_start_setting<'a>(chosen: StartView) -> Element<'a, Message> {
+    let choices = StartView::ALL.map(|view| {
+        let label = view.label();
+        let color = if view == chosen {
+            on_accent()
+        } else {
+            text_muted()
+        };
+        let button = label_btn(label, 11.0, color, 28.0)
+            .padding([0, 10])
+            .on_press(Message::SetStartView(view))
+            .style(choice_btn_style(view == chosen));
+        tip(button, format!("Open yafa with {label}"))
+    });
+    setting_box(
+        "Start with",
+        row(choices).spacing(6),
+        "What you see when you open yafa. While your library is empty, My Library gives way to Browse Online.",
+    )
+}
+
 /// How the fonts are arranged in views the user hasn't changed.
 fn view_layout_setting(layouts: &ViewLayouts) -> Element<'_, Message> {
     let choices = GridLayout::ALL.map(|layout| {
@@ -557,7 +640,7 @@ fn view_layout_setting(layouts: &ViewLayouts) -> Element<'_, Message> {
         )
     });
     setting_box(
-        "Default view",
+        "Default layout",
         row![]
             .push(everywhere)
             .push(space::horizontal().width(4))

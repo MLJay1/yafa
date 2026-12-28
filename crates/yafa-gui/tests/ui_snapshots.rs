@@ -26,7 +26,7 @@ use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
     AppIcon, AppTheme, AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle,
     FormatPreference, GridLayout, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind,
-    NerdFontVariant, PreviewAlignment, YafaPaths,
+    NerdFontVariant, PreviewAlignment, StartView, YafaPaths,
 };
 use yafa_gui::shortcuts::{KeyPress, ShortcutAction};
 use yafa_gui::theme::{app_theme, bg_base};
@@ -34,8 +34,8 @@ use yafa_gui::view;
 use yafa_gui::{
     AppEffect, AppState, BatchAction, CompareChange, CopyKind, DetailsField, GlyphTile, InstallEnd,
     InstallFilter, LoadStatus, Message, NavView, OverviewMode, OverviewPictures, PendingCollision,
-    Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SortOrder, SpecimenBitmap,
-    ToastNotice, apply_message,
+    Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SettingsPage, SortOrder,
+    SpecimenBitmap, ToastNotice, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -1253,8 +1253,7 @@ async fn snapshots_of_the_settings() {
     lab.send(Message::ToggleNerdFontExtra(NerdFontVariant::Mono));
     lab.state.provider_failures[0].provider_id = "google_fonts".into();
     lab.send(Message::ToggleSettings);
-    lab.move_to(660.0, 500.0);
-    lab.scroll(330.0);
+    lab.send(Message::ShowSettingsPage(SettingsPage::Sources));
     lab.capture("15_settings_sources.png");
 
     // Preview Cache controls, WOFF2 toggle, Change Folder & sync timestamps
@@ -1277,9 +1276,13 @@ async fn snapshots_of_the_settings() {
         ]),
     });
     lab.send(Message::ToggleSettings);
+    lab.send(Message::ShowSettingsPage(SettingsPage::Storage));
     lab.capture("24_settings_cache_and_sync.png");
+    lab.send(Message::ShowSettingsPage(SettingsPage::Installing));
+    lab.capture("124_settings_installing.png");
     lab.set_scale(1.25);
-    lab.move_to(660.0, 500.0);
+    lab.send(Message::ShowSettingsPage(SettingsPage::Sources));
+    lab.move_to(700.0, 500.0);
     lab.scroll(2000.0);
     lab.capture("25_settings_scrolled.png");
 }
@@ -1917,7 +1920,7 @@ async fn snapshots_of_compared_styles() {
     lab.send(Message::SetTheme(AppTheme::Daylight));
     lab.send(Message::SetIcon(AppIcon::Tile));
     lab.send(Message::ToggleSettings);
-    lab.move_to(450.0, 300.0);
+    lab.move_to(600.0, 300.0);
     lab.scroll(200.0);
     lab.capture("93_icon_setting_smallest_window.png");
 }
@@ -2186,17 +2189,95 @@ async fn snapshots_of_layouts_and_settings_tooltips() {
     lab.send(Message::SelectView(NavView::MyLibrary));
     lab.capture("119_library_keeps_its_columns.png");
     lab.send(Message::ToggleSettings);
-    lab.point_at(735.0, 622.0);
-    lab.capture("120_tooltip_default_view.png");
-    lab.send(Message::SetDefaultLayout(GridLayout::ThreeColumns));
-    lab.point_at(830.0, 406.0);
+    lab.point_at(950.0, 362.0);
     lab.capture("121_tooltip_contrast.png");
-    lab.scroll(560.0);
-    lab.point_at(880.0, 400.0);
-    lab.capture("122_settings_middle.png");
+    lab.send(Message::ShowSettingsPage(SettingsPage::Views));
+    lab.send(Message::SetStartView(StartView::Favorites));
+    lab.send(Message::SetDefaultLayout(GridLayout::ThreeColumns));
+    lab.point_at(838.0, 311.0);
+    lab.capture("120_tooltip_default_layout.png");
+    lab.point_at(350.0, 312.0);
+    lab.capture("122_tooltip_settings_page.png");
 
     let mut lab = Lab::new(build_library_state()).await;
     lab.send(Message::OpenDrawer("local:open-sans".into()));
     lab.point_at(697.0, 181.0);
     lab.capture("123_tooltip_in_the_overview.png");
+}
+
+/// The pictures in `docs/images`. After a change of the interface, copy them there from
+/// `target/ui-snapshots`.
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn pictures_for_the_readme() {
+    const SCALE: f32 = 1.5;
+    let window = |lab: &mut Lab, height: f32| {
+        lab.set_window(Size::new(1200.0, height));
+        lab.set_scale(SCALE);
+    };
+    let library = || {
+        let mut state = build_state_with_collections();
+        state.yafa_state.set_favorite("lato", true);
+        state.edits.discard(&state.yafa_state);
+        // The preview files are the only ones that really exist.
+        state.local_files_by_family.clear();
+        for family in &mut state.local_families {
+            let (foundry, class) = match family.slug.as_str() {
+                "lato" => ("Łukasz Dziedzic", "sans-serif"),
+                "source-sans-3" => ("Adobe", "sans-serif"),
+                _ => continue,
+            };
+            family.foundry = Some(foundry.into());
+            family.tags = BTreeSet::from([class.into()]);
+        }
+        state.rebuild_filtered_cards();
+        state
+    };
+    let mut lab = Lab::new(library()).await;
+    lab.send(Message::FontSizeChanged(76.0));
+    window(&mut lab, 700.0);
+    lab.capture("readme_library.png");
+
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    let path = fixture_path("OpenSans-VF.ttf");
+    let key = path.to_string_lossy();
+    let inspection = lab.fonts.inspect_from_path(&key, &path, 0).unwrap();
+    let font = lab.state.drawer.as_ref().and_then(|d| d.font()).unwrap();
+    lab.send(Message::FontInspected { font, inspection });
+    lab.send(Message::SelectNamedInstance(3));
+    lab.send(Message::ModalTextChanged("Handgloves & Kerning".into()));
+    window(&mut lab, 860.0);
+    lab.capture("readme_overview.png");
+
+    lab.show(library());
+    for slug in ["open-sans", "lato"] {
+        lab.send(Message::ToggleCompareFont(format!("local:{slug}")));
+    }
+    lab.send(Message::DismissToast);
+    lab.send(Message::OpenCompareModal);
+    lab.send(Message::ChangeCompared {
+        card_id: "local:open-sans".into(),
+        change: CompareChange::Weight(760.0),
+    });
+    lab.send(Message::ChoosePreviewColors(Some(NEWSPRINT)));
+    lab.send(Message::SetComparePairingMode(true));
+    window(&mut lab, 760.0);
+    lab.capture("readme_compare.png");
+
+    let mut state = build_state_with_filters();
+    state.provider_failures.clear();
+    state.installs.clear();
+    lab.show(state);
+    lab.send(Message::ToggleTag("geometric".into()));
+    lab.send(Message::ToggleFilterPanel);
+    window(&mut lab, 760.0);
+    lab.capture("readme_filters.png");
+
+    lab.show(library());
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::FontSizeChanged(76.0));
+    window(&mut lab, 700.0);
+    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
+    lab.send(Message::ShowMenuCollections);
+    lab.capture("readme_paper.png");
 }

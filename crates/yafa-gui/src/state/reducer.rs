@@ -4,8 +4,7 @@
 use yafa_core::{Appearance, ViewLayouts};
 
 use super::{
-    AppEffect, AppState, GLYPHS_PER_PAGE, LoadStatus, Message, Screen, SettingsPage, ToastNotice,
-    code_point,
+    AppEffect, AppState, GLYPHS_PER_PAGE, LoadStatus, Message, Screen, ToastNotice, code_point,
 };
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
@@ -201,6 +200,12 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             };
             state.set_layouts(layouts, &mut effects);
         }
+        Message::SetStartView(view) => {
+            if state.start_view != view {
+                state.start_view = view;
+                effects.push(AppEffect::SaveStartView(view));
+            }
+        }
         Message::ResetFilters => state.reset_filters(&mut effects),
         Message::ScrollToTop => {
             state.scroll_offset_y = 0.0;
@@ -210,7 +215,6 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ToggleSettings => {
             state.show_settings = !state.show_settings;
             state.shortcut_edit = None;
-            state.settings_page = SettingsPage::General;
             if state.show_settings {
                 effects.push(AppEffect::LoadDiagnostics);
             }

@@ -196,6 +196,41 @@ impl ViewLayouts {
     }
 }
 
+/// What is on display when yafa starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartView {
+    BrowseOnline,
+    Active,
+    System,
+    Favorites,
+    /// An empty library gives way to the online fonts.
+    #[default]
+    #[serde(other)]
+    MyLibrary,
+}
+
+impl StartView {
+    /// In the order of the sidebar.
+    pub const ALL: [Self; 5] = [
+        Self::BrowseOnline,
+        Self::MyLibrary,
+        Self::Active,
+        Self::System,
+        Self::Favorites,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BrowseOnline => "Browse Online",
+            Self::MyLibrary => "My Library",
+            Self::Active => "Active",
+            Self::System => "System",
+            Self::Favorites => "Favorites",
+        }
+    }
+}
+
 /// Machine-local pointer configuration stored at:
 /// - Windows: `%APPDATA%\yafa\config.toml`
 /// - Linux: `~/.config/yafa/config.toml`
@@ -208,6 +243,8 @@ pub struct AppConfig {
     pub appearance: Appearance,
     #[serde(default)]
     pub layouts: ViewLayouts,
+    #[serde(default)]
+    pub start_view: StartView,
 }
 
 impl AppConfig {
@@ -217,6 +254,7 @@ impl AppConfig {
             window: None,
             appearance: Appearance::default(),
             layouts: ViewLayouts::default(),
+            start_view: StartView::default(),
         })
     }
 

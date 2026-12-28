@@ -111,7 +111,7 @@ fn recording_can_be_cancelled_and_refuses_impossible_keys() {
     // Nothing waits for keys behind another page or a closed dialog.
     for leave in [
         Message::ToggleSettings,
-        Message::ShowSettingsPage(SettingsPage::General),
+        Message::ShowSettingsPage(SettingsPage::Appearance),
     ] {
         let mut state = settings();
         apply_message(&mut state, Message::EditShortcut(undo));

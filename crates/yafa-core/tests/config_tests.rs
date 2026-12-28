@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use tempfile::TempDir;
 use yafa_core::{
     ActiveSelection, AppConfig, AppIcon, AppTheme, Appearance, FamilyManifest, FormatPreference,
-    GridLayout, LicenseKind, ViewLayouts, WindowGeometry, YafaState, parse_hex_color,
+    GridLayout, LicenseKind, StartView, ViewLayouts, WindowGeometry, YafaState, parse_hex_color,
 };
 
 #[test]
@@ -16,6 +16,7 @@ fn app_config_round_trip() {
         window: None,
         appearance: Default::default(),
         layouts: Default::default(),
+        start_view: Default::default(),
     };
     cfg.save(&cfg_path).expect("save config");
 
@@ -34,6 +35,7 @@ fn app_config_round_trip() {
         }),
         appearance: Default::default(),
         layouts: Default::default(),
+        start_view: Default::default(),
     };
     updated.save(&cfg_path).expect("overwrite config");
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), updated);
@@ -75,6 +77,7 @@ fn app_config_backward_compat_and_window_geometry_round_trip() {
         }),
         appearance: Default::default(),
         layouts: Default::default(),
+        start_view: Default::default(),
     };
     no_pos.save(&cfg_path).unwrap();
     let serialized_no_pos = std::fs::read_to_string(&cfg_path).unwrap();
@@ -94,6 +97,7 @@ fn app_config_backward_compat_and_window_geometry_round_trip() {
         }),
         appearance: Default::default(),
         layouts: Default::default(),
+        start_view: Default::default(),
     };
     with_pos.save(&cfg_path).unwrap();
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), with_pos);
@@ -413,6 +417,7 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
             icon: AppIcon::DarkTile,
         },
         layouts: Default::default(),
+        start_view: Default::default(),
     };
     cfg.save(&cfg_path).unwrap();
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
@@ -429,7 +434,7 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
 }
 
 #[test]
-fn layouts_are_kept_and_an_unknown_one_does_no_harm() {
+fn layouts_and_the_start_view_are_kept_and_unknown_ones_do_no_harm() {
     let tmp = TempDir::new().unwrap();
     let cfg_path = tmp.path().join("config.toml");
     let views = [
@@ -445,6 +450,7 @@ fn layouts_are_kept_and_an_unknown_one_does_no_harm() {
             default: GridLayout::ThreeColumns,
             views: views.into(),
         },
+        start_view: StartView::Favorites,
     };
     cfg.save(&cfg_path).unwrap();
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
@@ -452,7 +458,11 @@ fn layouts_are_kept_and_an_unknown_one_does_no_harm() {
     assert_eq!(cfg.layouts.of("active"), GridLayout::ThreeColumns);
 
     let newer = std::fs::read_to_string(&cfg_path).unwrap();
-    std::fs::write(&cfg_path, newer.replace("one_column", "masonry")).unwrap();
+    let newer = newer
+        .replace("one_column", "masonry")
+        .replace("favorites", "recently_used");
+    std::fs::write(&cfg_path, newer).unwrap();
+    cfg.start_view = StartView::MyLibrary;
     let views = &mut cfg.layouts.views;
     views.insert("system".into(), GridLayout::TwoColumns);
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);

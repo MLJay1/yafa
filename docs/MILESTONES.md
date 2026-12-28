@@ -250,12 +250,13 @@
 - The proposed single letters (`T`, `L`, `C`) are not used, because they are easy to press by accident. Users can still choose them. `Esc` and the arrow keys are fixed.
 - An action can have several shortcuts (`"Ctrl+R or F5"`); a tooltip shows the first. In `yafa.toml` an empty text means that the action has none. What can't be read there is ignored.
 - `Reset All Shortcuts to Defaults` asks first, because settings are not covered by Undo.
-- **Settings has two tabs,** `General` and `Keyboard Shortcuts`. The overlay (`?` or `F1`) links to the second one.
+- **Settings has a page per topic** (`SettingsPage`), listed on the left. The overlay (`?` or `F1`) links to `Keyboard Shortcuts`.
 - **Tooltips:** `tip` and `with_tooltip` in `crates/yafa-gui/src/tooltip.rs`, a widget of its own. The one of `iced` builds its text for everything on screen, and stays open while something is clicked or dragged. Pass `state.shortcut(ShortcutAction::…)` to show the current keys. In snapshots, `Lab::point_at` waits until a tooltip opens.
 - Opening a dialog takes the focus away from text fields behind it (`AppEffect::Unfocus`), so that keys reach the dialog.
 
 Also done with this milestone:
 - **Every view remembers its layout** (`List`, `1`–`3 col`), with a default in the settings. All collections share one. `AppState::layout()` replaces `grid_columns` and `compact_list`. Layouts are stored per computer, in `config.toml`.
+- **The view that opens first** can be chosen (`start_view`), also per computer.
 - A maximized window is stored as such, together with its normal size. Before, it was opened as a normal window that was a bit larger than the screen.
 - A second click on `Popular` shows the least popular fonts first. Fonts without a popularity always come last.
 

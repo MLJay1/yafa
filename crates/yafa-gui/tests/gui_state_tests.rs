@@ -3,12 +3,12 @@ use std::path::PathBuf;
 
 use yafa_core::{
     ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FontFormat, FontStyle, FormatPreference,
-    GridLayout, IndexedFontFile, LicenseKind, WindowGeometry, YafaPaths,
+    GridLayout, IndexedFontFile, LicenseKind, StartView, WindowGeometry, YafaPaths,
 };
 use yafa_gui::{
     AppEffect, AppState, CanvasTheme, CardSpecimen, CatalogSyncResult, CopyKind, InstallEnd,
     InstallFilter, InstallOutcome, InstallStatus, Message, NavView, OverviewMode, PreviewFont,
-    ProviderFailure, SamplePreset, Screen, SortOrder, SpecimenBitmap, SyncScope,
+    ProviderFailure, SamplePreset, Screen, SettingsPage, SortOrder, SpecimenBitmap, SyncScope,
     SystemOriginFilter, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
@@ -1282,6 +1282,58 @@ fn a_maximized_window_is_remembered_with_its_normal_size() {
     assert_eq!(place(-7, -7, 1536, 889, true), saved(maximized));
     assert_eq!(place(-7, -7, 1536, 889, true), []);
     assert_eq!(place(30, 20, 1440, 820, false), saved(normal));
+}
+
+#[test]
+fn yafa_opens_with_the_chosen_view() {
+    let mut state = sample_workspace();
+    let choose = Message::SetStartView(StartView::Active);
+    let effects = apply_message(&mut state, choose.clone());
+    assert_eq!(effects, [AppEffect::SaveStartView(StartView::Active)]);
+    assert_eq!(state.active_view, NavView::MyLibrary, "only the next start");
+    assert!(apply_message(&mut state, choose).is_empty());
+
+    for (start, view, sort) in [
+        (
+            StartView::BrowseOnline,
+            NavView::BrowseOnline,
+            SortOrder::Popular,
+        ),
+        (
+            StartView::MyLibrary,
+            NavView::MyLibrary,
+            SortOrder::Alphabetical,
+        ),
+        (StartView::Active, NavView::Active, SortOrder::Alphabetical),
+        (StartView::System, NavView::System, SortOrder::Alphabetical),
+        (
+            StartView::Favorites,
+            NavView::MyLibrary,
+            SortOrder::Alphabetical,
+        ),
+    ] {
+        let mut state = sample_workspace();
+        let families = std::mem::take(&mut state.local_families);
+        state.open_start_view(start);
+        assert_eq!((state.active_view, state.sort_order), (view, sort));
+        assert_eq!(state.favorites_only, start == StartView::Favorites);
+        // Only the default gives way to the online fonts while the library is empty.
+        let gives_way = start == StartView::MyLibrary;
+        assert_eq!(state.choose_start_view, gives_way);
+        assert!(!families.is_empty());
+    }
+}
+
+#[test]
+fn the_settings_stay_on_the_page_that_was_open_last() {
+    let mut state = sample_workspace();
+    apply_message(&mut state, Message::ToggleSettings);
+    assert_eq!(state.settings_page, SettingsPage::Appearance);
+    apply_message(&mut state, Message::ShowSettingsPage(SettingsPage::Sources));
+    apply_message(&mut state, Message::EscapePressed);
+    assert!(!state.show_settings);
+    apply_message(&mut state, Message::ToggleSettings);
+    assert_eq!(state.settings_page, SettingsPage::Sources);
 }
 
 #[test]

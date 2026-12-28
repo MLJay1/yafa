@@ -14,8 +14,8 @@ use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
     AppConfig, AppIcon, Appearance, CacheDb, CollisionPolicy, FormatPreference, InstallFamily,
-    NerdFontVariant, ViewLayouts, WindowGeometry, YafaPaths, YafaState, default_config_file,
-    default_library_root, export_families_zip, open_library_state,
+    NerdFontVariant, StartView, ViewLayouts, WindowGeometry, YafaPaths, YafaState,
+    default_config_file, default_library_root, export_families_zip, open_library_state,
 };
 use yafa_os::{
     OsFontManager, PlatformFontManager, move_to_trash, open_web_url, reveal_in_file_manager,
@@ -86,6 +86,7 @@ pub struct YafaApp {
     window_save_seq: Arc<AtomicU64>,
     appearance_save_seq: Arc<AtomicU64>,
     layouts_save_seq: Arc<AtomicU64>,
+    start_view_save_seq: Arc<AtomicU64>,
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
@@ -131,6 +132,7 @@ impl YafaApp {
             state.remembered_window = window;
             state.appearance = cfg.appearance;
             state.layouts = cfg.layouts;
+            state.open_start_view(cfg.start_view);
             state.canvas_theme = CanvasTheme::matching(cfg.appearance.theme);
             if let Some(geom) = window {
                 state.viewport_height = (geom.height as f32 - 140.0).max(320.0);
@@ -173,6 +175,7 @@ impl YafaApp {
             window_save_seq: Arc::new(AtomicU64::new(0)),
             appearance_save_seq: Arc::new(AtomicU64::new(0)),
             layouts_save_seq: Arc::new(AtomicU64::new(0)),
+            start_view_save_seq: Arc::new(AtomicU64::new(0)),
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
@@ -1153,6 +1156,9 @@ impl YafaApp {
             AppEffect::SaveLayouts(layouts) => {
                 save_config_soon(&self.layouts_save_seq, move |cfg| cfg.layouts = layouts)
             }
+            AppEffect::SaveStartView(view) => {
+                save_config_soon(&self.start_view_save_seq, move |cfg| cfg.start_view = view)
+            }
             AppEffect::ShowIcon(icon) => match self.window {
                 Some(id) => show_icon(id, icon),
                 None => Task::none(),
@@ -2053,6 +2059,7 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
         window: None,
         appearance: Appearance::default(),
         layouts: ViewLayouts::default(),
+        start_view: StartView::default(),
     };
 
     let paths = resolve_paths(&cfg);
@@ -2093,6 +2100,7 @@ fn persist_library_root_if_changed(root: &Path) {
             window: None,
             appearance: Appearance::default(),
             layouts: ViewLayouts::default(),
+            start_view: StartView::default(),
         },
     };
     let _ = cfg.save(&cfg_path);

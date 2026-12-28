@@ -18,7 +18,7 @@ use std::sync::Arc;
 use iced::{Point, keyboard};
 use yafa_core::{
     Appearance, FamilySummary, GridLayout, IndexedFontFile, LibraryIssue, LibraryProblem,
-    ViewLayouts, WindowGeometry, YafaPaths, YafaState, slugify_family,
+    StartView, ViewLayouts, WindowGeometry, YafaPaths, YafaState, slugify_family,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{CacheStats, MergedCatalogFamily};
@@ -92,6 +92,8 @@ pub struct AppState {
     pub(crate) undoable: Option<String>,
     pub active_view: NavView,
     pub system_origin_filter: SystemOriginFilter,
+    /// What yafa opens with, see [`AppState::open_start_view`].
+    pub start_view: StartView,
     /// The user has not picked a view yet, so an empty library may give way to online fonts.
     pub choose_start_view: bool,
     pub favorites_only: bool,
@@ -243,6 +245,7 @@ impl AppState {
             undoable: None,
             active_view: NavView::MyLibrary,
             system_origin_filter: SystemOriginFilter::All,
+            start_view: StartView::default(),
             choose_start_view: true,
             favorites_only: false,
             selected_collection: None,
@@ -266,7 +269,7 @@ impl AppState {
             shown_layout: GridLayout::default(),
             last_columns: None,
             show_settings: false,
-            settings_page: SettingsPage::General,
+            settings_page: SettingsPage::default(),
             shortcuts: ShortcutMap::default(),
             shortcut_edit: None,
             show_shortcuts: false,
