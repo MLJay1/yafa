@@ -1,0 +1,110 @@
+"""Draws the app icon: yafa.svg, yafa.ico (Windows) and PNGs (window, Linux).
+
+Run `python assets/icon/make_icon.py` after changing it. Needs nothing but Python.
+The letter is redrawn from https://www.flaticon.com/free-icon/letter-y_12440735.
+The cream outline is added so that its black side stays visible on dark backgrounds.
+"""
+
+import math
+import struct
+import zlib
+from pathlib import Path
+
+LETTER = [(83, 32), (188, 32), (237, 132), (278, 32), (385, 32), (429, 125),
+          (330, 332), (330, 480), (231, 480), (185, 389), (185, 254)]
+FACES = [
+    [(100, 43), (182, 43), (225, 153), (191, 237)],
+    [(286, 43), (366, 43), (273, 237), (273, 378), (196, 378), (196, 260)],
+]
+INK = (14, 14, 14)
+CREAM = (251, 248, 223)
+OUTLINE = 20
+HEIGHT = 448
+ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+
+
+def distance(polygon, x, y):
+    """How far a point is from the edge of a polygon. Negative inside."""
+    nearest, sign = math.inf, 1
+    for (ax, ay), (bx, by) in zip(polygon, polygon[1:] + polygon[:1]):
+        ex, ey, wx, wy = bx - ax, by - ay, x - ax, y - ay
+        t = max(0, min(1, (wx * ex + wy * ey) / (ex * ex + ey * ey)))
+        nearest = min(nearest, math.hypot(wx - ex * t, wy - ey * t))
+        if (ay > y) != (by > y) and x < ex * (y - ay) / ey + ax:
+            sign = -sign
+    return sign * nearest
+
+
+def draw(size):
+    """RGBA pixels. Small icons get lines that are thicker in relation."""
+    outline = max(OUTLINE, HEIGHT / (size - 2))
+    unit = (HEIGHT + 2 * outline) / size
+    # Lines of the original are 11 units wide.
+    thicker = max(0, 0.8 * unit - 11) if size < 40 else 0
+    pixels = bytearray()
+    for row in range(size):
+        for column in range(size):
+            x = 256 + (column + 0.5 - size / 2) * unit
+            y = 256 + (row + 0.5 - size / 2) * unit
+            letter = distance(LETTER, x, y)
+            face = min(distance(f, x, y) for f in FACES) + thicker
+            opacity, ink, cream = (
+                max(0, min(1, 0.5 - d / unit)) for d in (letter - outline, letter, face))
+            color = [c + (i - c) * ink * (1 - cream) for c, i in zip(CREAM, INK)]
+            pixels += bytes(round(c) for c in color) + bytes([round(opacity * 255)])
+    return bytes(pixels)
+
+
+def png(size, rgba):
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+    rows = b"".join(b"\0" + rgba[i:i + size * 4] for i in range(0, len(rgba), size * 4))
+    header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def bitmap(size, rgba):
+    """The format of small images in .ico files, which older programs expect."""
+    rows = [rgba[i:i + size * 4] for i in range(0, len(rgba), size * 4)]
+    colors = b"".join(bytes([r[i + 2], r[i + 1], r[i], r[i + 3]])
+                      for r in reversed(rows) for i in range(0, size * 4, 4))
+    mask = bytes((size + 31) // 32 * 4 * size)
+    return struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0) + colors + mask
+
+
+def ico(images):
+    offset = 6 + 16 * len(images)
+    entries, data = b"", b""
+    for size, content in images:
+        entries += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32,
+                               len(content), offset + len(data))
+        data += content
+    return struct.pack("<HHH", 0, 1, len(images)) + entries + data
+
+
+def svg():
+    def path(polygon):
+        return "M" + " ".join(f"{x},{y}" for x, y in polygon) + "Z"
+
+    cream = "#%02x%02x%02x" % CREAM
+    ink = "#%02x%02x%02x" % INK
+    side = HEIGHT + 2 * OUTLINE
+    start = 256 - side / 2
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="{start:g} {start:g} {side} {side}">
+  <path d="{path(LETTER)}" fill="{ink}" stroke="{cream}" stroke-width="{2 * OUTLINE}" stroke-linejoin="round"/>
+  <path d="{path(LETTER)}" fill="{ink}"/>
+  <path d="{" ".join(map(path, FACES))}" fill="{cream}"/>
+</svg>
+"""
+
+
+if __name__ == "__main__":
+    folder = Path(__file__).parent
+    drawn = {size: draw(size) for size in ICO_SIZES}
+    (folder / "yafa.svg").write_text(svg(), encoding="utf-8", newline="\n")
+    (folder / "yafa.png").write_bytes(png(256, drawn[256]))
+    (folder / "window.png").write_bytes(png(48, drawn[48]))
+    (folder / "yafa.ico").write_bytes(ico(
+        [(s, png(s, p) if s == 256 else bitmap(s, p)) for s, p in drawn.items()]))

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 bytes.workspace = true
 iced.workspace = true
+png.workspace = true
 rfd.workspace = true
 tokio.workspace = true
 yafa-core.workspace = true
@@ -22,7 +23,9 @@ yafa-os.workspace = true
 yafa-render.workspace = true
 yafa-sources.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3.0.12"
+
 [dev-dependencies]
 iced_runtime = "0.14.0"
-png.workspace = true
 tempfile.workspace = true

@@ -50,12 +50,17 @@ Name=YAFA
 GenericName=Font Manager
 Comment=Yet Another Font App — browse, inspect, and install local and online fonts
 Exec=yafa-gui
+Icon=yafa
 Terminal=false
 Categories=Utility;Graphics;
 Keywords=font;typography;typeface;install;
 StartupNotify=true
 EOF
 chmod 0644 "${STAGE_DIR}/yafa.desktop"
+
+# Belong in ~/.local/share/icons/hicolor/{256x256,scalable}/apps, so that the desktop finds them.
+install -m 0644 "${REPO_ROOT}/assets/icon/yafa.png" "${STAGE_DIR}/yafa.png"
+install -m 0644 "${REPO_ROOT}/assets/icon/yafa.svg" "${STAGE_DIR}/yafa.svg"
 
 if [[ -f "${REPO_ROOT}/README.md" ]]; then
     cp "${REPO_ROOT}/README.md" "${STAGE_DIR}/README.md"

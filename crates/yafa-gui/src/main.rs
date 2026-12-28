@@ -5,12 +5,30 @@ use iced::{Point, Size, window};
 use yafa_core::{AppConfig, default_config_file};
 use yafa_gui::YafaApp;
 
+/// For the title bar and the taskbar. The file itself gets its icon in `build.rs`.
+fn window_icon() -> Option<window::Icon> {
+    let image = include_bytes!("../../../assets/icon/window.png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(image))
+        .read_info()
+        .ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    window::icon::from_rgba(rgba, info.width, info.height).ok()
+}
+
 fn main() -> iced::Result {
     let mut settings = window::Settings {
         size: Size::new(1320.0, 860.0),
         min_size: Some(Size::new(900.0, 600.0)),
+        icon: window_icon(),
         ..window::Settings::default()
     };
+
+    // Lets the desktop find the icon and name in `yafa.desktop`.
+    #[cfg(target_os = "linux")]
+    {
+        settings.platform_specific.application_id = "yafa".to_string();
+    }
 
     if let Ok(cfg_path) = default_config_file()
         && let Ok(cfg) = AppConfig::load(&cfg_path)
