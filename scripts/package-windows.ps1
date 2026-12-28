@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds and packages YAFA for Windows (x86_64) into a distributable ZIP archive with a SHA-256 checksum.
+    Builds and packages Yafa for Windows (x86_64) into a distributable ZIP archive with a SHA-256 checksum.
 
 .PARAMETER Version
     Release version string used in the output archive filename (default: 0.1.0).
@@ -110,7 +110,7 @@ if ([System.IO.Path]::IsPathRooted($OutDir)) {
 if (-not $SkipBuild) {
     Import-MsvcEnvironment
 
-    Write-Host "Building yafa (release)..."
+    Write-Host "Building Yafa (release)..."
     Push-Location -LiteralPath $repoRoot
     try {
         & cargo build --release -p yafa-gui
@@ -146,13 +146,6 @@ try {
     $readmePath = Join-Path $repoRoot "README.md"
     if (Test-Path -LiteralPath $readmePath -PathType Leaf) {
         Copy-Item -LiteralPath $readmePath -Destination (Join-Path $stagingRoot "README.md")
-    }
-
-    $planPath = Join-Path (Join-Path $repoRoot "docs") "PLAN.md"
-    if (Test-Path -LiteralPath $planPath -PathType Leaf) {
-        $stagedDocsDir = Join-Path $stagingRoot "docs"
-        New-Item -ItemType Directory -Path $stagedDocsDir -Force | Out-Null
-        Copy-Item -LiteralPath $planPath -Destination (Join-Path $stagedDocsDir "PLAN.md")
     }
 
     $licenseFiles = @(Get-ChildItem -Path $repoRoot -Filter "LICENSE*" -File -ErrorAction SilentlyContinue)

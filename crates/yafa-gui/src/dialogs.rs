@@ -266,7 +266,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
     let origin_note = if pending.settle_in_place {
         "From inbox — Skip moves the incoming copy to inbox/_skipped/."
     } else {
-        "Dropped from outside yafa — your original file will not be modified."
+        "Dropped from outside Yafa — your original file will not be modified."
     };
 
     let header = row![

@@ -220,7 +220,7 @@ impl SettingsPage {
     pub(crate) fn hint(self) -> &'static str {
         match self {
             Self::Appearance => "Theme, contrast and app icon",
-            Self::Views => "What yafa opens with, layouts and text in previews",
+            Self::Views => "What Yafa opens with, layouts and text in previews",
             Self::Installing => "Activating, file formats and conversion",
             Self::Sources => "Which websites online fonts come from",
             Self::Storage => "Your library folder and the space for previews",

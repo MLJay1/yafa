@@ -520,8 +520,10 @@ fn build_card_action<'a>(
     };
     match (card.source_view, card.local_status) {
         (NavView::System, _) => in_line(match card.system_origin {
-            Some(SystemFontOrigin::UserInstalled) => small_text("User Installed", look.ink),
-            _ => small_text("OS System", look.detail),
+            Some(SystemFontOrigin::UserInstalled) => {
+                small_text(SystemFontOrigin::UserInstalled.label(), look.ink)
+            }
+            _ => small_text(SystemFontOrigin::OsBundled.label(), look.detail),
         })
         .into(),
         (NavView::BrowseOnline, LocalStatus::NotInstalled) => {

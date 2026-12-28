@@ -7,6 +7,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{GridLayout, IssueSeverity, LibraryProblem};
+use yafa_os::SystemFontOrigin;
 use yafa_sources::ProviderKind;
 
 use crate::colors::{color_button, view_color_panel};
@@ -76,8 +77,8 @@ pub fn view<'a>(
 
 fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element<'a, Message> {
     let mut card = column![
-        text("yafa").size(40).color(text_primary()),
-        text("Yet Another Font App — local-first, cross-platform font studio")
+        text("Yafa").size(40).color(text_primary()),
+        text("Yet Another Font App — local-first, cross-platform font manager")
             .size(14)
             .color(text_muted()),
         space::vertical().height(12),
@@ -737,12 +738,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     };
 
     let sidebar_col = column![
-        row![
-            text("yafa").size(26).color(text_primary()),
-            space::horizontal(),
-            text("studio").size(11).color(text_muted()),
-        ]
-        .align_y(Alignment::Center),
+        text("Yafa").size(26).color(text_primary()),
         space::vertical().height(10),
         nav_item(
             "Browse Online",
@@ -766,7 +762,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             "System",
             system_count,
             NavView::System,
-            "Fonts that were installed without yafa. They can't be switched off here."
+            "Fonts that were installed without Yafa. They can't be switched off here."
         ),
         fav_btn,
         space::vertical().height(14),
@@ -1364,11 +1360,19 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
             ),
             (
                 SystemOriginFilter::UserInstalled,
-                format!("User Installed · {}", or_dots(user_sys)),
+                format!(
+                    "{} · {}",
+                    SystemFontOrigin::UserInstalled.label(),
+                    or_dots(user_sys)
+                ),
             ),
             (
                 SystemOriginFilter::OsBundled,
-                format!("OS System · {}", or_dots(os_sys)),
+                format!(
+                    "{} · {}",
+                    SystemFontOrigin::OsBundled.label(),
+                    or_dots(os_sys)
+                ),
             ),
         ] {
             let active = state.system_origin_filter == filter;

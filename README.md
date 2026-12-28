@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon/yafa.png" width="96" height="96" alt="">
+  <img src="assets/icon/yafa.png" width="96" height="96" alt="Yafa icon">
 </p>
 
-<h1 align="center">yafa</h1>
+<h1 align="center">Yafa</h1>
 
 <p align="center">
   Yet Another Font App: a fast font manager for designers, for Windows and Linux.<br>
@@ -14,9 +14,9 @@
   <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0">
 </p>
 
-![The library in yafa, with four fonts in two columns and collections on the left](docs/images/library.png)
+![The library in Yafa, with four fonts in two columns and collections on the left](docs/images/library.png)
 
-> **Status:** yafa is young (version 0.1.0). There are no ready-made downloads yet, so for now you [build it yourself](#build-and-run).
+> **Status:** Yafa is young (version 0.1.0). There are no ready-made downloads yet, so for now you [build it yourself](#build-and-run).
 
 ## Features
 
@@ -40,7 +40,7 @@
 
 **Make it yours**
 - Six themes, a contrast slider, and a choice of icons for the window.
-- Choose the view yafa starts with, and change almost any keyboard shortcut.
+- Choose the view Yafa starts with, and change almost any keyboard shortcut.
 
 | Overview of a font | Heading and body text as a pair |
 | :---: | :---: |
@@ -61,9 +61,9 @@
 
 A font offered by several sources appears once, and you can choose where it comes from. Each source can be switched off in the settings.
 
-yafa is not affiliated with these sources. The fonts belong to their authors and come with their own licenses. The commercial filter relies on what the sources say, so read a font's license before you use it in your work.
+Yafa is not affiliated with these sources. The fonts belong to their authors and come with their own licenses. The commercial filter relies on what the sources say, so read a font's license before you use it in your work.
 
-**Privacy:** yafa needs no account and has no tracking. It connects only to the sources that are switched on and the servers that host their files, to load font lists, previews and downloads.
+**Privacy:** Yafa needs no account and has no tracking. It connects only to the sources that are switched on and the servers that host their files, to load font lists, previews and downloads.
 
 ## Build and run
 
@@ -104,7 +104,7 @@ On the first start you choose a folder for your fonts. The default is `YafaFonts
 
 ```text
 YafaFonts/
-├── inbox/       Put font files or .zip archives here and yafa files them for you
+├── inbox/       Put font files or .zip archives here and Yafa files them for you
 ├── library/     One folder per font family, with its license
 └── yafa.toml    Your collections, tags, favorites, active fonts and most settings
 ```
@@ -117,7 +117,7 @@ These are ordinary files that you can back up, or sync between computers. Files 
 | Cache, and backups of `yafa.toml` | `%LOCALAPPDATA%\yafa` | `~/.cache/yafa` |
 | Active fonts | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\yafa` | `~/.local/share/fonts/yafa` |
 
-The fonts of your system are shown too, but yafa never changes them.
+The fonts of your system are shown too, but Yafa never changes them.
 
 ## Keyboard shortcuts
 
@@ -142,7 +142,7 @@ All of them can be changed under **Settings → Keyboard Shortcuts**, except `Es
 
 ## Development
 
-yafa is written in Rust, with [iced](https://iced.rs) for the interface.
+Yafa is written in Rust, with [iced](https://iced.rs) for the interface.
 
 | Crate | Purpose |
 | :--- | :--- |
@@ -150,28 +150,24 @@ yafa is written in Rust, with [iced](https://iced.rs) for the interface.
 | `yafa-sources` | Online sources, downloads, preview cache |
 | `yafa-render` | Drawing text with any font, axis and feature |
 | `yafa-os` | Activating fonts on Windows and Linux |
-| `yafa-gui` | The app |
+| `yafa-gui` | The desktop app |
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Draws the interface into target/ui-snapshots, without opening a window
+# Renders headless UI snapshots into target/ui-snapshots without opening a window
 cargo test -p yafa-gui --test ui_snapshots -- --ignored
 ```
-
-- [docs/PLAN.md](docs/PLAN.md): architecture, behavior and ideas for later
-- [docs/MILESTONES.md](docs/MILESTONES.md): the milestones so far, and the decisions behind them
-- [AGENTS.md](AGENTS.md): rules for changes to the interface
 
 Bug reports and pull requests are welcome.
 
 ## License
 
-yafa is available under the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer. Contributions are accepted under the same terms.
+Yafa is available under the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer. Contributions are accepted under the same terms.
 
 ## Credits
 
-- App icon, redrawn for yafa: <a href="https://www.flaticon.com/free-icons/letter-y" title="letter y icons">Letter y icons created by NajmunNahar - Flaticon</a>
+- App icon, redrawn for Yafa: <a href="https://www.flaticon.com/free-icons/letter-y" title="letter y icons">Letter y icons created by NajmunNahar - Flaticon</a>
 - Fonts in the tests and pictures: JetBrains Mono, Lato, Open Sans and Source Sans 3, under the [SIL Open Font License](https://openfontlicense.org). Details are in [tests/fixtures](tests/fixtures/README.md).

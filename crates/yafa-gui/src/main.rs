@@ -51,8 +51,8 @@ fn main() -> iced::Result {
     if let Err(problem) = &result {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title("yafa")
-            .set_description(format!("yafa could not be started: {problem}"))
+            .set_title("Yafa")
+            .set_description(format!("Yafa could not be started: {problem}"))
             .show();
     }
     result

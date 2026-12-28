@@ -52,8 +52,8 @@ pub(crate) fn view_overview_modal<'a>(
 
     // --- Top Header ---
     let origin_desc = match drawer.system_origin {
-        Some(SystemFontOrigin::UserInstalled) => Some("User Installed (Pre-yafa)"),
-        Some(SystemFontOrigin::OsBundled) => Some("OS System (Built-in)"),
+        Some(SystemFontOrigin::UserInstalled) => Some("User Installed (Pre-Yafa)"),
+        Some(SystemFontOrigin::OsBundled) => Some("System (Built-in)"),
         None => None,
     };
     let mut subtitle_bits = vec![

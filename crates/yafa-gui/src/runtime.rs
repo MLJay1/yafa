@@ -199,7 +199,7 @@ impl YafaApp {
     }
 
     pub fn title(&self) -> String {
-        "yafa — Font Manager".to_string()
+        "Yafa — Font Manager".to_string()
     }
 
     pub fn theme(&self) -> Theme {
@@ -1377,7 +1377,7 @@ impl LibraryAccess {
             work(&self)
         })
         .await
-        .map_err(|_| "yafa ran into an internal error. Restart it to be safe.".to_string())
+        .map_err(|_| "Yafa ran into an internal error. Restart it to be safe.".to_string())
     }
 
     /// Marks what `snapshot` contains, so the app can tell what is newer.

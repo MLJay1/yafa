@@ -258,7 +258,7 @@ fn view_installing_page(state: &AppState) -> Element<'_, Message> {
 
 fn view_sources_page(state: &AppState) -> Element<'_, Message> {
     let mut providers_col = column![
-        text("Toggle sources individually. Tag compatibility indicates whether mood and style tags work consistently in yafa.")
+        text("Toggle sources individually. Tag compatibility indicates whether mood and style tags work consistently in Yafa.")
             .size(12)
             .color(text_muted()),
     ]
@@ -274,7 +274,7 @@ fn view_sources_page(state: &AppState) -> Element<'_, Message> {
                 "Can be filtered by category, mood and style",
             ),
             ProviderTagSupport::Curated => {
-                ("Curated tags", accent(), "Tags are chosen by hand for yafa")
+                ("Curated tags", accent(), "Tags are chosen by hand for Yafa")
             }
             ProviderTagSupport::CategoryOnly => (
                 "Category only — no mood tags",
@@ -573,7 +573,7 @@ fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
         row![
             column![
                 text("App icon").size(14).color(text_primary()),
-                text("For the title bar and the taskbar while yafa is open. The program file and pinned shortcuts keep their icon.")
+                text("For the title bar and the taskbar while Yafa is open. The program file and pinned shortcuts keep their icon.")
                     .size(11)
                     .color(text_muted()),
             ]
@@ -609,12 +609,12 @@ fn view_start_setting<'a>(chosen: StartView) -> Element<'a, Message> {
             .padding([0, 10])
             .on_press(Message::SetStartView(view))
             .style(choice_btn_style(view == chosen));
-        tip(button, format!("Open yafa with {label}"))
+        tip(button, format!("Open Yafa with {label}"))
     });
     setting_box(
         "Start with",
         row(choices).spacing(6),
-        "What you see when you open yafa. While your library is empty, My Library gives way to Browse Online.",
+        "What you see when you open Yafa. While your library is empty, My Library gives way to Browse Online.",
     )
 }
 

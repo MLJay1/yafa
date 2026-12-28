@@ -13,7 +13,7 @@ if [[ "$OUT_DIR" != /* ]]; then
 fi
 
 if [[ "$SKIP_BUILD" != "1" ]]; then
-    echo "Building yafa (release)..."
+    echo "Building Yafa (release)..."
     (
         cd "$REPO_ROOT"
         cargo build --release -p yafa-gui
@@ -46,7 +46,7 @@ cat > "${STAGE_DIR}/yafa.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=YAFA
+Name=Yafa
 GenericName=Font Manager
 Comment=Yet Another Font App — browse, inspect, and install local and online fonts
 Exec=yafa

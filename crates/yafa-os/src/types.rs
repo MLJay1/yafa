@@ -90,7 +90,7 @@ pub enum SystemFontOrigin {
 impl SystemFontOrigin {
     pub fn label(self) -> &'static str {
         match self {
-            Self::OsBundled => "OS System",
+            Self::OsBundled => "System",
             Self::UserInstalled => "User Installed",
         }
     }
