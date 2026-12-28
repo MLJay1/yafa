@@ -4,21 +4,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use yafa_core::{
-    AxisInfo, FamilyDetails, FamilySummary, FormatPreference, normalize_tag, slugify_family,
+    AxisInfo, FamilyDetails, FamilySummary, FormatPreference, is_license_page, normalize_tag,
+    slugify_family,
 };
 use yafa_render::{FontInspection, TextCoverage};
-use yafa_sources::FontSourceOffer;
+use yafa_sources::{ALL_PROVIDERS, FontSourceOffer, MergedCatalogFamily, ProviderKind};
 
 use super::{
     AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DetailsEditor, DrawerState,
-    FontCardItem, GlyphTile, LibrarySnapshot, NavView, OverviewMode, PreviewFont, SpecimenBitmap,
-    ToastNotice, WATERFALL_SIZES_PX, default_style_index, local_style_options, same_style_index,
-    to_render_align,
+    FontCardItem, GlyphTile, LibrarySnapshot, LoadStatus, NavView, OverviewMode, PreviewFont,
+    SpecimenBitmap, ToastNotice, WATERFALL_SIZES_PX, default_style_index, local_style_options,
+    same_style_index, to_render_align,
 };
 use crate::cards::source_name;
 use crate::copy::{self, CopyKind};
 use crate::installs::InstallJob;
-use crate::library::Rebuild;
+use crate::library::{DetailsLookup, Rebuild, Rediscovery};
 use crate::overview::known_license;
 use crate::selection::ConfirmAction;
 
@@ -28,6 +29,16 @@ const MAX_WATERFALL_WIDTH_PX: u32 = 672;
 
 fn is_from(offer: &FontSourceOffer, family: &FamilySummary) -> bool {
     family.source.as_deref() == Some(offer.provider.as_str())
+}
+
+fn offers_of(family: &MergedCatalogFamily) -> impl Iterator<Item = &FontSourceOffer> {
+    std::iter::once(&family.primary_source).chain(&family.alternative_sources)
+}
+
+/// Some catalogs name the source itself where the maker of the font is unknown.
+fn maker(name: &Option<String>) -> Option<String> {
+    let is_source = |name: &str| ALL_PROVIDERS.iter().any(|info| info.display_name == name);
+    name.clone().filter(|name| !is_source(name))
 }
 
 impl DrawerState {
@@ -44,7 +55,12 @@ impl DrawerState {
                 self.source_name = source_name(family);
             }
             let homepage = self.selected_offer().and_then(|o| o.homepage_url.clone());
-            self.source_url = family.source_url.clone().or(homepage);
+            let known = family.source_url.clone();
+            self.source_url = known
+                .clone()
+                .filter(|url| !is_license_page(url))
+                .or(homepage)
+                .or(known);
         }
     }
 }
@@ -400,13 +416,7 @@ impl AppState {
             && drawer.is_installed
             && let Some(family) = self.local_families.iter().find(|f| f.slug == drawer.slug)
         {
-            drawer.editor = Some(DetailsEditor::new(FamilyDetails {
-                designer: family.designer.clone(),
-                foundry: family.foundry.clone(),
-                license: family.license,
-                source_url: family.source_url.clone(),
-                notes: family.notes.clone(),
-            }));
+            drawer.editor = Some(DetailsEditor::new(FamilyDetails::from(family)));
         }
     }
 
@@ -457,6 +467,162 @@ impl AppState {
         }
     }
 
+    /// What the online catalogs know about an installed font, and the name of the source.
+    ///
+    /// Without `guess`, only the source of the font counts. Otherwise the font can also be from
+    /// elsewhere, or have come in a download whose name is only the start of its own.
+    fn online_details(
+        &self,
+        family: &FamilySummary,
+        guess: bool,
+    ) -> Option<(String, FamilyDetails)> {
+        let name = slugify_family(&family.name);
+        let find = |slug: &str| self.online_families.iter().find(|f| f.slug == slug);
+        let online = find(&family.slug).or_else(|| find(&name));
+        let from_own_source = |online| offers_of(online).find(|offer| is_from(offer, family));
+        let starts_name = |online: &&MergedCatalogFamily| {
+            name.strip_prefix(&online.slug)
+                .is_some_and(|rest| rest.starts_with('-'))
+        };
+        let own = |online| from_own_source(online).map(|offer| (online, offer));
+        let (online, offer) = online
+            .and_then(own)
+            .or_else(|| {
+                let online = online.filter(|_| guess)?;
+                let is_enabled =
+                    |offer: &&FontSourceOffer| self.is_provider_enabled(offer.provider.as_str());
+                offers_of(online)
+                    .find(is_enabled)
+                    .map(|offer| (online, offer))
+            })
+            .or_else(|| {
+                let families = self.online_families.iter().filter(|_| guess);
+                families
+                    .filter(starts_name)
+                    .filter_map(own)
+                    .max_by_key(|(online, _)| online.slug.len())
+            })?;
+        let details = FamilyDetails {
+            designer: maker(&online.designer),
+            foundry: maker(&online.foundry),
+            license: offer.license,
+            source_url: offer.homepage_url.clone(),
+            notes: None,
+        };
+        Some((offer.provider.display_name().to_string(), details))
+    }
+
+    /// Completes the details of fonts from online sources, as soon as both are loaded.
+    pub(super) fn fill_missing_details(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.library_loading
+            || self.is_syncing_catalog
+            || self.catalog_status != LoadStatus::Done
+            || self.save_block_reason().is_some()
+        {
+            return;
+        }
+        let edited = self
+            .drawer
+            .as_ref()
+            .filter(|drawer| drawer.editor.is_some());
+        let edited = edited.map(|drawer| drawer.slug.as_str());
+        let mut looked_up = Vec::new();
+        let mut lookups = Vec::new();
+        for family in &self.local_families {
+            let source = family.source.as_deref().unwrap_or_default();
+            if self.looked_up_details.contains(&family.slug)
+                || edited == Some(&family.slug)
+                || matches!(ProviderKind::from_id(source), ProviderKind::Other(_))
+            {
+                continue;
+            }
+            let mut details = FamilyDetails::from(family);
+            if details.missing().is_empty() {
+                continue;
+            }
+            looked_up.push(family.slug.clone());
+            if let Some((source, online)) = self.online_details(family, false)
+                && !details.fill_missing(&online).is_empty()
+            {
+                lookups.push(DetailsLookup {
+                    slug: family.slug.clone(),
+                    online: Some((source, online)),
+                });
+            }
+        }
+        self.looked_up_details.extend(looked_up);
+        if !lookups.is_empty() {
+            effects.push(AppEffect::FillMissingDetails(lookups));
+        }
+    }
+
+    pub(super) fn rediscover_details(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.rediscovering.is_none()
+            && let Some(drawer) = &self.drawer
+            && drawer.is_installed
+            && drawer.editor.is_none()
+            && let Some(family) = self.local_families.iter().find(|f| f.slug == drawer.slug)
+        {
+            effects.push(AppEffect::RediscoverDetails(DetailsLookup {
+                slug: family.slug.clone(),
+                online: self.online_details(family, true),
+            }));
+            self.rediscovering = Some(family.slug.clone());
+        }
+    }
+
+    pub(super) fn details_rediscovered(
+        &mut self,
+        slug: &str,
+        result: Result<Rediscovery, String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        // Otherwise another library has been opened since.
+        if self.rediscovering.as_deref() != Some(slug) {
+            return;
+        }
+        self.rediscovering = None;
+        match result {
+            Ok(found) => {
+                if let Some(snapshot) = found.snapshot {
+                    self.library_reloaded(snapshot, effects);
+                }
+                self.notify(ToastNotice::info(found.notice));
+            }
+            Err(problem) => self.notify(ToastNotice::warning(problem)),
+        }
+    }
+
+    /// What is still unknown about the installed font in the overview.
+    pub(crate) fn missing_details(&self) -> Vec<&'static str> {
+        let drawer = self.drawer.as_ref().filter(|drawer| drawer.is_installed);
+        drawer
+            .and_then(|drawer| self.local_families.iter().find(|f| f.slug == drawer.slug))
+            .map(|family| FamilyDetails::from(family).missing())
+            .unwrap_or_default()
+    }
+
+    /// The source of the font in the overview and where to find the font there, unless its own
+    /// website is known.
+    pub fn provider_search(&self) -> Option<(String, String)> {
+        let drawer = self.drawer.as_ref()?;
+        if drawer.source_view == NavView::System
+            || drawer
+                .source_url
+                .as_deref()
+                .is_some_and(|url| !is_license_page(url))
+        {
+            return None;
+        }
+        let family = self.local_families.iter().find(|f| f.slug == drawer.slug);
+        let provider = match family.filter(|_| drawer.is_installed && !drawer.has_chosen_source) {
+            Some(family) => ProviderKind::from_id(family.source.as_deref()?),
+            None => drawer.selected_offer()?.provider.clone(),
+        };
+        let url = provider.search_url(&drawer.name)?;
+        Some((provider.display_name().to_string(), url))
+    }
+
     /// What can be done with the files of the installed font in the overview: get them in the
     /// other format, or get them again. Each comes with the source that has them.
     pub fn rebuild_choices(&self) -> Vec<(Rebuild, &FontSourceOffer)> {
@@ -468,8 +634,7 @@ impl AppState {
         let (Some(installed), Some(online)) = (installed, online) else {
             return Vec::new();
         };
-        let mut offers: Vec<&FontSourceOffer> = std::iter::once(&online.primary_source)
-            .chain(&online.alternative_sources)
+        let mut offers: Vec<&FontSourceOffer> = offers_of(online)
             .filter(|offer| self.is_provider_enabled(offer.provider.as_str()))
             .collect();
         // First the source the user is looking at, or else the one the font comes from.

@@ -2,17 +2,19 @@
 //! of previews.
 
 use std::path::PathBuf;
+use std::slice;
 use std::sync::Arc;
 
 use iced::widget::text_editor::{Action, Edit};
 use yafa_core::{
-    AxisInfo, FamilySummary, FontFormat, FontStyle, FormatPreference, IndexedFontFile, LicenseKind,
-    YafaPaths,
+    AxisInfo, FamilyDetails, FamilySummary, FontFormat, FontStyle, FormatPreference,
+    IndexedFontFile, LicenseKind, YafaPaths, slugify_family,
 };
 use yafa_gui::{
-    AppEffect, AppState, CompareChange, CompareFontItem, ConfirmAction, DetailsEditor,
-    DetailsField, DrawerState, InstallEnd, InstallOutcome, LibrarySnapshot, Message, PreviewFont,
-    PreviewInk, Rebuild, RebuildReport, apply_message,
+    AppEffect, AppState, CatalogSyncResult, CompareChange, CompareFontItem, ConfirmAction,
+    DetailsEditor, DetailsField, DetailsLookup, DrawerState, InstallEnd, InstallOutcome,
+    LibrarySnapshot, Message, PreviewFont, PreviewInk, Rebuild, RebuildReport, Rediscovery,
+    apply_message,
 };
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
@@ -597,4 +599,163 @@ fn own_preview_colors_are_typed_picked_swapped_and_reset() {
     reload(&mut state, snap);
     assert_eq!(state.canvas_colors(), (theme.0, BLUE));
     assert!(state.render_epoch > epoch);
+}
+
+/// The catalogs are loaded, and all of them were up to date.
+fn load_catalogs(state: &mut AppState, families: Vec<MergedCatalogFamily>) -> Vec<AppEffect> {
+    apply_message(state, Message::CatalogLoaded(Ok(families)));
+    let synced = CatalogSyncResult {
+        families: Vec::new(),
+        attempted: Default::default(),
+        failures: Vec::new(),
+    };
+    apply_message(state, Message::CatalogSynced(Ok(synced)))
+}
+
+/// What the catalogs know about the fonts of [`workspace`].
+fn known_online(state: &AppState) -> Vec<MergedCatalogFamily> {
+    let mut online = state.online_families.clone();
+    for family in &mut online {
+        family.designer = Some("Ada".into());
+        // Not the maker, but the source.
+        family.foundry = Some("Google Fonts".into());
+        family.alternative_sources[0].homepage_url = Some("https://example.com/google".into());
+    }
+    online
+}
+
+fn lookup(slug: &str) -> DetailsLookup {
+    let details = FamilyDetails {
+        designer: Some("Ada".into()),
+        license: LicenseKind::Ofl,
+        source_url: Some("https://example.com/google".into()),
+        ..FamilyDetails::default()
+    };
+    DetailsLookup {
+        slug: slug.into(),
+        online: Some(("Google Fonts".into(), details)),
+    }
+}
+
+#[test]
+fn missing_details_are_looked_up_once_the_catalogs_are_there() {
+    let mut state = workspace();
+    let online = known_online(&state);
+    let effects = load_catalogs(&mut state, online.clone());
+    let expected = AppEffect::FillMissingDetails(vec![lookup("fixed"), lookup("fluid")]);
+    assert_eq!(effects, slice::from_ref(&expected));
+    // Fonts whose details the user has emptied stay incomplete. They are not tried forever.
+    let snap = snapshot(&state);
+    assert!(!reload(&mut state, snap).contains(&expected));
+
+    // A font that is complete, one from nowhere, and one that is being edited.
+    let mut state = workspace();
+    apply_message(&mut state, Message::OpenDrawer("local:fluid".into()));
+    apply_message(&mut state, Message::EditDetails);
+    let mut snap = snapshot(&state);
+    snap.local_families[0].source = Some("inbox".into());
+    reload(&mut state, snap);
+    assert_eq!(load_catalogs(&mut state, online), []);
+    // It gets its turn afterwards.
+    apply_message(&mut state, Message::CancelDetails);
+    let snap = snapshot(&state);
+    let effects = reload(&mut state, snap);
+    let expected = AppEffect::FillMissingDetails(vec![lookup("fixed"), lookup("fluid")]);
+    assert!(effects.contains(&expected), "{effects:?}");
+}
+
+#[test]
+fn the_user_can_ask_for_missing_details() {
+    let mut state = workspace();
+    state.online_families = known_online(&state);
+    // Imported fonts are only known by their name.
+    state.local_families[0].source = Some("inbox".into());
+    apply_message(&mut state, Message::OpenDrawer("local:fixed".into()));
+    let effects = apply_message(&mut state, Message::RediscoverDetails);
+    let [AppEffect::RediscoverDetails(asked)] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(asked.slug, "fixed");
+    assert_eq!(asked.online.as_ref().unwrap().0, "Fontshare");
+    assert_eq!(apply_message(&mut state, Message::RediscoverDetails), []);
+
+    let answer = |result| Message::DetailsRediscovered {
+        slug: "fixed".into(),
+        result,
+    };
+    let mut snap = snapshot(&state);
+    snap.sequence = state.library_sequence + 1;
+    snap.local_families[0].designer = Some("Ada".into());
+    let found = Rediscovery {
+        snapshot: Some(Box::new(snap)),
+        notice: "Added designer from Fontshare.".into(),
+    };
+    apply_message(&mut state, answer(Ok(found.clone())));
+    assert_eq!(overview(&state).designer.as_deref(), Some("Ada"));
+    let toast = state.toast.take().unwrap();
+    assert_eq!(toast.message, "Added designer from Fontshare.");
+    // An answer nobody waits for any more.
+    apply_message(&mut state, answer(Ok(found)));
+    assert!(state.toast.is_none());
+
+    // It can be tried again after a problem.
+    apply_message(&mut state, Message::RediscoverDetails);
+    apply_message(&mut state, answer(Err("The disk is full.".into())));
+    assert!(state.toast.take().unwrap().is_warning);
+    assert_ne!(apply_message(&mut state, Message::RediscoverDetails), []);
+}
+
+#[test]
+fn a_download_with_several_fonts_is_found_by_the_start_of_their_names() {
+    let mut state = workspace();
+    let mut online = known_online(&state);
+    online.truncate(1);
+    for name in ["FIXED 5 FREE", "FIXEDSYS"] {
+        let mut snap = snapshot(&state);
+        snap.local_families[0].slug = slugify_family(name);
+        snap.local_families[0].name = name.into();
+        let files = snap.local_files_by_family.remove("fixed").unwrap();
+        let slug = slugify_family(name);
+        snap.local_files_by_family.insert(slug.clone(), files);
+        reload(&mut state, snap);
+        // That is a guess, so it has to be asked for.
+        assert_eq!(load_catalogs(&mut state, online.clone()), []);
+        state.online_families = online.clone();
+        apply_message(&mut state, Message::OpenDrawer(format!("local:{slug}")));
+        let effects = apply_message(&mut state, Message::RediscoverDetails);
+        let expected = DetailsLookup {
+            online: lookup(&slug).online.filter(|_| name == "FIXED 5 FREE"),
+            slug,
+        };
+        assert_eq!(effects, [AppEffect::RediscoverDetails(expected)]);
+        state.rediscovering = None;
+    }
+}
+
+#[test]
+fn a_font_without_a_website_can_be_searched_at_its_source() {
+    let mut state = workspace();
+    let search = |state: &mut AppState, url: Option<&str>, source: &str| {
+        state.online_families.clear();
+        state.local_families[0].source_url = url.map(String::from);
+        state.local_families[0].source = Some(source.into());
+        apply_message(state, Message::OpenDrawer("local:fixed".into()));
+        state.provider_search()
+    };
+    let google = (
+        "Google Fonts".to_string(),
+        "https://fonts.google.com/?query=FIXED".to_string(),
+    );
+    assert_eq!(
+        search(&mut state, None, "google_fonts"),
+        Some(google.clone())
+    );
+    let license = Some("https://scripts.sil.org/OFL");
+    assert_eq!(search(&mut state, license, "google_fonts"), Some(google));
+    let website = Some("https://example.com/fixed");
+    assert_eq!(search(&mut state, website, "google_fonts"), None);
+    assert_eq!(search(&mut state, None, "inbox"), None);
+    // The license is better than nothing.
+    assert_eq!(search(&mut state, license, "inbox"), None);
+    assert_eq!(overview(&state).source_url.as_deref(), license);
 }

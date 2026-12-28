@@ -14,7 +14,7 @@ use yafa_render::FontInspection;
 
 use crate::colors::wide_color_button;
 use crate::copy::{CopyKind, attribution};
-use crate::installs::InstallJob;
+use crate::installs::{InstallJob, listed};
 use crate::library::Rebuild;
 use crate::state::{
     AppState, DetailsEditor, DetailsField, DrawerState, GLYPHS_PER_PAGE, Message, NavView,
@@ -214,7 +214,21 @@ pub(crate) fn view_overview_modal<'a>(
         ));
     }
 
-    if let Some(url) = &drawer.source_url {
+    let mut search = state.provider_search().map(|(source, url)| {
+        let hint = format!("Look for this font on the website of {source}");
+        tip(
+            label_btn(format!("Search on {source} ↗"), 11.0, accent(), 28.0)
+                .on_press(Message::OpenExternalUrl(url))
+                .style(ghost_btn_style(false)),
+            hint,
+        )
+    });
+    if search.is_some() {
+        // Installed fonts have so many buttons that it gets a place below them.
+        if !drawer.is_installed {
+            secondary_actions = secondary_actions.push(search.take());
+        }
+    } else if let Some(url) = &drawer.source_url {
         secondary_actions = secondary_actions.push(tip(
             label_btn("Source ↗", 11.0, accent(), 28.0)
                 .on_press(Message::OpenExternalUrl(url.clone()))
@@ -321,6 +335,41 @@ pub(crate) fn view_overview_modal<'a>(
         .style(ghost_btn_style(false)),
     );
 
+    let missing = state.missing_details();
+    let missing_details = (!missing.is_empty() && drawer.editor.is_none()).then(|| {
+        let is_looking = state.rediscovering.as_deref() == Some(&drawer.slug);
+        let rediscover = label_btn(
+            if is_looking {
+                "Looking…"
+            } else {
+                "Rediscover"
+            },
+            11.0,
+            text_primary(),
+            28.0,
+        )
+        .on_press_maybe(
+            state
+                .rediscovering
+                .is_none()
+                .then_some(Message::RediscoverDetails),
+        )
+        .style(ghost_btn_style(false));
+        row![
+            text(format!("Still unknown: {}", listed(&missing)))
+                .size(11)
+                .color(text_muted()),
+            space::horizontal(),
+        ]
+        .push(search)
+        .push(tip(
+            rediscover,
+            "Look for this in the font files and the online sources",
+        ))
+        .spacing(8)
+        .align_y(Alignment::Center)
+    });
+
     let header = column![
         row![
             column![
@@ -337,6 +386,7 @@ pub(crate) fn view_overview_modal<'a>(
         .align_y(Alignment::Center),
         secondary_actions,
     ]
+    .push(missing_details)
     .push(drawer.editor.as_ref().map(view_details_editor))
     .spacing(12);
 

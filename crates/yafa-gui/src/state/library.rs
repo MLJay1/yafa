@@ -73,6 +73,8 @@ impl AppState {
         self.failed_previews.clear();
         self.dropped_paths.clear();
         self.copying_system_fonts.clear();
+        self.looked_up_details.clear();
+        self.rediscovering = None;
         self.bump_render_epoch();
         self.library_loading = true;
         self.refresh_local_statuses();
@@ -203,6 +205,7 @@ impl AppState {
         if self.canvas_colors() != colors {
             effects.extend(self.render_everything_again());
         }
+        self.fill_missing_details(effects);
     }
 
     /// Someone with an empty library starts with the online fonts, once there are any.
@@ -224,6 +227,7 @@ impl AppState {
     pub(super) fn show_catalog(&mut self, families: Vec<MergedCatalogFamily>) {
         self.catalog_status = LoadStatus::Done;
         self.online_families = families;
+        self.looked_up_details.clear();
         self.refresh_local_statuses();
         self.pick_start_view();
         self.rebuild_filtered_cards();

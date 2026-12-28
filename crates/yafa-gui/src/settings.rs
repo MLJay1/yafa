@@ -296,26 +296,33 @@ fn view_sources_page(state: &AppState) -> Element<'_, Message> {
             column![
                 row![
                     text(info.display_name).size(14).color(text_primary()),
-                    space::horizontal(),
-                    tip(
-                        view_toggle_switch(
-                            enabled,
-                            "On",
-                            "Off",
-                            accent(),
-                            text_muted(),
-                            Message::ToggleProvider(info.id.to_string()),
-                        ),
-                        if enabled {
-                            format!(
-                                "Hide fonts from {} in Browse Online. Installed ones stay.",
-                                info.display_name
-                            )
-                        } else {
-                            format!("Show fonts from {} in Browse Online", info.display_name)
-                        },
-                    ),
+                    space::horizontal().width(12),
                 ]
+                .push(info.website_url.map(|url| {
+                    tip(
+                        web_link("Website ↗", url),
+                        format!("Open the website of {} in your browser", info.display_name),
+                    )
+                }))
+                .push(space::horizontal())
+                .push(tip(
+                    view_toggle_switch(
+                        enabled,
+                        "On",
+                        "Off",
+                        accent(),
+                        text_muted(),
+                        Message::ToggleProvider(info.id.to_string()),
+                    ),
+                    if enabled {
+                        format!(
+                            "Hide fonts from {} in Browse Online. Installed ones stay.",
+                            info.display_name
+                        )
+                    } else {
+                        format!("Show fonts from {} in Browse Online", info.display_name)
+                    },
+                ),)
                 .align_y(Alignment::Center),
                 row![
                     tip(text(badge_label).size(11).color(badge_color), badge_hint),
@@ -388,21 +395,22 @@ fn view_library_setting(state: &AppState) -> Element<'_, Message> {
 
 /// The credit that Flaticon's free license asks for. See `assets/icon/README.md`.
 fn icon_credit<'a>() -> Element<'a, Message> {
-    button(
-        text("Letter y icons created by NajmunNahar - Flaticon")
-            .size(11)
-            .wrapping(Wrapping::None),
-    )
-    .padding(0)
-    .on_press(Message::OpenExternalUrl(ICON_CREDIT_URL.to_string()))
-    .style(|_, status| button::Style {
-        text_color: match status {
-            button::Status::Hovered | button::Status::Pressed => text_primary(),
-            _ => text_muted(),
-        },
-        ..button::Style::default()
-    })
-    .into()
+    let credit = "Letter y icons created by NajmunNahar - Flaticon";
+    web_link(credit, ICON_CREDIT_URL)
+}
+
+fn web_link<'a>(label: &'a str, url: &str) -> Element<'a, Message> {
+    button(text(label).size(11).wrapping(Wrapping::None))
+        .padding(0)
+        .on_press(Message::OpenExternalUrl(url.to_string()))
+        .style(|_, status| button::Style {
+            text_color: match status {
+                button::Status::Hovered | button::Status::Pressed => text_primary(),
+                _ => text_muted(),
+            },
+            ..button::Style::default()
+        })
+        .into()
 }
 
 fn on_off<'a>(is_on: bool, message: Message) -> Element<'a, Message> {

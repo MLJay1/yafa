@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag};
+use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
+
+use crate::providers::google_fonts::encode_query_component;
 
 /// Source identifier for an online font catalog provider.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -56,6 +58,30 @@ impl ProviderKind {
             Self::Other(s) => s.as_str(),
         }
     }
+
+    /// Where the website of the provider shows what it has called `font_name`.
+    pub fn search_url(&self, font_name: &str) -> Option<String> {
+        let name = encode_query_component(font_name.trim());
+        if name.is_empty() {
+            return None;
+        }
+        match self {
+            Self::GoogleFonts => Some(format!("https://fonts.google.com/?query={name}")),
+            // Its search can't be linked to, but the pages of its fonts are named after them.
+            Self::Fontshare => Some(format!(
+                "https://www.fontshare.com/fonts/{}",
+                slugify_family(font_name)
+            )),
+            Self::Fontsource => Some(format!("https://fontsource.org/?query={name}")),
+            Self::FontSquirrel => Some(format!(
+                "https://www.fontsquirrel.com/fonts/list/find_fonts?q%5Bterm%5D={name}"
+            )),
+            Self::FontLibrary => Some(format!("https://fontlibrary.org/catalogue/?q={name}")),
+            // All its fonts are on a single page.
+            Self::NerdFonts => Some("https://www.nerdfonts.com/font-downloads".to_string()),
+            Self::IndieFoundries | Self::Other(_) => None,
+        }
+    }
 }
 
 /// Level of tag quality a provider supplies to `yafa`.
@@ -74,7 +100,8 @@ pub enum ProviderTagSupport {
 pub struct ProviderInfo {
     pub id: &'static str,
     pub display_name: &'static str,
-    pub website_url: &'static str,
+    /// Missing if the fonts come from many websites.
+    pub website_url: Option<&'static str>,
     pub tag_support: ProviderTagSupport,
     pub tag_support_note: &'static str,
 }
@@ -83,49 +110,49 @@ pub const ALL_PROVIDERS: &[ProviderInfo] = &[
     ProviderInfo {
         id: "google_fonts",
         display_name: "Google Fonts",
-        website_url: "https://fonts.google.com",
+        website_url: Some("https://fonts.google.com"),
         tag_support: ProviderTagSupport::Full,
         tag_support_note: "Full tags: categories, stroke, and 35k+ weighted expressive mood/theme tags.",
     },
     ProviderInfo {
         id: "fontshare",
         display_name: "Fontshare",
-        website_url: "https://www.fontshare.com",
+        website_url: Some("https://www.fontshare.com"),
         tag_support: ProviderTagSupport::Full,
         tag_support_note: "Full tags: categories, variable status, and Fontshare editorial/use-case tags.",
     },
     ProviderInfo {
         id: "fontsource",
         display_name: "Fontsource Open",
-        website_url: "https://fontsource.org",
+        website_url: Some("https://fontsource.org"),
         tag_support: ProviderTagSupport::Curated,
         tag_support_note: "Curated non-Google open-source catalog (800+ fonts) with category & style tags.",
     },
     ProviderInfo {
         id: "nerd_fonts",
         display_name: "Nerd Fonts",
-        website_url: "https://www.nerdfonts.com",
+        website_url: Some("https://www.nerdfonts.com"),
         tag_support: ProviderTagSupport::Curated,
         tag_support_note: "Curated icon-patched coding & terminal fonts with coding/monospace/style tags.",
     },
     ProviderInfo {
         id: "indie_foundries",
         display_name: "Indie Open Foundries",
-        website_url: "https://velvetyne.fr",
+        website_url: None,
         tag_support: ProviderTagSupport::Curated,
         tag_support_note: "Hand-picked fonts of Velvetyne, Collletttivo, The League, and more, each with vibe tags.",
     },
     ProviderInfo {
         id: "font_squirrel",
         display_name: "Font Squirrel",
-        website_url: "https://www.fontsquirrel.com",
+        website_url: Some("https://www.fontsquirrel.com"),
         tag_support: ProviderTagSupport::CategoryOnly,
         tag_support_note: "Category only: its API has no mood or style tags.",
     },
     ProviderInfo {
         id: "font_library",
         display_name: "Font Library",
-        website_url: "https://fontlibrary.org",
+        website_url: Some("https://fontlibrary.org"),
         tag_support: ProviderTagSupport::CategoryOnly,
         tag_support_note: "Category only: 1,400+ free fonts, published by their designers.",
     },
@@ -368,6 +395,30 @@ impl Default for CatalogFilter {
             commercial_safe_only: true,
             provider: None,
             local_status: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_pages_get_the_name_of_the_font() {
+        let search = |kind: ProviderKind, name| kind.search_url(name);
+        let url = search(ProviderKind::GoogleFonts, " Font & Søn? ").unwrap();
+        assert_eq!(url, "https://fonts.google.com/?query=Font+%26+S%C3%B8n%3F");
+        let url = search(ProviderKind::Fontshare, "Cabinet Grotesk").unwrap();
+        assert_eq!(url, "https://www.fontshare.com/fonts/cabinet-grotesk");
+        assert_eq!(search(ProviderKind::Fontsource, "  "), None);
+        assert_eq!(search(ProviderKind::Other("inbox".into()), "Lato"), None);
+        // Whoever has no website to search has none to visit either.
+        for info in ALL_PROVIDERS {
+            let url = search(ProviderKind::from_id(info.id), "Lato");
+            assert_eq!(url.is_some(), info.website_url.is_some(), "{}", info.id);
+            for url in url.as_deref().into_iter().chain(info.website_url) {
+                assert!(url.starts_with("https://"), "{url}");
+            }
         }
     }
 }

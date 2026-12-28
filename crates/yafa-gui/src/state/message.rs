@@ -22,7 +22,7 @@ use super::{
 use crate::copy::CopyKind;
 use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
-use crate::library::{Rebuild, Recovery, UninstallReport};
+use crate::library::{DetailsLookup, Rebuild, Recovery, Rediscovery, UninstallReport};
 use crate::selection::BatchAction;
 use crate::shortcuts::{KeyCombo, KeyPress, ShortcutAction};
 
@@ -315,6 +315,12 @@ pub enum Message {
         slug: String,
         result: Result<Box<LibrarySnapshot>, String>,
     },
+    /// Looks for what is missing about the installed font in the overview.
+    RediscoverDetails,
+    DetailsRediscovered {
+        slug: String,
+        result: Result<Rediscovery, String>,
+    },
     /// Asks before the font in the overview gets other files.
     AskRebuild(Rebuild),
     ModalTextChanged(String),
@@ -426,6 +432,7 @@ impl Message {
                 | Self::PreviewColorEntered(_)
                 | Self::EditDetails
                 | Self::SaveDetails
+                | Self::RediscoverDetails
                 | Self::AskRebuild(_)
                 | Self::SetPreviewCacheCapMb(_)
                 | Self::ShortcutTyped(Some(_))
@@ -584,6 +591,9 @@ pub enum AppEffect {
         slug: String,
         details: FamilyDetails,
     },
+    /// Without asking, so nothing is said about it either.
+    FillMissingDetails(Vec<DetailsLookup>),
+    RediscoverDetails(DetailsLookup),
     CopyToClipboard(String),
     ResolveCollisions {
         items: Vec<PendingCollision>,

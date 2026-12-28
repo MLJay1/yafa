@@ -168,6 +168,10 @@ pub struct AppState {
     pub dropped_paths: Vec<PathBuf>,
     /// System fonts that are being copied to the library.
     pub copying_system_fonts: HashSet<String>,
+    /// Fonts whose missing details have been looked up in the current online catalogs.
+    pub(crate) looked_up_details: HashSet<String>,
+    /// The font whose missing details the user has asked for.
+    pub rediscovering: Option<String>,
     /// Files whose conflict the user wants to decide later.
     pub snoozed_collisions: HashSet<PathBuf>,
     /// Something that needs a second click before it happens.
@@ -293,6 +297,8 @@ impl AppState {
             drag_hovered: false,
             dropped_paths: Vec::new(),
             copying_system_fonts: HashSet::new(),
+            looked_up_details: HashSet::new(),
+            rediscovering: None,
             snoozed_collisions: HashSet::new(),
             confirm: None,
             compare_items: Vec::new(),

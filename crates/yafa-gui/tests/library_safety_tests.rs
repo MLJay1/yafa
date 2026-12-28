@@ -3,20 +3,21 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::sync::Mutex;
 
 use common::{TestFontSpec, build_test_font};
 use tempfile::TempDir;
 use yafa_core::{
-    ActiveSelection, CacheDb, CollisionPolicy, FamilyDetails, FormatPreference, IngestOptions,
-    IngestReport, InstallFamily, LibraryProblem, LicenseKind, YafaPaths, YafaState,
+    ActiveSelection, CacheDb, CollisionPolicy, FamilyDetails, FamilyManifest, FormatPreference,
+    IngestOptions, IngestReport, InstallFamily, LibraryProblem, LicenseKind, YafaPaths, YafaState,
     ingest_with_options,
 };
 use yafa_gui::{
-    AppEffect, AppState, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView, Rebuild,
-    Recovery, SyncScope, apply_message, copy_system_family, import_dropped_paths, load_library,
-    read_library, rebuild_family, recover_library, resolve_collision, save_edits,
-    save_family_details, uninstall_families,
+    AppEffect, AppState, DetailsLookup, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView,
+    Rebuild, Recovery, SyncScope, apply_message, copy_system_family, fill_missing_details,
+    import_dropped_paths, load_library, read_library, rebuild_family, recover_library,
+    rediscover_details, resolve_collision, save_edits, save_family_details, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
@@ -908,4 +909,69 @@ fn details_are_saved_in_the_folder_of_the_font_and_survive_a_reload() {
     let problem = save(details).unwrap_err();
     assert!(problem.starts_with("Not saved, because"), "{problem}");
     assert_eq!(fs::read_to_string(&manifest).unwrap(), "not = [valid");
+}
+
+#[test]
+fn missing_details_come_from_the_files_and_online_sources() {
+    let lab = Lab::used();
+    let file = lab.paths.family_manifest("lato");
+    let original = FamilyManifest::load(&file).unwrap();
+    let online = FamilyDetails {
+        designer: Some("Somebody".into()),
+        foundry: Some("Online Foundry".into()),
+        license: LicenseKind::Mit,
+        source_url: Some("https://example.com/lato".into()),
+        notes: None,
+    };
+    let lookup = DetailsLookup {
+        slug: "lato".into(),
+        online: Some(("Google Fonts".into(), online.clone())),
+    };
+    let fill = || fill_missing_details(lab.paths.clone(), Some(&lab.os), slice::from_ref(&lookup));
+    let ask = |lookup| rediscover_details(lab.paths.clone(), Some(&lab.os), lookup);
+
+    let mut empty = original.clone();
+    empty.set_details(FamilyDetails::default());
+    empty.save(&file).unwrap();
+    // The user has emptied it, so only the user can ask for more.
+    assert!(fill().is_none());
+    assert_eq!(FamilyManifest::load(&file).unwrap(), empty);
+    let found = ask(&lookup).unwrap();
+    assert!(found.notice.starts_with("Added "), "{}", found.notice);
+    assert!(found.notice.contains("from the font files"));
+    let known = FamilyManifest::load(&file).unwrap();
+    // The files know better.
+    assert_eq!(known.designer, original.designer);
+    assert!(known.designer.is_some());
+    assert!(known.details_edited);
+    assert!(known.details().missing().is_empty());
+    let snap = found.snapshot.unwrap();
+    let shown = snap.local_families.iter().find(|f| f.slug == "lato");
+    assert_eq!(FamilyDetails::from(shown.unwrap()), known.details());
+    let nothing = ask(&lookup).unwrap();
+    assert!(nothing.snapshot.is_none());
+    assert_eq!(
+        nothing.notice,
+        "Google Fonts doesn't know more about 'Lato'."
+    );
+
+    // Without asking, only what is missing is filled in.
+    let mut partial = empty.clone();
+    partial.details_edited = false;
+    partial.foundry = Some("tyPoland".into());
+    partial.save(&file).unwrap();
+    assert!(fill().is_some());
+    let expected = FamilyDetails {
+        foundry: Some("tyPoland".into()),
+        ..online
+    };
+    let filled = FamilyManifest::load(&file).unwrap();
+    assert_eq!(filled.details(), expected);
+    assert!(!filled.details_edited);
+    assert!(fill().is_none());
+
+    fs::write(&file, "not = [valid").unwrap();
+    assert!(fill().is_none());
+    assert!(ask(&lookup).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "not = [valid");
 }

@@ -9,16 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use yafa_core::{
     ActiveSelection, CacheDb, CollisionPolicy, FamilyCollision, FamilyDetails, FamilyManifest,
     FontBuild, FontStyle, FormatPreference, IndexedFontFile, IngestOptions, IngestReport,
-    InstallFamily, LibraryIssue, LibraryProblem, ReconcileOptions, ReconcileReport, YafaPaths,
-    YafaState, ingest_and_settle_source_with_woff2, ingest_with_options, latest_state_backup,
-    open_library_state, parse_font_file, reconcile_library, record_state_backup,
-    replace_library_state,
+    InstallFamily, LibraryIssue, LibraryProblem, LicenseKind, ReconcileOptions, ReconcileReport,
+    YafaPaths, YafaState, ingest_and_settle_source_with_woff2, ingest_with_options,
+    latest_state_backup, open_library_state, parse_font_file, reconcile_library,
+    record_state_backup, replace_library_state,
 };
 use yafa_os::{OsFontManager, sync_active_fonts};
 use yafa_sources::FontSourceOffer;
 
 use crate::edits::StateEdit;
-use crate::installs::plural;
+use crate::installs::{listed, plural};
 use crate::state::{LibrarySnapshot, ToastNotice};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -371,6 +371,106 @@ pub fn save_family_details(
     let mut snap = load_library(paths, os, LoadOptions::again());
     snap.notice = Some(format!("Saved the details of '{}'.", manifest.name));
     Ok(snap)
+}
+
+/// A font with missing details, and what the online source of that name knows about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailsLookup {
+    pub slug: String,
+    pub online: Option<(String, FamilyDetails)>,
+}
+
+/// What came out of a search for missing details.
+#[derive(Debug, Clone)]
+pub struct Rediscovery {
+    /// The library with the new details, if there are any.
+    pub snapshot: Option<Box<LibrarySnapshot>>,
+    pub notice: String,
+}
+
+/// Fills in what is missing about fonts without asking. Fonts whose details the user has edited
+/// stay as they are. Returns the library if that has changed anything.
+pub fn fill_missing_details(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    lookups: &[DetailsLookup],
+) -> Option<LibrarySnapshot> {
+    let mut has_changed = false;
+    for lookup in lookups {
+        let file = paths.family_manifest(&lookup.slug);
+        // Problems with this file are shown when the library is read.
+        if let Some((_, online)) = &lookup.online
+            && let Ok(mut manifest) = FamilyManifest::load(&file)
+            && !manifest.details_edited
+            && !manifest.fill_missing(online).is_empty()
+        {
+            has_changed |= manifest.save(&file).is_ok();
+        }
+    }
+    has_changed.then(|| load_library(paths, os, LoadOptions::again()))
+}
+
+/// Looks for missing details of a font in its own files first, then in what is known online.
+pub fn rediscover_details(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    lookup: &DetailsLookup,
+) -> Result<Rediscovery, String> {
+    let file = paths.family_manifest(&lookup.slug);
+    let mut manifest =
+        FamilyManifest::load(&file).map_err(|err| format!("Nothing was changed, because {err}"))?;
+    let in_files = details_in_files(&paths.family_dir(&lookup.slug), &manifest);
+    let mut added = Vec::new();
+    let from_files = manifest.fill_missing(&in_files);
+    if !from_files.is_empty() {
+        added.push(format!("{} from the font files", listed(&from_files)));
+    }
+    if let Some((source, online)) = &lookup.online {
+        let from_source = manifest.fill_missing(online);
+        if !from_source.is_empty() {
+            added.push(format!("{} from {source}", listed(&from_source)));
+        }
+    }
+    if added.is_empty() {
+        let name = &manifest.name;
+        return Ok(Rediscovery {
+            snapshot: None,
+            notice: match &lookup.online {
+                Some((source, _)) => format!("{source} doesn't know more about '{name}'."),
+                None => format!("Nothing more was found about '{name}'."),
+            },
+        });
+    }
+    manifest
+        .save(&file)
+        .map_err(|err| format!("The details could not be saved: {err}"))?;
+    Ok(Rediscovery {
+        snapshot: Some(Box::new(load_library(paths, os, LoadOptions::again()))),
+        notice: format!("Added {}.", added.join(", and ")),
+    })
+}
+
+/// What the font files in `folder` and the license beside them say.
+fn details_in_files(folder: &Path, manifest: &FamilyManifest) -> FamilyDetails {
+    let mut found = FamilyDetails::default();
+    let license = manifest.license_text_file.as_deref().map(Path::new);
+    if let Some(name) = license.and_then(Path::file_name)
+        && let Ok(text) = fs::read(folder.join(name))
+    {
+        found.license = LicenseKind::infer_from_text(&String::from_utf8_lossy(&text));
+    }
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut files: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
+    files.sort();
+    for file in files {
+        if found.missing().is_empty() {
+            break;
+        }
+        for font in parse_font_file(&file).unwrap_or_default() {
+            found.fill_missing(&FamilyDetails::from(&font));
+        }
+    }
+    found
 }
 
 /// Which files an installed font gets instead of its current ones.

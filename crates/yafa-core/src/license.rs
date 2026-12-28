@@ -84,6 +84,26 @@ const QUALIFIERS: &[&str] = &[
     "contact",
 ];
 
+/// Whether `url` leads to the text of a license. Many fonts name only that instead of a website.
+pub fn is_license_page(url: &str) -> bool {
+    const NAMES: [&str; 8] = [
+        "ofl", "license", "licence", "licenses", "licences", "copying", "copyleft", "eula",
+    ];
+    let url = url.trim().to_lowercase();
+    let address = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
+    let (address, query) = address.split_once(['?', '#']).unwrap_or((address, ""));
+    let (host, path) = address.split_once('/').unwrap_or((address, ""));
+    let host = host.trim_start_matches("www.");
+    if matches!(host, "openfontlicense.org" | "creativecommons.org") || query.contains("id=ofl") {
+        return true;
+    }
+    let mut parts = path.split('/').filter(|part| !part.is_empty()).rev();
+    let last = parts.next().unwrap_or_default();
+    let stem = last.split_once('.').map_or(last, |(stem, _)| stem);
+    // Google keeps fonts in a folder called `ofl`.
+    NAMES.contains(&stem) || parts.any(|part| part != "ofl" && NAMES.contains(&part))
+}
+
 impl LicenseKind {
     /// Best-effort classification from license file contents or OpenType name strings.
     pub fn infer_from_text(text: &str) -> Self {
@@ -337,6 +357,32 @@ fn parse_spdx_atom(tokens: &[SpdxToken], pos: &mut usize) -> Option<LicenseKind>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_to_a_license_are_not_the_website_of_a_font() {
+        for url in [
+            "http://scripts.sil.org/OFL",
+            "https://scripts.sil.org/cms/scripts/page.php?site_id=nrsi&id=OFL",
+            "https://openfontlicense.org",
+            "http://www.apache.org/licenses/LICENSE-2.0",
+            "https://creativecommons.org/publicdomain/zero/1.0/",
+            "https://opensource.org/licenses/MIT",
+            "http://www.gnu.org/copyleft/gpl.html",
+            "https://github.com/example/font/blob/main/LICENSE.txt",
+        ] {
+            assert!(is_license_page(url), "{url}");
+        }
+        for url in [
+            "",
+            "https://www.latofonts.com",
+            "https://fonts.google.com/specimen/Lato",
+            "https://github.com/google/fonts/tree/main/ofl/lato",
+            "https://www.theleagueofmoveabletype.com/license-plate",
+            "https://software.sil.org/charis/",
+        ] {
+            assert!(!is_license_page(url), "{url}");
+        }
+    }
 
     #[test]
     fn restrictive_wording_is_never_commercial_safe() {

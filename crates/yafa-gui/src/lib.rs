@@ -36,9 +36,10 @@ pub use facets::{CardFilters, FilterOptions, InstallFilter};
 pub use icon::window_icon;
 pub use installs::{InstallEnd, InstallJob, InstallOutcome, InstallStatus};
 pub use library::{
-    LoadOptions, Rebuild, RebuildReport, Recovery, UninstallReport, copy_system_family,
-    import_dropped_paths, load_library, read_library, rebuild_family, recover_library,
-    resolve_collision, save_edits, save_family_details, uninstall_families,
+    DetailsLookup, LoadOptions, Rebuild, RebuildReport, Recovery, Rediscovery, UninstallReport,
+    copy_system_family, fill_missing_details, import_dropped_paths, load_library, read_library,
+    rebuild_family, recover_library, rediscover_details, resolve_collision, save_edits,
+    save_family_details, uninstall_families,
 };
 pub use runtime::YafaApp;
 pub use search::score_card;

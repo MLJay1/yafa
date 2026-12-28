@@ -1872,6 +1872,25 @@ async fn snapshots_of_details_and_formats() {
     lab.send(Message::OpenDrawer("local:open-sans".into()));
     lab.send(Message::EditDetails);
     lab.capture("83_details_editor_smallest_window.png");
+
+    // Nobody knows much about this font, not even its website.
+    let state_with_gaps = || {
+        let mut state = build_state_with_notes();
+        state.online_families.clear();
+        state.local_families[0].foundry = None;
+        state.local_families[0].source_url = None;
+        state.rebuild_filtered_cards();
+        state
+    };
+    lab.show(state_with_gaps());
+    lab.set_window(Size::new(1320.0, 860.0));
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.capture("126_overview_with_missing_details.png");
+    lab.show(state_with_gaps());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.capture("127_missing_details_smallest_window.png");
 }
 
 #[tokio::test]

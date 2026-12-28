@@ -430,7 +430,7 @@ fn format_weight_label(weight: u16, is_italic: bool) -> String {
     }
 }
 
-fn encode_query_component(input: &str) -> String {
+pub(crate) fn encode_query_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
         match byte {

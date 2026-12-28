@@ -36,9 +36,10 @@ use crate::edits::StateEdit;
 use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
-    LoadOptions, Rebuild, copy_system_family, describe_problem, import_dropped_paths, load_library,
-    read_library, rebuild_family, recover_library, resolve_collisions, save_edits,
-    save_family_details, set_family_source, uninstall_families,
+    LoadOptions, Rebuild, copy_system_family, describe_problem, fill_missing_details,
+    import_dropped_paths, load_library, read_library, rebuild_family, recover_library,
+    rediscover_details, resolve_collisions, save_edits, save_family_details, set_family_source,
+    uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
@@ -1130,6 +1131,47 @@ impl YafaApp {
                         .await
                         .and_then(|inner| inner);
                     Message::DetailsSaved { slug, result }
+                })
+            }
+            AppEffect::FillMissingDetails(lookups) => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let result = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            fill_missing_details(paths, os, &lookups)
+                                .map(|snap| Box::new(access.number(snap)))
+                        })
+                        .await;
+                    match result {
+                        Ok(Some(snap)) => Message::LibraryReloaded(snap),
+                        _ => Message::Noop,
+                    }
+                })
+            }
+            AppEffect::RediscoverDetails(lookup) => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let slug = lookup.slug.clone();
+                    let result = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let mut found = rediscover_details(paths, os, &lookup)?;
+                            found.snapshot =
+                                found.snapshot.map(|snap| Box::new(access.number(*snap)));
+                            Ok(found)
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    Message::DetailsRediscovered { slug, result }
                 })
             }
             AppEffect::CopyToClipboard(text) => iced::clipboard::write(text),

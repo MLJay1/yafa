@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::db::FamilySummary;
 use crate::error::{Result, YafaError};
 use crate::fsutil::write_atomic;
+use crate::license::is_license_page;
 use crate::model::{
     FormatPreference, LicenseKind, NerdFontVariant, ParsedFontMetadata, PreviewAlignment,
     normalize_tag,
@@ -879,6 +881,69 @@ pub struct FamilyDetails {
     pub notes: Option<String>,
 }
 
+fn is_blank(text: &Option<String>) -> bool {
+    text.as_deref().is_none_or(|text| text.trim().is_empty())
+}
+
+impl FamilyDetails {
+    /// What nobody knows about the font yet, as words for the user. A link to the text of a
+    /// license doesn't count as the website of a font.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let no_website =
+            is_blank(&self.source_url) || self.source_url.as_deref().is_some_and(is_license_page);
+        [
+            ("designer", is_blank(&self.designer)),
+            ("foundry", is_blank(&self.foundry)),
+            ("license", self.license == LicenseKind::Unknown),
+            ("website", no_website),
+        ]
+        .into_iter()
+        .filter_map(|(what, is_missing)| is_missing.then_some(what))
+        .collect()
+    }
+
+    /// Takes over what is [`missing`](Self::missing) from `found`, and returns what that was.
+    pub fn fill_missing(&mut self, found: &FamilyDetails) -> Vec<&'static str> {
+        let unknown_in_both = found.missing();
+        let mut filled = self.missing();
+        filled.retain(|what| !unknown_in_both.contains(what));
+        for what in &filled {
+            match *what {
+                "designer" => self.designer = found.designer.clone(),
+                "foundry" => self.foundry = found.foundry.clone(),
+                "license" => self.license = found.license,
+                _ => self.source_url = found.source_url.clone(),
+            }
+        }
+        filled
+    }
+}
+
+impl From<&FamilySummary> for FamilyDetails {
+    fn from(family: &FamilySummary) -> Self {
+        Self {
+            designer: family.designer.clone(),
+            foundry: family.foundry.clone(),
+            license: family.license,
+            source_url: family.source_url.clone(),
+            notes: family.notes.clone(),
+        }
+    }
+}
+
+impl From<&ParsedFontMetadata> for FamilyDetails {
+    fn from(font: &ParsedFontMetadata) -> Self {
+        let license = font.license.as_deref().map(LicenseKind::infer_from_text);
+        Self {
+            designer: font.designer.clone(),
+            foundry: font.manufacturer.clone(),
+            license: license.unwrap_or_default(),
+            source_url: font.license_url.clone(),
+            notes: None,
+        }
+    }
+}
+
 impl FamilyManifest {
     pub fn load(path: &Path) -> Result<Self> {
         read_toml(path)
@@ -894,6 +959,32 @@ impl FamilyManifest {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         write_toml_atomic(path, self)
+    }
+
+    pub fn details(&self) -> FamilyDetails {
+        FamilyDetails {
+            designer: self.designer.clone(),
+            foundry: self.foundry.clone(),
+            license: self.license,
+            source_url: self.source_url.clone(),
+            notes: self.notes.clone(),
+        }
+    }
+
+    /// Takes over details that were missing, and returns which. What the user has entered stays,
+    /// even if it is just a link to a license.
+    pub fn fill_missing(&mut self, found: &FamilyDetails) -> Vec<&'static str> {
+        let mut details = self.details();
+        let mut filled = details.fill_missing(found);
+        if self.details_edited && !is_blank(&self.source_url) {
+            details.source_url = self.source_url.clone();
+            filled.retain(|what| *what != "website");
+        }
+        self.designer = details.designer;
+        self.foundry = details.foundry;
+        self.license = details.license;
+        self.source_url = details.source_url;
+        filled
     }
 
     /// Takes over what the user entered.
@@ -1022,4 +1113,65 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 
 fn write_toml_atomic<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     write_atomic(path, toml::to_string_pretty(value)?.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LICENSE_PAGE: &str = "https://openfontlicense.org";
+
+    fn manifest(details_edited: bool) -> FamilyManifest {
+        FamilyManifest {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            slug: "lato".into(),
+            name: "Lato".into(),
+            source: Some("google_fonts".into()),
+            source_url: Some(LICENSE_PAGE.into()),
+            designer: Some("Me".into()),
+            foundry: Some("  ".into()),
+            license: LicenseKind::Unknown,
+            license_text_file: None,
+            notes: Some("Mine".into()),
+            details_edited,
+            tags: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn only_missing_details_are_filled_in() {
+        let found = FamilyDetails {
+            designer: Some("Someone else".into()),
+            foundry: Some("tyPoland".into()),
+            license: LicenseKind::Ofl,
+            source_url: Some("https://www.latofonts.com".into()),
+            notes: None,
+        };
+        let mut lato = manifest(false);
+        assert_eq!(lato.details().missing(), ["foundry", "license", "website"]);
+        assert_eq!(lato.fill_missing(&found), ["foundry", "license", "website"]);
+        let expected = FamilyDetails {
+            designer: Some("Me".into()),
+            notes: Some("Mine".into()),
+            ..found.clone()
+        };
+        assert_eq!(lato.details(), expected);
+        assert!(!lato.details_edited);
+        assert!(lato.fill_missing(&found).is_empty());
+
+        // A user who has entered a link wants exactly that one.
+        let mut lato = manifest(true);
+        assert_eq!(lato.fill_missing(&found), ["foundry", "license"]);
+        assert_eq!(lato.source_url.as_deref(), Some(LICENSE_PAGE));
+        assert!(lato.details_edited);
+
+        // Another link to a license is no news.
+        let mut lato = manifest(false);
+        let found = FamilyDetails {
+            source_url: Some("https://scripts.sil.org/OFL".into()),
+            ..FamilyDetails::default()
+        };
+        assert!(lato.fill_missing(&found).is_empty());
+        assert_eq!(lato, manifest(false));
+    }
 }

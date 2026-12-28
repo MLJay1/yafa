@@ -32,6 +32,7 @@ pub use ingest::{
     CollisionPolicy, FamilyCollision, IngestNotice, IngestOptions, IngestReport, InstallFamily,
     KnownFonts, ingest_path, ingest_with_options,
 };
+pub use license::is_license_page;
 pub use metadata::{parse_font_bytes, parse_font_file};
 pub use model::{
     AxisInfo, FontFormat, FontStyle, FormatPreference, LicenseKind, NerdFontVariant,

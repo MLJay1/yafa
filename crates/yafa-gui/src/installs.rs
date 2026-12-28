@@ -174,6 +174,15 @@ fn rebuild_summary(name: &str, rebuild: Rebuild, report: &RebuildReport) -> Stri
     text
 }
 
+/// `a`, `a and b`, or `a, b and c`.
+pub(crate) fn listed(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [word] => word.to_string(),
+        [words @ .., last] => format!("{} and {last}", words.join(", ")),
+    }
+}
+
 pub(crate) fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }

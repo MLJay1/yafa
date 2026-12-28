@@ -45,6 +45,8 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     | AppEffect::ImportDroppedPaths(_)
                     | AppEffect::CopySystemFamily { .. }
                     | AppEffect::SaveFamilyDetails { .. }
+                    | AppEffect::FillMissingDetails(_)
+                    | AppEffect::RediscoverDetails(_)
                     | AppEffect::ResolveCollisions { .. }
             )
         });
@@ -476,7 +478,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.toggle_file_active(slug, filename, &mut effects)
         }
         Message::RefreshCatalogPressed => state.refresh_catalog_pressed(&mut effects),
-        Message::CatalogSynced(result) => state.catalog_synced(result, &mut effects),
+        Message::CatalogSynced(result) => {
+            state.catalog_synced(result, &mut effects);
+            state.fill_missing_details(&mut effects);
+        }
         Message::RetryFailedProviders => state.retry_failed_providers(&mut effects),
         Message::DismissProviderFailures => state.provider_failures.clear(),
         Message::StateSaved { revision, problem } => {
@@ -565,6 +570,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SaveDetails => state.save_details(&mut effects),
         Message::DetailsSaved { slug, result } => state.details_saved(&slug, result, &mut effects),
+        Message::RediscoverDetails => state.rediscover_details(&mut effects),
+        Message::DetailsRediscovered { slug, result } => {
+            state.details_rediscovered(&slug, result, &mut effects)
+        }
         Message::AskRebuild(rebuild) => state.ask_rebuild(rebuild),
         Message::ModalTextChanged(text) => {
             if let Some(drawer) = &mut state.drawer {
