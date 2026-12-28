@@ -10,6 +10,7 @@ use crate::theme::{
     accent, contrast_label, floating_style, ghost_btn_style, hairline, hairline_border,
     minimal_input_style, text_muted, text_primary, warn_amber,
 };
+use crate::tooltip::tip;
 use crate::widgets::label_btn;
 
 /// Pairs of text and background to start with.
@@ -49,17 +50,20 @@ fn sample<'a>(size: f32, ink: Color, paper: Color) -> container::Container<'a, M
     })
 }
 
+const COLORS_HINT: &str = "Try fonts in the colors of your project";
+const CONTRAST_HINT: &str = "Contrast of text and background by the web standard WCAG 2.1. Small text needs 4.5:1 for AA and 7:1 for AAA.";
+
 /// Opens the panel, and shows which colors previews have.
 pub(crate) fn color_button<'a>(state: &AppState) -> Element<'a, Message> {
     let (ink, paper) = state.canvas_colors();
     let sample = sample(12.0, color(ink), color(paper)).center(Length::Fill);
-    button(sample)
+    let button = button(sample)
         .width(Length::Fixed(34.0))
         .height(Length::Fixed(28.0))
         .padding(3)
         .on_press(Message::ToggleColorPanel)
-        .style(ghost_btn_style(state.color_panel.is_some()))
-        .into()
+        .style(ghost_btn_style(state.color_panel.is_some()));
+    tip(button, COLORS_HINT)
 }
 
 /// Like [`color_button`] for dialogs, where there is room for the contrast of chosen colors.
@@ -68,10 +72,11 @@ pub(crate) fn wide_color_button<'a>(state: &AppState) -> Element<'a, Message> {
     let (ink, paper) = (color(ink), color(paper));
     let contrast = state.has_preview_colors().then(|| {
         let (label, level) = contrast_label(ink, paper);
-        text(label)
+        let label = text(label)
             .size(11)
             .color(level.color())
-            .wrapping(Wrapping::None)
+            .wrapping(Wrapping::None);
+        tip(label, CONTRAST_HINT)
     });
     let content = row![
         sample(10.0, ink, paper).padding([1, 5]),
@@ -83,12 +88,12 @@ pub(crate) fn wide_color_button<'a>(state: &AppState) -> Element<'a, Message> {
     .push(contrast)
     .spacing(8)
     .align_y(Alignment::Center);
-    button(container(content).center_y(Length::Fill))
+    let button = button(container(content).center_y(Length::Fill))
         .height(Length::Fixed(28.0))
         .padding([0, 8])
         .on_press(Message::ToggleColorPanel)
-        .style(ghost_btn_style(false))
-        .into()
+        .style(ghost_btn_style(false));
+    tip(button, COLORS_HINT)
 }
 
 /// Lies in front of everything at the right edge. A click beside it closes it.
@@ -150,10 +155,13 @@ pub(crate) fn view_color_panel(state: &AppState) -> Option<Element<'_, Message>>
     let note = if is_readable(&panel.text) && is_readable(&panel.background) {
         let (label, level) = contrast_label(color(ink), color(paper));
         row![
-            text(label)
-                .size(13)
-                .color(level.color())
-                .wrapping(Wrapping::None),
+            tip(
+                text(label)
+                    .size(13)
+                    .color(level.color())
+                    .wrapping(Wrapping::None),
+                CONTRAST_HINT
+            ),
             text(level.description()).size(11).color(text_muted()),
         ]
     } else {
@@ -202,8 +210,14 @@ pub(crate) fn view_color_panel(state: &AppState) -> Option<Element<'_, Message>>
         note,
         column(pairs).spacing(4),
         row![
-            small_btn("Reset to Theme", reset),
-            small_btn("⇄ Swap", Some(swap)),
+            tip(
+                small_btn("Reset to Theme", reset),
+                "Use the colors of the app again"
+            ),
+            tip(
+                small_btn("⇄ Swap", Some(swap)),
+                "Exchange text and background"
+            ),
         ]
         .spacing(6),
     ]

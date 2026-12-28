@@ -12,6 +12,7 @@ use yafa_sources::{FontSourceOffer, LocalStatus};
 use crate::filter_panel::chip;
 use crate::installs::{InstallJob, plural};
 use crate::library::Rebuild;
+use crate::shortcuts::ShortcutAction;
 use crate::state::{
     AppEffect, AppState, CompareFontItem, FontCardItem, MAX_COMPARE_FONTS, Message, NavView,
 };
@@ -19,7 +20,7 @@ use crate::theme::{
     accent, accent_btn_style, danger_btn_style, danger_red, dropdown_style, floating_style,
     ghost_btn_style, menu_style, minimal_input_style, on_accent, text_primary,
 };
-
+use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{label_btn, slim_scrollable};
 
 /// Installing more fonts than this at once has to be confirmed.
@@ -452,6 +453,22 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
         }
     };
     let action = |label: String, action: BatchAction, is_primary: bool| {
+        let (hint, shortcut) = match &action {
+            BatchAction::Activate => (
+                "Make them available in other apps",
+                Some(ShortcutAction::ToggleActive),
+            ),
+            BatchAction::Deactivate => (
+                "Remove them from other apps, but keep them in your library",
+                (inactive == 0).then_some(ShortcutAction::ToggleActive),
+            ),
+            BatchAction::Install => ("Download them into your library", None),
+            BatchAction::SetFavorite(true) => ("Add all of them to Favorites", None),
+            BatchAction::SetFavorite(false) => ("Remove all of them from Favorites", None),
+            BatchAction::Compare => ("See them side by side", None),
+            BatchAction::Export => ("Save their files as a .zip archive", None),
+            _ => ("The fonts themselves stay", None),
+        };
         let color = if is_primary {
             on_accent()
         } else {
@@ -459,11 +476,17 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
         };
         let button =
             label_btn(label, 12.0, color, BAR_BUTTON_HEIGHT).on_press(Message::Batch(action));
-        if is_primary {
+        let button = if is_primary {
             button.style(accent_btn_style())
         } else {
             button.style(ghost_btn_style(false))
-        }
+        };
+        with_tooltip(
+            button,
+            hint,
+            shortcut.and_then(|s| state.shortcut(s)),
+            Side::Below,
+        )
     };
 
     let mut bar = row![
@@ -525,11 +548,12 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
         .menu_style(menu_style),
     );
     let is_tagging = state.batch_tag_input.is_some();
-    bar = bar.push(
+    bar = bar.push(tip(
         label_btn("Tag…", 12.0, text_primary(), BAR_BUTTON_HEIGHT)
             .on_press(Message::ToggleBatchTags)
             .style(ghost_btn_style(is_tagging)),
-    );
+        "Add or remove your own tags",
+    ));
     if let Some(name) = &state.selected_collection {
         let remove = BatchAction::RemoveFromCollection(name.clone());
         bar = bar.push(action("Remove from collection".to_string(), remove, false));
@@ -545,7 +569,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
                 BatchAction::Export,
                 false,
             ))
-            .push(
+            .push(with_tooltip(
                 label_btn(
                     label("Uninstall", installed),
                     12.0,
@@ -554,13 +578,17 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
                 )
                 .on_press(Message::Batch(BatchAction::Uninstall))
                 .style(danger_btn_style()),
-            );
+                "Move their files to the Recycle Bin",
+                state.shortcut(ShortcutAction::Uninstall),
+                Side::Below,
+            ));
     }
-    bar = bar.push(
+    bar = bar.push(tip(
         label_btn("✕", 12.0, text_primary(), BAR_BUTTON_HEIGHT)
             .on_press(Message::ClearSelection)
             .style(ghost_btn_style(false)),
-    );
+        "Select nothing",
+    ));
 
     Some(opaque(
         container(

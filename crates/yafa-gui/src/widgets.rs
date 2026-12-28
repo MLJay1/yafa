@@ -15,6 +15,7 @@ use crate::theme::{
     accent_btn_style, bg_surface, dropdown_style, ghost_btn_style, hairline, hairline_border,
     hairline_hover, menu_style, on_accent, shade, slim_scrollbar_style, text_primary,
 };
+use crate::tooltip::tip;
 
 /// Height of a [`view_toggle_switch`].
 pub(crate) const TOGGLE_HEIGHT: f32 = 24.0;
@@ -61,6 +62,15 @@ pub fn view_toggle_switch<'a>(
             ..Default::default()
         })
         .into()
+}
+
+/// For a [`view_toggle_switch`] that activates fonts.
+pub(crate) fn active_hint(is_active: bool) -> &'static str {
+    if is_active {
+        "Other apps can use it. Click to deactivate."
+    } else {
+        "Click to activate it for other apps"
+    }
 }
 
 /// A colored circle.
@@ -284,7 +294,8 @@ pub(crate) fn style_dropdown<'a>(
     on_select: impl Fn(usize) -> Message + 'a,
 ) -> Element<'a, Message> {
     let labels = styles.iter().map(|style| style.label.as_str());
-    dropdown(labels, Some(selected), size, ink, on_select)
+    let dropdown = dropdown(labels, Some(selected), size, ink, on_select);
+    tip(dropdown, "Weight and style of the preview")
 }
 
 /// Chooses one of `labels` by its place among them.
@@ -330,11 +341,11 @@ pub(crate) fn slider_reset<'a>(
     if (value - initial).abs() < 0.001 {
         return space().width(SIZE).height(SIZE).into();
     }
-    button(container(text("↺").size(14).wrapping(Wrapping::None)).center(Length::Fill))
+    let reset = button(container(text("↺").size(14).wrapping(Wrapping::None)).center(Length::Fill))
         .width(Length::Fixed(SIZE))
         .height(Length::Fixed(SIZE))
         .padding(0)
         .on_press(on_reset(initial))
-        .style(ghost_btn_style(false))
-        .into()
+        .style(ghost_btn_style(false));
+    tip(reset, "Back to the default")
 }

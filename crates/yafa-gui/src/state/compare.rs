@@ -174,6 +174,10 @@ impl AppState {
             self.drawer = None;
             self.show_compare = true;
             effects.extend(self.compare_render_effects());
+        } else {
+            self.show_toast(ToastNotice::info(
+                "Nothing to compare yet. Click ⇄ on up to 3 fonts first.",
+            ));
         }
     }
 

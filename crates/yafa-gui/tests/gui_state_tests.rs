@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use yafa_core::{
     ActiveMode, ActiveSelection, AxisInfo, FamilySummary, FontFormat, FontStyle, FormatPreference,
-    IndexedFontFile, LicenseKind, YafaPaths,
+    GridLayout, IndexedFontFile, LicenseKind, WindowGeometry, YafaPaths,
 };
 use yafa_gui::{
     AppEffect, AppState, CanvasTheme, CardSpecimen, CatalogSyncResult, CopyKind, InstallEnd,
@@ -237,6 +237,14 @@ fn fuzzy_tag_search_sort_orders_and_provider_toggles() {
     // Popular sort puts Clash Display (9000) first.
     assert_eq!(state.filtered_cards()[0].slug, "clash-display");
 
+    // A second click turns it around, like A–Z.
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Popular));
+    let order: Vec<_> = state.filtered_cards().iter().map(|c| &*c.slug).collect();
+    assert_eq!(order[0], "nova-sans");
+    assert_eq!(order.last(), Some(&"clash-display"));
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Popular));
+    assert_eq!(state.filtered_cards()[0].slug, "clash-display");
+
     // Recent sort puts Bona Nova (2023) first.
     apply_message(&mut state, Message::SetSortOrder(SortOrder::Recent));
     assert_eq!(state.filtered_cards()[0].slug, "bona-nova");
@@ -340,8 +348,8 @@ fn stale_while_revalidate_resize_and_dynamic_grid_virtualization() {
     assert_eq!(state.canvas_theme, CanvasTheme::Light);
 
     // 1–3 column layout and virtualized row clamping.
-    apply_message(&mut state, Message::SetGridColumns(3));
-    assert_eq!(state.grid_columns, 3);
+    apply_message(&mut state, Message::SetLayout(GridLayout::ThreeColumns));
+    assert_eq!(state.layout(), GridLayout::ThreeColumns);
     assert_eq!(state.visible_row_range(0), 0..0);
     assert_eq!(state.visible_row_range(5), 0..2);
 
@@ -352,15 +360,15 @@ fn stale_while_revalidate_resize_and_dynamic_grid_virtualization() {
     // Compact list mode switches to 1-column dense rows with smaller height & capped render size.
     apply_message(&mut state, Message::FontSizeChanged(52.0));
     let grid_h = state.card_height();
-    let compact_eff = apply_message(&mut state, Message::SetCompactList(true));
-    assert!(state.compact_list);
+    let compact_eff = apply_message(&mut state, Message::SetLayout(GridLayout::List));
+    assert!(state.layout().is_list());
     assert_eq!(state.effective_columns(), 1);
     assert!(state.card_height() < grid_h * 0.5);
     assert!(compact_eff.contains(&AppEffect::ScrollToTop));
 
     // Selecting a column count exits compact list mode cleanly.
-    apply_message(&mut state, Message::SetGridColumns(2));
-    assert!(!state.compact_list);
+    apply_message(&mut state, Message::SetLayout(GridLayout::TwoColumns));
+    assert!(!state.layout().is_list());
     assert_eq!(state.effective_columns(), 2);
 }
 
@@ -1242,18 +1250,90 @@ fn default_sort_per_view_hover_race_keyboard_nav_and_uninstall_flow() {
     assert_eq!(effects, [AppEffect::CollectDroppedFiles]);
     let effects = apply_message(&mut state, Message::ImportDropped);
     assert_eq!(effects, [AppEffect::ImportDroppedPaths(dropped.to_vec())]);
+}
 
-    let resize_eff = apply_message(
-        &mut state,
-        Message::WindowResized {
-            width: 1440,
-            height: 920,
-        },
-    );
-    assert!(resize_eff.iter().any(|e| matches!(
-        e,
-        AppEffect::SaveWindowGeometry(g) if g.width == 1440 && g.height == 920
-    )));
+#[test]
+fn a_maximized_window_is_remembered_with_its_normal_size() {
+    let mut state = sample_workspace();
+    let mut place = |x, y, width, height, maximized| {
+        let mut effects = apply_message(&mut state, Message::WindowMoved { x, y });
+        effects.extend(apply_message(
+            &mut state,
+            Message::WindowResized { width, height },
+        ));
+        assert!(effects.contains(&AppEffect::CheckMaximized));
+        apply_message(&mut state, Message::WindowPlaced { maximized })
+    };
+    let normal = WindowGeometry {
+        width: 1440,
+        height: 820,
+        x: Some(30),
+        y: Some(20),
+        maximized: false,
+    };
+    let maximized = WindowGeometry {
+        maximized: true,
+        ..normal
+    };
+    let saved = |geometry| [AppEffect::SaveWindowGeometry(geometry)];
+
+    assert_eq!(place(30, 20, 1440, 820, false), saved(normal));
+    // It is larger than the screen by its invisible border.
+    assert_eq!(place(-7, -7, 1536, 889, true), saved(maximized));
+    assert_eq!(place(-7, -7, 1536, 889, true), []);
+    assert_eq!(place(30, 20, 1440, 820, false), saved(normal));
+}
+
+#[test]
+fn every_view_keeps_its_own_layout() {
+    let mut state = sample_workspace();
+    let go = |state: &mut AppState, message| apply_message(state, message);
+    let brand = || Message::SelectCollection(Some("Brand".into()));
+    state
+        .yafa_state
+        .collections
+        .insert("Brand".into(), Default::default());
+    go(&mut state, Message::SelectView(NavView::MyLibrary));
+    let epoch = state.render_epoch;
+    let effects = go(&mut state, Message::SetLayout(GridLayout::List));
+    let is_saved = |effect: &AppEffect| matches!(effect, AppEffect::SaveLayouts(_));
+    assert!(effects.iter().any(is_saved));
+    assert!(state.render_epoch > epoch);
+
+    // The images of the other view have another size.
+    let epoch = state.render_epoch;
+    let effects = go(&mut state, Message::SelectView(NavView::BrowseOnline));
+    assert_eq!(state.layout(), GridLayout::TwoColumns);
+    assert!(state.render_epoch > epoch);
+    assert!(!effects.iter().any(is_saved));
+    go(&mut state, Message::SetLayout(GridLayout::ThreeColumns));
+    go(&mut state, Message::ToggleFavoritesOnly);
+    go(&mut state, Message::SetLayout(GridLayout::OneColumn));
+    go(&mut state, brand());
+    assert_eq!(state.layout(), GridLayout::TwoColumns);
+
+    go(&mut state, Message::SelectView(NavView::MyLibrary));
+    assert_eq!(state.layout(), GridLayout::List);
+    go(&mut state, Message::SelectView(NavView::BrowseOnline));
+    assert_eq!(state.layout(), GridLayout::ThreeColumns);
+    go(&mut state, Message::ToggleFavoritesOnly);
+    assert_eq!(state.layout(), GridLayout::OneColumn);
+
+    // The default is for all the others, until it is wanted everywhere.
+    go(&mut state, Message::SetDefaultLayout(GridLayout::List));
+    assert_eq!(state.layout(), GridLayout::OneColumn);
+    go(&mut state, Message::SelectView(NavView::System));
+    assert_eq!(state.layout(), GridLayout::List);
+    go(&mut state, Message::SelectView(NavView::BrowseOnline));
+    let effects = go(&mut state, Message::UseDefaultLayoutEverywhere);
+    assert_eq!(state.layout(), GridLayout::List);
+    assert!(effects.contains(&AppEffect::ScrollToTop));
+
+    // The shortcut goes back to the columns from before.
+    go(&mut state, Message::ToggleList);
+    assert_eq!(state.layout(), GridLayout::ThreeColumns);
+    go(&mut state, Message::ToggleList);
+    assert_eq!(state.layout(), GridLayout::List);
 }
 
 #[test]

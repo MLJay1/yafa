@@ -4,10 +4,13 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use iced::Point;
-use iced::keyboard::Modifiers;
+use iced::keyboard::key::{Named, NativeCode, Physical};
+use iced::keyboard::{Key, Modifiers};
 use yafa_core::{
-    FamilyCollision, FamilySummary, FontFormat, FontStyle, LicenseKind, PreviewAlignment, YafaPaths,
+    FamilyCollision, FamilySummary, FontFormat, FontStyle, GridLayout, LicenseKind,
+    PreviewAlignment, YafaPaths,
 };
+use yafa_gui::shortcuts::KeyPress;
 use yafa_gui::{
     AppEffect, AppState, BatchAction, ConfirmAction, MenuEntry, Message, NavView, PendingCollision,
     ToastNotice, apply_message,
@@ -158,7 +161,7 @@ fn clicks_select_like_in_a_file_manager() {
 #[test]
 fn arrow_keys_move_and_extend_the_selection() {
     let mut state = workspace();
-    apply_message(&mut state, Message::SetCompactList(true));
+    apply_message(&mut state, Message::SetLayout(GridLayout::List));
     press(&mut state, "b", NONE);
     apply_message(&mut state, Message::FocusMove { dx: 0, dy: 1 });
     assert_eq!(selected(&state), ["c"]);
@@ -302,7 +305,8 @@ fn uninstalling_and_large_installs_have_to_be_confirmed() {
     let mut state = workspace();
     press(&mut state, "a", NONE);
     press(&mut state, "b", SHIFT);
-    assert_eq!(apply_message(&mut state, Message::DeletePressed), []);
+    let effects = apply_message(&mut state, Message::DeletePressed);
+    assert_eq!(effects, [AppEffect::Unfocus], "nothing is deleted yet");
     let families = ["a", "b"].map(|slug| (slug.to_string(), slug.to_uppercase()));
     assert_eq!(
         state.confirm,
@@ -324,7 +328,7 @@ fn uninstalling_and_large_installs_have_to_be_confirmed() {
     apply_message(&mut state, Message::SelectAllCards);
     assert_eq!(selected(&state).len(), 25);
     let effects = apply_message(&mut state, Message::Batch(BatchAction::Install));
-    assert_eq!(effects, []);
+    assert_eq!(effects, [AppEffect::Unfocus]);
     assert!(state.installs.is_empty());
     let Some(ConfirmAction::Install(fonts)) = &state.confirm else {
         panic!("20 downloads are not started without asking");
@@ -673,6 +677,15 @@ fn the_menu_acts_on_the_whole_selection_from_inside_of_it() {
     );
 }
 
+fn key_message(key: Key, modifiers: Modifiers) -> Message {
+    Message::KeyPressed(KeyPress {
+        modified_key: key.clone(),
+        key,
+        physical_key: Physical::Unidentified(NativeCode::Unidentified),
+        modifiers,
+    })
+}
+
 #[test]
 fn the_menu_closes_when_it_should() {
     let mut state = workspace();
@@ -692,8 +705,9 @@ fn the_menu_closes_when_it_should() {
         Message::RightPressed(Point::ORIGIN),
         Message::SearchChanged("d".into()),
         // Keys must not do something to fonts behind the menu.
-        Message::DeletePressed,
-        Message::FocusToggleActive,
+        key_message(Key::Named(Named::Delete), NONE),
+        key_message(Key::Named(Named::Space), NONE),
+        key_message(Key::Named(Named::ArrowDown), NONE),
     ] {
         apply_message(&mut state, Message::ClearSearch);
         assert!(!right_click(&mut state, "a").is_empty());
@@ -820,7 +834,8 @@ fn all_fonts_are_deactivated_after_asking_and_come_back() {
     apply_message(&mut state, Message::SelectView(NavView::Active));
     let before = state.yafa_state.active.clone();
     let effects = apply_message(&mut state, Message::AskDeactivateAll);
-    assert!(effects.is_empty() && state.yafa_state.active == before);
+    assert_eq!(effects, [AppEffect::Unfocus]);
+    assert!(state.yafa_state.active == before);
     assert!(matches!(&state.confirm, Some(ConfirmAction::Deactivate(fonts)) if fonts.len() == 2));
     // Ctrl+Z belongs to the question now.
     assert!(apply_message(&mut state, Message::UndoPressed).is_empty());

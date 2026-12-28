@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{Result, YafaError};
 use crate::fsutil::write_atomic;
@@ -23,6 +23,32 @@ pub struct WindowGeometry {
     pub x: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y: Option<i32>,
+    /// Then the size and position are those the window has when it isn't maximized.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub maximized: bool,
+}
+
+impl WindowGeometry {
+    /// The size of the window when it is opened for the first time.
+    pub const DEFAULT: Self = Self {
+        width: 1320,
+        height: 860,
+        x: None,
+        y: None,
+        maximized: false,
+    };
+
+    /// Older versions stored a maximized window as one with the size of the screen, whose
+    /// title bar then was partly above the screen. Windows moves other windows never there.
+    pub fn repaired(self) -> Self {
+        if !self.maximized && self.y.is_some_and(|y| (-12..0).contains(&y)) {
+            return Self {
+                maximized: true,
+                ..Self::DEFAULT
+            };
+        }
+        self
+    }
 }
 
 /// The colors of the window.
@@ -111,6 +137,65 @@ impl Appearance {
     }
 }
 
+/// How the fonts of a view are arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridLayout {
+    /// One line per font.
+    List,
+    OneColumn,
+    ThreeColumns,
+    #[default]
+    #[serde(other)]
+    TwoColumns,
+}
+
+impl GridLayout {
+    pub const ALL: [Self; 4] = [
+        Self::List,
+        Self::OneColumn,
+        Self::TwoColumns,
+        Self::ThreeColumns,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::List => "List",
+            Self::OneColumn => "1 col",
+            Self::TwoColumns => "2 col",
+            Self::ThreeColumns => "3 col",
+        }
+    }
+
+    pub fn is_list(self) -> bool {
+        self == Self::List
+    }
+
+    pub fn columns(self) -> usize {
+        match self {
+            Self::List | Self::OneColumn => 1,
+            Self::TwoColumns => 2,
+            Self::ThreeColumns => 3,
+        }
+    }
+}
+
+/// The layout of each view. Stored per computer, because it depends on the display.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewLayouts {
+    /// For views in which no other layout was chosen.
+    pub default: GridLayout,
+    /// The layouts chosen by the user, by the name of the view.
+    pub views: BTreeMap<String, GridLayout>,
+}
+
+impl ViewLayouts {
+    pub fn of(&self, view: &str) -> GridLayout {
+        self.views.get(view).copied().unwrap_or(self.default)
+    }
+}
+
 /// Machine-local pointer configuration stored at:
 /// - Windows: `%APPDATA%\yafa\config.toml`
 /// - Linux: `~/.config/yafa/config.toml`
@@ -121,6 +206,8 @@ pub struct AppConfig {
     pub window: Option<WindowGeometry>,
     #[serde(default)]
     pub appearance: Appearance,
+    #[serde(default)]
+    pub layouts: ViewLayouts,
 }
 
 impl AppConfig {
@@ -129,6 +216,7 @@ impl AppConfig {
             library_path: default_library_root()?,
             window: None,
             appearance: Appearance::default(),
+            layouts: ViewLayouts::default(),
         })
     }
 
@@ -213,6 +301,27 @@ pub struct UserPreferences {
     /// Nerd Fonts builds to install in addition to the standard one.
     #[serde(default)]
     pub nerd_font_extras: BTreeSet<NerdFontVariant>,
+    /// Keyboard shortcuts the user has changed, such as `undo = "Ctrl+Z"`.
+    #[serde(
+        default,
+        deserialize_with = "texts_only",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub shortcuts: BTreeMap<String, String>,
+}
+
+/// Leaves out what isn't a text, or the whole file couldn't be read.
+fn texts_only<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, String>, D::Error> {
+    let toml::Value::Table(entries) = toml::Value::deserialize(deserializer)? else {
+        return Ok(BTreeMap::new());
+    };
+    let texts = entries.into_iter().filter_map(|(key, value)| match value {
+        toml::Value::String(text) => Some((key, text)),
+        _ => None,
+    });
+    Ok(texts.collect())
 }
 
 /// Reads `#RRGGBB`, with or without the `#`, and the short form `#RGB`.
@@ -288,6 +397,7 @@ impl Default for UserPreferences {
             preview_bg: None,
             disabled_providers: BTreeSet::new(),
             nerd_font_extras: BTreeSet::new(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -441,6 +551,7 @@ impl YafaState {
             preview_bg,
             disabled_providers,
             nerd_font_extras,
+            shortcuts,
         } = preferences;
         let (to, from) = (&mut self.preferences, &before.preferences);
         merge_value(
@@ -486,6 +597,12 @@ impl YafaState {
             &mut to.nerd_font_extras,
             &from.nerd_font_extras,
             nerd_font_extras,
+        );
+        merge_map(
+            &mut to.shortcuts,
+            &from.shortcuts,
+            shortcuts,
+            |to, _, new| new.clone_into(to),
         );
     }
 

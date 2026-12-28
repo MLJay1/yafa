@@ -371,6 +371,13 @@ fn compare(order: SortOrder, seed: u64, a: &PoolEntry, b: &PoolEntry) -> Orderin
             let popularity = |card: &FontCardItem| card.popularity_score.unwrap_or(0.0);
             popularity(b).total_cmp(&popularity(a)).then_with(by_name)
         }
+        SortOrder::LeastPopular => {
+            // Many sources don't say how popular a font is. These come last here as well.
+            let popularity = |card: &FontCardItem| card.popularity_score.unwrap_or(f64::MAX);
+            popularity(a)
+                .total_cmp(&popularity(b))
+                .then_with(|| by_name().reverse())
+        }
         SortOrder::Recent => b
             .date_added
             .cmp(&a.date_added)

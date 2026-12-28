@@ -25,9 +25,11 @@ use crate::theme::{
     choice_btn_style, danger_red, ghost_btn_style, hairline, hairline_border, minimal_editor_style,
     minimal_input_style, on_accent, text_muted, text_primary, transparent_btn_style, warn_amber,
 };
+use crate::tooltip::tip;
 use crate::widgets::{
-    OverviewPictures, Picture, dropdown, horizontal, label_btn, modal, modal_panel, preview_note,
-    section_divider, slider_reset, specimen_image, style_dropdown, view_toggle_switch,
+    OverviewPictures, Picture, active_hint, dropdown, horizontal, label_btn, modal, modal_panel,
+    preview_note, section_divider, slider_reset, specimen_image, style_dropdown,
+    view_toggle_switch,
 };
 
 /// Centered floating Font Overview modal (breathable, scrollable, generous whitespace)
@@ -68,7 +70,7 @@ pub(crate) fn view_overview_modal<'a>(
     }
 
     let in_compare = state.is_in_compare(&drawer.slug);
-    let mut primary_actions = row![
+    let mut primary_actions = row![tip(
         button(
             container(
                 text(if is_fav { "★ Saved" } else { "☆ Save" })
@@ -86,11 +88,16 @@ pub(crate) fn view_overview_modal<'a>(
         .padding(0)
         .on_press(Message::ToggleFavorite(drawer.slug.clone()))
         .style(choice_btn_style(is_fav)),
-    ]
+        if is_fav {
+            "Remove from Favorites"
+        } else {
+            "Add to Favorites"
+        }
+    ),]
     .spacing(8)
     .align_y(Alignment::Center);
 
-    let mut secondary_actions = row![
+    let mut secondary_actions = row![tip(
         button(
             container(
                 text(if in_compare {
@@ -112,35 +119,30 @@ pub(crate) fn view_overview_modal<'a>(
         .padding([0, 12])
         .on_press(Message::ToggleCompareFont(drawer.slug.clone()))
         .style(choice_btn_style(in_compare)),
-    ]
+        "See up to 3 fonts side by side"
+    ),]
     .spacing(8)
     .align_y(Alignment::Center);
 
     if drawer.is_installed {
-        primary_actions = primary_actions.push(view_toggle_switch(
-            is_active,
-            "Active",
-            "Off",
-            active_green(),
-            text_muted(),
-            Message::ToggleFamilyActive(drawer.slug.clone()),
+        primary_actions = primary_actions.push(tip(
+            view_toggle_switch(
+                is_active,
+                "Active",
+                "Off",
+                active_green(),
+                text_muted(),
+                Message::ToggleFamilyActive(drawer.slug.clone()),
+            ),
+            active_hint(is_active),
         ));
         // Reveal in Folder ONLY appears when the font is locally installed.
-        secondary_actions = secondary_actions.push(
-            button(
-                container(
-                    text("Reveal in Folder")
-                        .size(11)
-                        .color(text_primary())
-                        .wrapping(Wrapping::None),
-                )
-                .center_y(Length::Fill),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([0, 12])
-            .on_press(Message::RevealInFolder(drawer.slug.clone()))
-            .style(ghost_btn_style(false)),
-        );
+        secondary_actions = secondary_actions.push(tip(
+            label_btn("Reveal in Folder", 11.0, text_primary(), 28.0)
+                .on_press(Message::RevealInFolder(drawer.slug.clone()))
+                .style(ghost_btn_style(false)),
+            "Show the font files in your library",
+        ));
     } else if drawer.source_view == NavView::System {
         let in_library = state.is_in_library(&drawer.slug);
         let label = if in_library {
@@ -151,7 +153,7 @@ pub(crate) fn view_overview_modal<'a>(
             "Copy to My Library"
         };
         let can_copy = label == "Copy to My Library";
-        primary_actions = primary_actions.push(
+        primary_actions = primary_actions.push(tip(
             button(
                 container(
                     text(label)
@@ -172,26 +174,18 @@ pub(crate) fn view_overview_modal<'a>(
                     ghost_btn_style(false)(theme, status)
                 }
             }),
-        );
+            "Then it can be tagged, collected and synced like your other fonts",
+        ));
         if let Some(sys_path) = drawer.local_font_path() {
-            secondary_actions = secondary_actions.push(
-                button(
-                    container(
-                        text("Reveal in Folder")
-                            .size(11)
-                            .color(text_primary())
-                            .wrapping(Wrapping::None),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .height(Length::Fixed(28.0))
-                .padding([0, 12])
-                .on_press(Message::RevealPath(sys_path))
-                .style(ghost_btn_style(false)),
-            );
+            secondary_actions = secondary_actions.push(tip(
+                label_btn("Reveal in Folder", 11.0, text_primary(), 28.0)
+                    .on_press(Message::RevealPath(sys_path))
+                    .style(ghost_btn_style(false)),
+                "Show the font file",
+            ));
         }
     } else if !drawer.offers.is_empty() {
-        primary_actions = primary_actions.push(
+        primary_actions = primary_actions.push(tip(
             button(
                 container(
                     text(match install {
@@ -216,43 +210,48 @@ pub(crate) fn view_overview_modal<'a>(
                     .then(|| Message::InstallOnlineFamily(drawer.slug.clone())),
             )
             .style(accent_btn_style()),
-        );
+            "Download all styles into your library",
+        ));
     }
 
     if let Some(url) = &drawer.source_url {
-        secondary_actions = secondary_actions.push(
-            button(
-                container(
-                    text("Source ↗")
-                        .size(11)
-                        .color(accent())
-                        .wrapping(Wrapping::None),
-                )
-                .center_y(Length::Fill),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([0, 12])
-            .on_press(Message::OpenExternalUrl(url.clone()))
-            .style(ghost_btn_style(false)),
-        );
+        secondary_actions = secondary_actions.push(tip(
+            label_btn("Source ↗", 11.0, accent(), 28.0)
+                .on_press(Message::OpenExternalUrl(url.clone()))
+                .style(ghost_btn_style(false)),
+            "Open the website of this font",
+        ));
     }
 
-    let copy_btn = |label: &'static str, kind| {
-        label_btn(label, 11.0, text_primary(), 28.0)
+    let copy_btn = |label: &'static str, kind, hint: &'static str| {
+        let button = label_btn(label, 11.0, text_primary(), 28.0)
             .on_press(Message::CopyFontInfo(kind))
-            .style(ghost_btn_style(false))
+            .style(ghost_btn_style(false));
+        tip(button, hint)
     };
     let mut copy_actions = row![
         text("Copy").size(11).color(text_muted()),
-        copy_btn("Name", CopyKind::Name),
-        copy_btn("CSS", CopyKind::Css),
+        copy_btn("Name", CopyKind::Name, "Copy the name of the font"),
+        copy_btn(
+            "CSS",
+            CopyKind::Css,
+            "Copy a font-family rule for a website"
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
     if drawer.license_text.is_some() {
-        copy_actions = copy_actions.push(copy_btn("License", CopyKind::License));
+        copy_actions = copy_actions.push(copy_btn(
+            "License",
+            CopyKind::License,
+            "Copy the whole license text",
+        ));
     } else if attribution(drawer, known_license(drawer.license)).is_some() {
-        copy_actions = copy_actions.push(copy_btn("Credits", CopyKind::License));
+        copy_actions = copy_actions.push(copy_btn(
+            "Credits",
+            CopyKind::License,
+            "Copy a line with name, maker and license",
+        ));
     }
     secondary_actions = secondary_actions
         .push(space::horizontal().width(4))
@@ -262,39 +261,44 @@ pub(crate) fn view_overview_modal<'a>(
         let edit = label_btn("Edit Details", 11.0, text_primary(), 28.0)
             .on_press_maybe(drawer.editor.is_none().then_some(Message::EditDetails))
             .style(ghost_btn_style(drawer.editor.is_some()));
-        secondary_actions = secondary_actions.push(space::horizontal()).push(edit).push(
-            button(
-                container(
-                    text("Uninstall")
-                        .size(11)
-                        .color(danger_red())
-                        .wrapping(Wrapping::None),
+        let edit = tip(edit, "Change designer, foundry, license and your notes");
+        secondary_actions = secondary_actions
+            .push(space::horizontal())
+            .push(edit)
+            .push(tip(
+                button(
+                    container(
+                        text("Uninstall")
+                            .size(11)
+                            .color(danger_red())
+                            .wrapping(Wrapping::None),
+                    )
+                    .center_y(Length::Fill),
                 )
-                .center_y(Length::Fill),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([0, 12])
-            .on_press(Message::AskUninstallFamily {
-                slug: drawer.slug.clone(),
-                name: drawer.name.clone(),
-            })
-            .style(|_, status| button::Style {
-                background: Some(Background::Color(
-                    if matches!(status, button::Status::Hovered) {
-                        danger_red().scale_alpha(0.18)
+                .height(Length::Fixed(28.0))
+                .padding([0, 12])
+                .on_press(Message::AskUninstallFamily {
+                    slug: drawer.slug.clone(),
+                    name: drawer.name.clone(),
+                })
+                .style(|_, status| button::Style {
+                    background: Some(Background::Color(
+                        if matches!(status, button::Status::Hovered) {
+                            danger_red().scale_alpha(0.18)
+                        } else {
+                            bg_base()
+                        },
+                    )),
+                    text_color: danger_red(),
+                    border: hairline_border(if matches!(status, button::Status::Hovered) {
+                        danger_red()
                     } else {
-                        bg_base()
-                    },
-                )),
-                text_color: danger_red(),
-                border: hairline_border(if matches!(status, button::Status::Hovered) {
-                    danger_red()
-                } else {
-                    hairline()
+                        hairline()
+                    }),
+                    ..Default::default()
                 }),
-                ..Default::default()
-            }),
-        );
+                "Deactivate the font and move its files to the Recycle Bin",
+            ));
     }
 
     primary_actions = primary_actions.push(
@@ -367,11 +371,16 @@ pub(crate) fn view_overview_modal<'a>(
     let modes = OverviewMode::ALL.map(|mode| {
         let is_active = drawer.mode == mode;
         let color = if is_active { on_accent() } else { text_muted() };
-        label_btn(mode.label(), 11.0, color, 26.0)
+        let button = label_btn(mode.label(), 11.0, color, 26.0)
             .padding([0, 10])
             .on_press(Message::SetModalMode(mode))
-            .style(choice_btn_style(is_active))
-            .into()
+            .style(choice_btn_style(is_active));
+        let hint = match mode {
+            OverviewMode::Headline => "One large line",
+            OverviewMode::Paragraph => "Running text over several lines",
+            OverviewMode::Waterfall => "The same line in many sizes",
+        };
+        tip(button, hint)
     });
 
     // Beside the preview, so that both can be seen while switching between styles.
@@ -407,7 +416,7 @@ pub(crate) fn view_overview_modal<'a>(
             format!("Track {:+.2}em", drawer.letter_spacing_em),
             76.0,
         ))
-        .push(
+        .push(tip(
             slider(
                 -0.08_f32..=0.25_f32,
                 drawer.letter_spacing_em,
@@ -416,7 +425,8 @@ pub(crate) fn view_overview_modal<'a>(
             .step(0.01_f32)
             .width(track_slider_w)
             .style(accent_slider_style),
-        )
+            "Tracking: the space between all letters",
+        ))
         .spacing(6)
         .align_y(Alignment::Center);
 
@@ -432,7 +442,7 @@ pub(crate) fn view_overview_modal<'a>(
                 format!("Line {:.2}×", drawer.line_height),
                 56.0,
             ))
-            .push(
+            .push(tip(
                 slider(
                     1.0_f32..=2.2_f32,
                     drawer.line_height,
@@ -441,7 +451,8 @@ pub(crate) fn view_overview_modal<'a>(
                 .step(0.05_f32)
                 .width(70)
                 .style(accent_slider_style),
-            );
+                "Line height, compared to the size of the text",
+            ));
     }
 
     let coverage_badge: Element<'a, Message> = match &drawer.coverage_result {
@@ -507,14 +518,17 @@ pub(crate) fn view_overview_modal<'a>(
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                slider(
-                    12.0_f32..=120.0_f32,
-                    drawer.modal_size_px,
-                    Message::ModalFontSizeChanged
-                )
-                .step(1.0_f32)
-                .width(150)
-                .style(accent_slider_style),
+                tip(
+                    slider(
+                        12.0_f32..=120.0_f32,
+                        drawer.modal_size_px,
+                        Message::ModalFontSizeChanged
+                    )
+                    .step(1.0_f32)
+                    .width(150)
+                    .style(accent_slider_style),
+                    "Size of the text"
+                ),
             ]
             .spacing(12)
             .align_y(Alignment::Center)
@@ -547,19 +561,13 @@ pub(crate) fn view_overview_modal<'a>(
             row![
                 text("VARIABLE AXES").size(11).color(text_muted()),
                 space::horizontal(),
-                button(
-                    container(
-                        text("Reset Axes")
-                            .size(11)
-                            .color(text_muted())
-                            .wrapping(Wrapping::None)
-                    )
-                    .center_y(Length::Fill)
-                )
-                .height(Length::Fixed(24.0))
-                .padding([0, 10])
-                .on_press(Message::ResetAxes)
-                .style(ghost_btn_style(false)),
+                tip(
+                    label_btn("Reset Axes", 11.0, text_muted(), 24.0)
+                        .padding([0, 10])
+                        .on_press(Message::ResetAxes)
+                        .style(ghost_btn_style(false)),
+                    "Back to the default of every axis"
+                ),
             ]
             .align_y(Alignment::Center),
         ]
@@ -621,7 +629,7 @@ pub(crate) fn view_overview_modal<'a>(
                 .get(&feat.tag)
                 .copied()
                 .unwrap_or(feat.default_enabled);
-            feat_chips = feat_chips.push(
+            feat_chips = feat_chips.push(tip(
                 button(
                     container(
                         row![
@@ -643,7 +651,12 @@ pub(crate) fn view_overview_modal<'a>(
                 .padding([0, 10])
                 .on_press(Message::ToggleOpenTypeFeature(feat.tag.clone()))
                 .style(choice_btn_style(enabled)),
-            );
+                format!(
+                    "{} \"{}\" in the preview above",
+                    if enabled { "Turn off" } else { "Turn on" },
+                    feat.label
+                ),
+            ));
         }
 
         let feat_rows = column![
@@ -713,16 +726,19 @@ pub(crate) fn view_overview_modal<'a>(
                         .padding([4, 6])
                         .on_press(Message::SelectModalStyle(idx))
                         .style(transparent_btn_style()),
-                        view_toggle_switch(
-                            file_active,
-                            "Active",
-                            "Off",
-                            active_green(),
-                            text_muted(),
-                            Message::ToggleFileActive {
-                                slug: drawer.slug.clone(),
-                                filename: file.filename.clone(),
-                            },
+                        tip(
+                            view_toggle_switch(
+                                file_active,
+                                "Active",
+                                "Off",
+                                active_green(),
+                                text_muted(),
+                                Message::ToggleFileActive {
+                                    slug: drawer.slug.clone(),
+                                    filename: file.filename.clone(),
+                                },
+                            ),
+                            "Switches only this file, not the whole family"
                         ),
                     ]
                     .spacing(12)
@@ -817,7 +833,7 @@ pub(crate) fn view_overview_modal<'a>(
             for (offset, offer) in items.iter().enumerate() {
                 let idx = ci * 3 + offset;
                 let selected = idx == drawer.selected_source_idx;
-                alt_row = alt_row.push(
+                alt_row = alt_row.push(tip(
                     button(
                         container(
                             text(offer.provider.display_name())
@@ -831,7 +847,8 @@ pub(crate) fn view_overview_modal<'a>(
                     .padding([0, 10])
                     .on_press(Message::SelectSourceOffer(idx))
                     .style(choice_btn_style(selected)),
-                );
+                    "Preview and install the files from this source",
+                ));
             }
             alt_col = alt_col.push(alt_row);
         }
@@ -1336,16 +1353,22 @@ fn view_rebuild_choices<'a>(
             .into();
     }
     let buttons = state.rebuild_choices().into_iter().map(|(rebuild, _)| {
-        let label = match rebuild {
-            Rebuild::Switch(FormatPreference::VariablePreferred) => "Switch to Variable…",
-            Rebuild::Switch(FormatPreference::StaticPreferred) => "Switch to Static…",
-            Rebuild::Again(_) => "Re-download…",
+        let (label, hint) = match rebuild {
+            Rebuild::Switch(FormatPreference::VariablePreferred) => (
+                "Switch to Variable…",
+                "Replace the files with one that has every weight in between",
+            ),
+            Rebuild::Switch(FormatPreference::StaticPreferred) => (
+                "Switch to Static…",
+                "Replace the file with one per style, for older apps",
+            ),
+            Rebuild::Again(_) => ("Re-download…", "Get the current version of these files"),
         };
-        label_btn(label, 11.0, text_primary(), 24.0)
+        let button = label_btn(label, 11.0, text_primary(), 24.0)
             .padding([0, 10])
             .on_press(Message::AskRebuild(rebuild))
-            .style(ghost_btn_style(false))
-            .into()
+            .style(ghost_btn_style(false));
+        tip(button, hint)
     });
     row(buttons).spacing(6).into()
 }

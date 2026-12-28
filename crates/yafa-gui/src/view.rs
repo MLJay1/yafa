@@ -6,7 +6,7 @@ use iced::widget::{
     stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
-use yafa_core::{IssueSeverity, LibraryProblem};
+use yafa_core::{GridLayout, IssueSeverity, LibraryProblem};
 use yafa_sources::ProviderKind;
 
 use crate::colors::{color_button, view_color_panel};
@@ -18,11 +18,14 @@ use crate::dialogs::{
 };
 use crate::filter_panel::{bar_chips, chip, view_filter_button, view_filter_panel};
 use crate::grid::view_grid;
-use crate::installs::{InstallJob, InstallStatus};
+use crate::installs::{InstallJob, InstallStatus, plural};
 use crate::library::describe_problem;
 use crate::overview::view_overview_modal;
 use crate::selection::view_selection_bar;
+use crate::settings::layout_hint;
 use crate::settings::view_settings_modal;
+use crate::shortcut_views::view_shortcuts;
+use crate::shortcuts::ShortcutAction;
 use crate::side_scroll::SideScroll;
 use crate::state::{
     AppState, CanvasTheme, MAX_FONT_SIZE_PX, MAX_INSTALL_LIST_HEIGHT, MIN_FONT_SIZE_PX, Message,
@@ -34,6 +37,7 @@ use crate::theme::{
     hairline_border, menu_entry_style, minimal_input_style, on_accent, text_muted, text_primary,
     transparent_btn_style, use_appearance, warn_amber,
 };
+use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
     OverviewPictures, Picture, dot, label_btn, slim_scrollable, small_btn, toggle_track,
     truncate_label,
@@ -215,6 +219,10 @@ fn view_workspace<'a>(
 
     if let Some(color_panel) = view_color_panel(state) {
         root_layers = root_layers.push(color_panel);
+    }
+
+    if state.show_shortcuts {
+        root_layers = root_layers.push(view_shortcuts(state));
     }
 
     if let Some(collision_modal) = view_collision_modal(state) {
@@ -617,27 +625,29 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     let library_count = state.local_families.len();
     let (system_count, _, _) = state.system_family_counts();
 
-    let nav_button = |label: &'static str, count: String, active: bool, message| {
-        let fg = if active { on_accent() } else { text_primary() };
-        let muted = if active { on_accent() } else { text_muted() };
-        let content = row![
-            text(label).size(13).color(fg).wrapping(Wrapping::None),
-            space::horizontal(),
-            text(count).size(11).color(muted).wrapping(Wrapping::None),
-        ]
-        .align_y(Alignment::Center);
-        let button = button(container(content).center_y(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fixed(38.0))
-            .padding([0, 14])
-            .on_press(message);
-        if active {
-            button.style(accent_btn_style())
-        } else {
-            button.style(ghost_btn_style(false))
-        }
-    };
-    let nav_item = |label: &'static str, count: usize, target: NavView| {
+    let nav_button =
+        |label: &'static str, count: String, active: bool, hint: &'static str, message| {
+            let fg = if active { on_accent() } else { text_primary() };
+            let muted = if active { on_accent() } else { text_muted() };
+            let content = row![
+                text(label).size(13).color(fg).wrapping(Wrapping::None),
+                space::horizontal(),
+                text(count).size(11).color(muted).wrapping(Wrapping::None),
+            ]
+            .align_y(Alignment::Center);
+            let button = button(container(content).center_y(Length::Fill))
+                .width(Length::Fill)
+                .height(Length::Fixed(38.0))
+                .padding([0, 14])
+                .on_press(message);
+            let button = if active {
+                button.style(accent_btn_style())
+            } else {
+                button.style(ghost_btn_style(false))
+            };
+            with_tooltip(button, hint, None, Side::Right)
+        };
+    let nav_item = |label: &'static str, count: usize, target: NavView, hint| {
         let count = if state.is_view_loading(target) {
             "…".to_string()
         } else {
@@ -646,12 +656,13 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         let active = state.active_view == target
             && !state.favorites_only
             && state.selected_collection.is_none();
-        nav_button(label, count, active, Message::SelectView(target))
+        nav_button(label, count, active, hint, Message::SelectView(target))
     };
     let fav_btn = nav_button(
         "Favorites",
         format!("★ {}", state.yafa_state.favorites.len()),
         state.favorites_only,
+        "Everything you marked with ★, installed or not",
         Message::ToggleFavoritesOnly,
     );
 
@@ -690,17 +701,22 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             .padding([6, 8])
             .width(Length::Fill)
             .style(minimal_input_style),
-        button(
-            text("+")
-                .size(13)
-                .color(text_primary())
-                .wrapping(Wrapping::None)
-        )
-        .on_press(Message::CreateCollection)
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(30.0))
-        .padding([5, 10])
-        .style(ghost_btn_style(false)),
+        with_tooltip(
+            button(
+                text("+")
+                    .size(13)
+                    .color(text_primary())
+                    .wrapping(Wrapping::None)
+            )
+            .on_press(Message::CreateCollection)
+            .width(Length::Fixed(32.0))
+            .height(Length::Fixed(30.0))
+            .padding([5, 10])
+            .style(ghost_btn_style(false)),
+            "Create a collection with this name",
+            None,
+            Side::Right,
+        ),
     ]
     .spacing(4)
     .align_y(Alignment::Center);
@@ -728,10 +744,30 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         ]
         .align_y(Alignment::Center),
         space::vertical().height(10),
-        nav_item("Browse Online", online_count, NavView::BrowseOnline),
-        nav_item("My Library", library_count, NavView::MyLibrary),
-        nav_item("Active", active_count, NavView::Active),
-        nav_item("System", system_count, NavView::System),
+        nav_item(
+            "Browse Online",
+            online_count,
+            NavView::BrowseOnline,
+            "Free fonts to preview and install"
+        ),
+        nav_item(
+            "My Library",
+            library_count,
+            NavView::MyLibrary,
+            "All fonts in your library folder"
+        ),
+        nav_item(
+            "Active",
+            active_count,
+            NavView::Active,
+            "Fonts from your library that other apps can use right now"
+        ),
+        nav_item(
+            "System",
+            system_count,
+            NavView::System,
+            "Fonts that were installed without yafa. They can't be switched off here."
+        ),
         fav_btn,
         space::vertical().height(14),
         // The bar gets its own space instead of covering the switches.
@@ -744,65 +780,85 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             .height(Length::Fixed(34.0))
             .clip(true),
         row![
-            button(
-                container(
-                    text("Import Fonts…")
-                        .size(12)
-                        .color(text_primary())
-                        .wrapping(Wrapping::None)
+            with_tooltip(
+                button(
+                    container(
+                        text("Import Fonts…")
+                            .size(12)
+                            .color(text_primary())
+                            .wrapping(Wrapping::None)
+                    )
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
                 )
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(36.0))
-            .padding([0, 8])
-            .on_press(Message::ImportFilesPressed)
-            .style(ghost_btn_style(false)),
-            label_btn("Folder…", 12.0, text_primary(), 36.0)
-                .on_press(Message::ImportFolderPressed)
+                .width(Length::Fill)
+                .height(Length::Fixed(36.0))
+                .padding([0, 8])
+                .on_press(Message::ImportFilesPressed)
                 .style(ghost_btn_style(false)),
+                "Copy font files or .zip archives into your library",
+                state.shortcut(ShortcutAction::ImportFonts),
+                Side::Right,
+            ),
+            with_tooltip(
+                label_btn("Folder…", 12.0, text_primary(), 36.0)
+                    .on_press(Message::ImportFolderPressed)
+                    .style(ghost_btn_style(false)),
+                "Import all fonts in a folder",
+                None,
+                Side::Right,
+            ),
         ]
         .spacing(6),
         row![
-            button(
-                container(
-                    text("Settings")
-                        .size(12)
-                        .color(text_primary())
-                        .wrapping(Wrapping::None)
+            with_tooltip(
+                button(
+                    container(
+                        text("Settings")
+                            .size(12)
+                            .color(text_primary())
+                            .wrapping(Wrapping::None)
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
                 )
                 .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(36.0))
-            .padding([0, 8])
-            .on_press(Message::ToggleSettings)
-            .style(ghost_btn_style(state.show_settings)),
-            button(
-                container(
-                    text(refresh_label)
-                        .size(12)
-                        .color(if state.is_syncing_catalog {
-                            accent()
-                        } else {
-                            text_primary()
-                        })
-                        .wrapping(Wrapping::None)
+                .height(Length::Fixed(36.0))
+                .padding([0, 8])
+                .on_press(Message::ToggleSettings)
+                .style(ghost_btn_style(state.show_settings)),
+                "Appearance, installing, font sources and shortcuts",
+                state.shortcut(ShortcutAction::OpenSettings),
+                Side::Right,
+            ),
+            with_tooltip(
+                button(
+                    container(
+                        text(refresh_label)
+                            .size(12)
+                            .color(if state.is_syncing_catalog {
+                                accent()
+                            } else {
+                                text_primary()
+                            })
+                            .wrapping(Wrapping::None)
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
                 )
                 .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(36.0))
-            .padding([0, 8])
-            .on_press(Message::RefreshCatalogPressed)
-            .style(ghost_btn_style(state.is_syncing_catalog)),
+                .height(Length::Fixed(36.0))
+                .padding([0, 8])
+                .on_press(Message::RefreshCatalogPressed)
+                .style(ghost_btn_style(state.is_syncing_catalog)),
+                "Load the newest online fonts and look for changes in your library and the system",
+                state.shortcut(ShortcutAction::RefreshCatalog),
+                Side::Right,
+            ),
         ]
         .spacing(6),
     ]
@@ -882,11 +938,23 @@ fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message>
             background: Some(Background::Color(bg_surface())),
             ..ghost_btn_style(false)(theme, status)
         });
-    let row = row.push(hover(
-        select,
-        container(delete)
+    let fonts = plural(total, "font");
+    let summary = format!("{name}: {fonts}, {local} installed, {active} active");
+    let row = row.push(with_tooltip(
+        hover(
+            select,
+            container(with_tooltip(
+                delete,
+                "Delete this collection. The fonts stay.",
+                None,
+                Side::Right,
+            ))
             .width(Length::Fill)
             .align_x(Alignment::End),
+        ),
+        summary,
+        None,
+        Side::Right,
     ));
     if local == 0 {
         // Nothing to activate, but the rows stay equally wide.
@@ -904,7 +972,13 @@ fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message>
         .padding(0)
         .on_press(set_active)
         .style(menu_entry_style(text_primary(), false));
-    row.push(switch).into()
+    let hint = if active < local {
+        "Activate all fonts in this collection"
+    } else {
+        "Deactivate all fonts in this collection"
+    };
+    row.push(with_tooltip(switch, hint, None, Side::Right))
+        .into()
 }
 
 const COLLECTION_ROW_HEIGHT: f32 = 30.0;
@@ -931,6 +1005,12 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .width(Length::Fill)
     .style(minimal_input_style);
 
+    let search_input = with_tooltip(
+        search_input,
+        "Search by name, maker, tag, style or note",
+        state.shortcut(ShortcutAction::FocusSearch),
+        Side::Below,
+    );
     let mut search_row = row![search_input]
         .spacing(4)
         .align_y(Alignment::Center)
@@ -979,10 +1059,18 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .padding(0)
     .on_press(Message::ToggleSearchExact)
     .style(choice_btn_style(exact_active));
+    let exact_btn = tip(
+        exact_btn,
+        if exact_active {
+            "Only exact matches. Click to forgive typos again."
+        } else {
+            "Forgives typos. Click to find only exact matches."
+        },
+    );
 
     let safe_active = state.commercial_safe_only;
     let safe_btn: Element<'a, Message> = if !state.license_filter_applies() {
-        container(
+        let label = container(
             text("All licenses")
                 .size(11)
                 .color(text_muted())
@@ -994,10 +1082,10 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             background: Some(Background::Color(bg_base())),
             border: hairline_border(hairline()),
             ..Default::default()
-        })
-        .into()
+        });
+        tip(label, "Fonts you already have are always listed")
     } else {
-        button(
+        let button = button(
             container(
                 text(if safe_active {
                     "Commercial-safe"
@@ -1021,8 +1109,15 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         .height(Length::Fixed(32.0))
         .padding(0)
         .on_press(Message::ToggleCommercialSafe)
-        .style(ghost_btn_style(false))
-        .into()
+        .style(ghost_btn_style(false));
+        tip(
+            button,
+            if safe_active {
+                "Hides fonts for personal use only. Click to show all licenses."
+            } else {
+                "Includes fonts for personal use only. Click to hide them."
+            },
+        )
     };
 
     let size_control = row![
@@ -1031,14 +1126,17 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             .color(text_primary())
             .wrapping(Wrapping::None)
             .width(42),
-        slider(
-            MIN_FONT_SIZE_PX..=MAX_FONT_SIZE_PX,
-            state.font_size_px,
-            Message::FontSizeChanged
-        )
-        .step(1.0_f32)
-        .width(150)
-        .style(accent_slider_style),
+        tip(
+            slider(
+                MIN_FONT_SIZE_PX..=MAX_FONT_SIZE_PX,
+                state.font_size_px,
+                Message::FontSizeChanged
+            )
+            .step(1.0_f32)
+            .width(150)
+            .style(accent_slider_style),
+            "Size of the previews"
+        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1090,66 +1188,35 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         );
     }
 
-    let preset_btn = |label: &'static str, target: SamplePreset| {
+    let preset_btn = |label: &'static str, target: SamplePreset, hint: &'static str| {
         let active = state.sample_preset == target;
-        button(
-            container(
-                text(label)
-                    .size(11)
-                    .color(if active { on_accent() } else { text_muted() })
-                    .wrapping(Wrapping::None),
-            )
-            .center_y(Length::Fill),
-        )
-        .height(Length::Fixed(28.0))
-        .padding([0, 10])
-        .on_press(Message::SelectSamplePreset(target))
-        .style(choice_btn_style(active))
+        let color = if active { on_accent() } else { text_muted() };
+        let button = label_btn(label, 11.0, color, 28.0)
+            .padding([0, 10])
+            .on_press(Message::SelectSamplePreset(target))
+            .style(choice_btn_style(active));
+        tip(button, hint)
     };
 
-    let compact_active = state.compact_list;
-    let compact_btn = button(
-        container(
-            text("List")
-                .size(11)
-                .color(if compact_active {
-                    on_accent()
-                } else {
-                    text_muted()
-                })
-                .wrapping(Wrapping::None),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill),
-    )
-    .width(Length::Fixed(46.0))
-    .height(Length::Fixed(28.0))
-    .padding(0)
-    .on_press(Message::SetCompactList(true))
-    .style(choice_btn_style(compact_active));
-
-    let col_btn = |n: u8| {
-        let active = !state.compact_list && state.grid_columns == n;
-        button(
-            container(
-                text(format!("{n} col"))
-                    .size(11)
-                    .color(if active { on_accent() } else { text_muted() })
-                    .wrapping(Wrapping::None),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-        )
-        .width(Length::Fixed(46.0))
-        .height(Length::Fixed(28.0))
-        .padding(0)
-        .on_press(Message::SetGridColumns(n))
-        .style(choice_btn_style(active))
-    };
+    let layouts = GridLayout::ALL.map(|layout| {
+        let active = state.layout() == layout;
+        let color = if active { on_accent() } else { text_muted() };
+        let label = text(layout.label())
+            .size(11)
+            .color(color)
+            .wrapping(Wrapping::None);
+        let button = button(container(label).center(Length::Fill))
+            .width(Length::Fixed(46.0))
+            .height(Length::Fixed(28.0))
+            .padding(0)
+            .on_press(Message::SetLayout(layout))
+            .style(choice_btn_style(active));
+        // The keys switch between the list and columns.
+        let shortcut = layout
+            .is_list()
+            .then(|| state.shortcut(ShortcutAction::ToggleList));
+        with_tooltip(button, layout_hint(layout), shortcut.flatten(), Side::Below)
+    });
 
     let (canvas_icon, canvas_name) = match state.canvas_theme {
         _ if state.has_preview_colors() => ("⇄", "Swap"),
@@ -1180,6 +1247,16 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .padding(0)
     .on_press(Message::ToggleCanvasTheme)
     .style(ghost_btn_style(false));
+    let canvas_btn = with_tooltip(
+        canvas_btn,
+        if state.has_preview_colors() {
+            "Swap the colors of text and background in previews"
+        } else {
+            "Previews on a dark or light background"
+        },
+        state.shortcut(ShortcutAction::ToggleCanvasTheme),
+        Side::Below,
+    );
 
     let reset_btn = button(
         container(
@@ -1194,17 +1271,33 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .padding([0, 10])
     .on_press(Message::ResetFilters)
     .style(transparent_btn_style());
+    let reset_btn = tip(
+        reset_btn,
+        "Clear the search, all filters, your text and the size",
+    );
 
     let row2 = container(
         row![
             sample_row,
             row![
-                preset_btn("Names", SamplePreset::Names),
-                preset_btn("Headline", SamplePreset::Headline),
-                preset_btn("Pangram", SamplePreset::Pangram),
+                preset_btn(
+                    "Names",
+                    SamplePreset::Names,
+                    "Show every font with its own name"
+                ),
+                preset_btn(
+                    "Headline",
+                    SamplePreset::Headline,
+                    "Show every font with a short headline"
+                ),
+                preset_btn(
+                    "Pangram",
+                    SamplePreset::Pangram,
+                    "Show a sentence with every letter from A to Z"
+                ),
             ]
             .spacing(4),
-            row![compact_btn, col_btn(1), col_btn(2), col_btn(3)].spacing(4),
+            row(layouts).spacing(4),
             row![canvas_btn, color_button(state)].spacing(4),
             reset_btn,
         ]
@@ -1220,6 +1313,22 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     });
 
     column![row1, row2].width(Length::Fill).into()
+}
+
+fn sort_hint(order: SortOrder, is_active: bool, is_reversed: bool) -> &'static str {
+    match order {
+        SortOrder::Popular if is_reversed => "Least popular first. Click for the most popular.",
+        SortOrder::Popular if is_active => "Most popular first. Click for the least popular.",
+        SortOrder::Popular | SortOrder::LeastPopular => "Most popular first",
+        SortOrder::Recent => "Newest first",
+        SortOrder::Oldest => "Oldest first",
+        SortOrder::Alphabetical if is_reversed => "By name from Z to A. Click for A to Z.",
+        SortOrder::Alphabetical if is_active => "By name from A to Z. Click for Z to A.",
+        SortOrder::Alphabetical | SortOrder::ReverseAlphabetical => "By name from A to Z",
+        SortOrder::MostStyles => "Families with the most styles first",
+        SortOrder::Random if is_active => "Click to shuffle again",
+        SortOrder::Random => "In random order, to discover something new",
+    }
 }
 
 fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
@@ -1263,7 +1372,13 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
             ),
         ] {
             let active = state.system_origin_filter == filter;
-            chips = chips.push(chip(label, active, Message::SetSystemOriginFilter(filter)));
+            let hint = match filter {
+                SystemOriginFilter::All => "All fonts on this computer",
+                SystemOriginFilter::UserInstalled => "Added by you or by other programs",
+                SystemOriginFilter::OsBundled => "Came with the operating system",
+            };
+            let chip = chip(label, active, Message::SetSystemOriginFilter(filter));
+            chips = chips.push(tip(chip, hint));
         }
         chips = chips.push(space::horizontal().width(8));
     }
@@ -1273,21 +1388,20 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     let mut sort_row = row![].spacing(4).align_y(Alignment::Center);
     if !state.compare_items.is_empty() {
         sort_row = sort_row
-            .push(
-                button(
-                    container(
-                        text(format!("⇄ Compare ({})", state.compare_items.len()))
-                            .size(11)
-                            .color(on_accent())
-                            .wrapping(Wrapping::None),
-                    )
-                    .center_y(Length::Fill),
+            .push(with_tooltip(
+                label_btn(
+                    format!("⇄ Compare ({})", state.compare_items.len()),
+                    11.0,
+                    on_accent(),
+                    24.0,
                 )
-                .height(Length::Fixed(24.0))
                 .padding([0, 10])
                 .on_press(Message::OpenCompareModal)
                 .style(accent_btn_style()),
-            )
+                "See the fonts you marked with ⇄ side by side",
+                state.shortcut(ShortcutAction::OpenCompare),
+                Side::Below,
+            ))
             .push(space::horizontal().width(8));
     }
     sort_row = sort_row.push(
@@ -1297,13 +1411,12 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
             .wrapping(Wrapping::None),
     );
     for &order in SortOrder::ALL {
-        let is_alpha_group = order == SortOrder::Alphabetical;
-        let active = state.sort_order == order
-            || (is_alpha_group && state.sort_order == SortOrder::ReverseAlphabetical);
+        let is_reversed = state.sort_order != order && state.sort_order == order.reversed();
+        let active = state.sort_order == order || is_reversed;
         let label = if order == SortOrder::Random && active {
             "Random ↻"
-        } else if is_alpha_group && state.sort_order == SortOrder::ReverseAlphabetical {
-            "Z–A"
+        } else if is_reversed {
+            state.sort_order.label()
         } else {
             order.label()
         };
@@ -1320,13 +1433,14 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
         .padding([2, 6])
         .on_press(Message::SetSortOrder(order))
         .style(transparent_btn_style());
-        if order == SortOrder::Random {
+        // Wide enough for both labels, so that nothing moves with a click.
+        if matches!(order, SortOrder::Random | SortOrder::Popular) {
             btn = btn.width(Length::Fixed(68.0));
         }
-        sort_row = sort_row.push(btn);
+        sort_row = sort_row.push(tip(btn, sort_hint(order, active, is_reversed)));
     }
 
-    sort_row = sort_row.push(
+    sort_row = sort_row.push(tip(
         button(
             container(
                 text("↑")
@@ -1348,7 +1462,8 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
         .padding(0)
         .on_press(Message::ScrollToTop)
         .style(ghost_btn_style(false)),
-    );
+        "Back to the first font",
+    ));
 
     container(
         row![

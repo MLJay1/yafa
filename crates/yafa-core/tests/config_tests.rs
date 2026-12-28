@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use tempfile::TempDir;
 use yafa_core::{
     ActiveSelection, AppConfig, AppIcon, AppTheme, Appearance, FamilyManifest, FormatPreference,
-    LicenseKind, WindowGeometry, YafaState, parse_hex_color,
+    GridLayout, LicenseKind, ViewLayouts, WindowGeometry, YafaState, parse_hex_color,
 };
 
 #[test]
@@ -15,6 +15,7 @@ fn app_config_round_trip() {
         library_path: tmp.path().join("YafaFonts"),
         window: None,
         appearance: Default::default(),
+        layouts: Default::default(),
     };
     cfg.save(&cfg_path).expect("save config");
 
@@ -29,8 +30,10 @@ fn app_config_round_trip() {
             height: 800,
             x: Some(120),
             y: Some(-40),
+            maximized: false,
         }),
         appearance: Default::default(),
+        layouts: Default::default(),
     };
     updated.save(&cfg_path).expect("overwrite config");
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), updated);
@@ -68,8 +71,10 @@ fn app_config_backward_compat_and_window_geometry_round_trip() {
             height: 700,
             x: None,
             y: None,
+            maximized: false,
         }),
         appearance: Default::default(),
+        layouts: Default::default(),
     };
     no_pos.save(&cfg_path).unwrap();
     let serialized_no_pos = std::fs::read_to_string(&cfg_path).unwrap();
@@ -85,8 +90,10 @@ fn app_config_backward_compat_and_window_geometry_round_trip() {
             height: 900,
             x: Some(0),
             y: Some(64),
+            maximized: false,
         }),
         appearance: Default::default(),
+        layouts: Default::default(),
     };
     with_pos.save(&cfg_path).unwrap();
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), with_pos);
@@ -405,6 +412,7 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
             contrast: 45,
             icon: AppIcon::DarkTile,
         },
+        layouts: Default::default(),
     };
     cfg.save(&cfg_path).unwrap();
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
@@ -418,6 +426,72 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
     cfg.appearance.theme = AppTheme::Obsidian;
     cfg.appearance.icon = AppIcon::Tile;
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
+}
+
+#[test]
+fn layouts_are_kept_and_an_unknown_one_does_no_harm() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+    let views = [
+        ("my_library", GridLayout::List),
+        ("system", GridLayout::OneColumn),
+    ];
+    let views = views.map(|(view, layout)| (view.to_string(), layout));
+    let mut cfg = AppConfig {
+        library_path: tmp.path().join("YafaFonts"),
+        window: None,
+        appearance: Appearance::default(),
+        layouts: ViewLayouts {
+            default: GridLayout::ThreeColumns,
+            views: views.into(),
+        },
+    };
+    cfg.save(&cfg_path).unwrap();
+    assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
+    assert_eq!(cfg.layouts.of("my_library"), GridLayout::List);
+    assert_eq!(cfg.layouts.of("active"), GridLayout::ThreeColumns);
+
+    let newer = std::fs::read_to_string(&cfg_path).unwrap();
+    std::fs::write(&cfg_path, newer.replace("one_column", "masonry")).unwrap();
+    let views = &mut cfg.layouts.views;
+    views.insert("system".into(), GridLayout::TwoColumns);
+    assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
+}
+
+#[test]
+fn a_maximized_window_saved_by_an_older_version_is_recognized() {
+    let old = |x, y| WindowGeometry {
+        width: 1536,
+        height: 889,
+        x: Some(x),
+        y: Some(y),
+        maximized: false,
+    };
+    let repaired = old(-7, -7).repaired();
+    assert!(repaired.maximized);
+    assert_eq!((repaired.width, repaired.x), (1320, None));
+    // Beside the left edge, at the top, or on a screen above the main one.
+    for normal in [old(-7, 40), old(0, 0), old(100, -900)] {
+        assert_eq!(normal.repaired(), normal);
+    }
+}
+
+#[test]
+fn shortcuts_are_merged_and_what_is_no_text_is_left_out() {
+    let file = "[preferences.shortcuts]\nundo = \"Ctrl+U\"\nselect_all = 5\n";
+    let mut state: YafaState = toml::from_str(file).unwrap();
+    assert_eq!(state.preferences.shortcuts.len(), 1);
+    assert_eq!(state.preferences.shortcuts["undo"], "Ctrl+U");
+
+    // An edit on this computer keeps the shortcut that another one has changed.
+    let before = YafaState::default();
+    let mut after = before.clone();
+    let shortcuts = &mut after.preferences.shortcuts;
+    shortcuts.insert("focus_search".into(), "Ctrl+K".into());
+    state.apply_edit(&before, &after);
+    assert_eq!(state.preferences.shortcuts.len(), 2);
+    state.apply_edit(&after, &before);
+    assert_eq!(state.preferences.shortcuts.len(), 1);
 }
 
 #[test]

@@ -14,8 +14,8 @@ use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
     AppConfig, AppIcon, Appearance, CacheDb, CollisionPolicy, FormatPreference, InstallFamily,
-    NerdFontVariant, YafaPaths, YafaState, default_config_file, default_library_root,
-    export_families_zip, open_library_state,
+    NerdFontVariant, ViewLayouts, WindowGeometry, YafaPaths, YafaState, default_config_file,
+    default_library_root, export_families_zip, open_library_state,
 };
 use yafa_os::{
     OsFontManager, PlatformFontManager, move_to_trash, open_web_url, reveal_in_file_manager,
@@ -42,6 +42,7 @@ use crate::library::{
     save_family_details, set_family_source, uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
+use crate::shortcuts::KeyPress;
 use crate::state::{
     AppEffect, AppState, CanvasTheme, CatalogSyncResult, GlyphTile, LibrarySnapshot, Message,
     PreviewFont, ProviderFailure, RenderedText, Screen, SpecimenBitmap, SyncScope, apply_message,
@@ -84,6 +85,7 @@ pub struct YafaApp {
     watch: Arc<Mutex<WatchState>>,
     window_save_seq: Arc<AtomicU64>,
     appearance_save_seq: Arc<AtomicU64>,
+    layouts_save_seq: Arc<AtomicU64>,
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
@@ -124,10 +126,13 @@ impl YafaApp {
         let (state, init_effects) = if let Some(cfg) = loaded_cfg {
             let paths = resolve_paths(&cfg);
             let mut state = AppState::workspace(paths.clone());
-            state.window_geometry = cfg.window;
+            let window = cfg.window.map(WindowGeometry::repaired);
+            state.window_geometry = window;
+            state.remembered_window = window;
             state.appearance = cfg.appearance;
+            state.layouts = cfg.layouts;
             state.canvas_theme = CanvasTheme::matching(cfg.appearance.theme);
-            if let Some(geom) = cfg.window {
+            if let Some(geom) = window {
                 state.viewport_height = (geom.height as f32 - 140.0).max(320.0);
             }
             state.library_loading = true;
@@ -167,6 +172,7 @@ impl YafaApp {
             watch: Arc::default(),
             window_save_seq: Arc::new(AtomicU64::new(0)),
             appearance_save_seq: Arc::new(AtomicU64::new(0)),
+            layouts_save_seq: Arc::new(AtomicU64::new(0)),
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
@@ -206,64 +212,24 @@ impl YafaApp {
             Event::Window(window::Event::Unfocused) => {
                 Some(Message::ModifiersChanged(keyboard::Modifiers::empty()))
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
-                match key.as_ref() {
-                    keyboard::Key::Named(keyboard::key::Named::Escape) => {
-                        Some(Message::EscapePressed)
-                    }
-                    keyboard::Key::Character("f" | "F") if modifiers.command() => {
-                        Some(Message::FocusSearchShortcut)
-                    }
-                    keyboard::Key::Character("a" | "A")
-                        if modifiers.command() && status == event::Status::Ignored =>
-                    {
-                        Some(Message::SelectAllCards)
-                    }
-                    // A text field doesn't say that it has used this key, see
-                    // `AppEffect::UndoUnlessTyping`.
-                    keyboard::Key::Character("z" | "Z")
-                        if modifiers.command() && !modifiers.shift() && !modifiers.alt() =>
-                    {
-                        Some(Message::UndoPressed)
-                    }
-                    keyboard::Key::Named(keyboard::key::Named::Delete)
-                        if status == event::Status::Ignored =>
-                    {
-                        Some(Message::DeletePressed)
-                    }
-                    // Grid navigation only fires when no text input consumed the key.
-                    keyboard::Key::Named(keyboard::key::Named::ArrowLeft)
-                        if status == event::Status::Ignored =>
-                    {
-                        Some(Message::FocusMove { dx: -1, dy: 0 })
-                    }
-                    keyboard::Key::Named(keyboard::key::Named::ArrowRight)
-                        if status == event::Status::Ignored =>
-                    {
-                        Some(Message::FocusMove { dx: 1, dy: 0 })
-                    }
-                    keyboard::Key::Named(keyboard::key::Named::ArrowUp)
-                        if status == event::Status::Ignored =>
-                    {
-                        Some(Message::FocusMove { dx: 0, dy: -1 })
-                    }
-                    keyboard::Key::Named(keyboard::key::Named::ArrowDown)
-                        if status == event::Status::Ignored =>
-                    {
-                        Some(Message::FocusMove { dx: 0, dy: 1 })
-                    }
-                    keyboard::Key::Named(keyboard::key::Named::Enter)
-                        if status == event::Status::Ignored =>
-                    {
-                        Some(Message::FocusOpenSelected)
-                    }
-                    keyboard::Key::Named(keyboard::key::Named::Space)
-                        if status == event::Status::Ignored =>
-                    {
-                        Some(Message::FocusToggleActive)
-                    }
-                    _ => None,
-                }
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                physical_key,
+                modifiers,
+                ..
+            }) => {
+                // What a text field has used is none of our business. Escape also closes things
+                // around it.
+                let is_escape = key == keyboard::Key::Named(keyboard::key::Named::Escape);
+                (status == event::Status::Ignored || is_escape).then(|| {
+                    Message::KeyPressed(KeyPress {
+                        key,
+                        modified_key,
+                        physical_key,
+                        modifiers,
+                    })
+                })
             }
             Event::Window(window::Event::Opened { .. }) => Some(Message::WindowOpened(window_id)),
             Event::Window(window::Event::Rescaled(scale)) => {
@@ -1173,10 +1139,19 @@ impl YafaApp {
             AppEffect::SaveWindowGeometry(geom) => {
                 save_config_soon(&self.window_save_seq, move |cfg| cfg.window = Some(geom))
             }
+            AppEffect::CheckMaximized => match self.window {
+                Some(id) => {
+                    window::is_maximized(id).map(|maximized| Message::WindowPlaced { maximized })
+                }
+                None => Task::none(),
+            },
             AppEffect::SaveAppearance(appearance) => {
                 save_config_soon(&self.appearance_save_seq, move |cfg| {
                     cfg.appearance = appearance;
                 })
+            }
+            AppEffect::SaveLayouts(layouts) => {
+                save_config_soon(&self.layouts_save_seq, move |cfg| cfg.layouts = layouts)
             }
             AppEffect::ShowIcon(icon) => match self.window {
                 Some(id) => show_icon(id, icon),
@@ -1202,6 +1177,7 @@ impl YafaApp {
                     None => Message::UndoLast,
                 })
             }
+            AppEffect::Unfocus => operate(focusable::unfocus::<()>()).discard(),
             AppEffect::FocusSearchInput => operation::focus(self.search_input_id.clone()),
             AppEffect::FocusCardPreviewInput => focus_and_select(&self.card_preview_input_id),
             AppEffect::FocusRenameInput => focus_and_select(&RENAME_INPUT_ID),
@@ -2076,6 +2052,7 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
         library_path: root,
         window: None,
         appearance: Appearance::default(),
+        layouts: ViewLayouts::default(),
     };
 
     let paths = resolve_paths(&cfg);
@@ -2105,17 +2082,18 @@ fn persist_library_root_if_changed(root: &Path) {
         return;
     };
     let _guard = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
-    let existing = AppConfig::load(&cfg_path).ok();
-    if existing
-        .as_ref()
-        .is_some_and(|cfg| cfg.library_path == root)
-    {
-        return;
-    }
-    let cfg = AppConfig {
-        library_path: root.to_path_buf(),
-        window: existing.as_ref().and_then(|cfg| cfg.window),
-        appearance: existing.map(|cfg| cfg.appearance).unwrap_or_default(),
+    let cfg = match AppConfig::load(&cfg_path) {
+        Ok(existing) if existing.library_path == root => return,
+        Ok(existing) => AppConfig {
+            library_path: root.to_path_buf(),
+            ..existing
+        },
+        Err(_) => AppConfig {
+            library_path: root.to_path_buf(),
+            window: None,
+            appearance: Appearance::default(),
+            layouts: ViewLayouts::default(),
+        },
     };
     let _ = cfg.save(&cfg_path);
 }

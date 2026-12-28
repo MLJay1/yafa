@@ -7,7 +7,7 @@ use iced::widget::text_editor;
 use iced::{Point, keyboard, window};
 use yafa_core::{
     AppIcon, AppTheme, Appearance, CollisionPolicy, ExportReport, FamilyDetails, FormatPreference,
-    LicenseKind, NerdFontVariant, PreviewAlignment, WindowGeometry,
+    GridLayout, LicenseKind, NerdFontVariant, PreviewAlignment, ViewLayouts, WindowGeometry,
 };
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
@@ -15,14 +15,15 @@ use yafa_sources::{CacheStats, DownloadProgress, FontSourceOffer, MergedCatalogF
 
 use super::{
     CatalogSyncResult, CompareChange, DetailsField, GlyphTile, LibrarySnapshot, NavView,
-    OverviewMode, PendingCollision, PreviewFont, PreviewInk, RenderedText, SamplePreset, SortOrder,
-    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
+    OverviewMode, PendingCollision, PreviewFont, PreviewInk, RenderedText, SamplePreset,
+    SettingsPage, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
 };
 use crate::copy::CopyKind;
 use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
 use crate::library::{Rebuild, Recovery, UninstallReport};
 use crate::selection::BatchAction;
+use crate::shortcuts::{KeyCombo, KeyPress, ShortcutAction};
 
 /// Messages processed by the pure `apply_message` reducer.
 #[derive(Debug, Clone)]
@@ -80,17 +81,40 @@ pub enum Message {
     SetContrast(u8),
     SetIcon(AppIcon),
     SetSortOrder(SortOrder),
-    SetGridColumns(u8),
-    SetCompactList(bool),
+    /// How the fonts of the current view are arranged.
+    SetLayout(GridLayout),
+    ToggleList,
+    /// For views in which no other layout was chosen.
+    SetDefaultLayout(GridLayout),
+    /// Forget the layouts chosen in single views.
+    UseDefaultLayoutEverywhere,
     ResetFilters,
     ScrollToTop,
     ToggleSettings,
+    ShowSettingsPage(SettingsPage),
+    /// The overview of all shortcuts.
+    ToggleShortcuts,
+    /// Opens the page of the settings where they can be changed.
+    EditShortcuts,
+    /// Waits for the new keys.
+    EditShortcut(ShortcutAction),
+    /// `None` for a key that can't be a shortcut.
+    ShortcutTyped(Option<KeyCombo>),
+    CancelShortcutEdit,
+    ResolveShortcutConflict {
+        /// Whether the other action gets the old shortcut instead of none.
+        swap: bool,
+    },
+    ResetShortcut(ShortcutAction),
+    ResetAllShortcuts,
     ToggleActivateOnInstall,
     SetFormatPreference(FormatPreference),
     ToggleNerdFontExtra(NerdFontVariant),
     ToggleProvider(String),
     CardHoverEnter(String),
     CardHoverExit(String),
+    /// A key that no text field has used, or Escape. What it does is up to the shortcuts.
+    KeyPressed(KeyPress),
     EscapePressed,
     FocusSearchShortcut,
     FocusMove {
@@ -103,7 +127,7 @@ pub enum Message {
     ToastExpired(ToastNotice),
     /// The button in the toast.
     TriggerUndo,
-    /// Ctrl+Z, which belongs to a text field if one is being used.
+    /// The shortcut for undo, which belongs to a text field if one is being used.
     UndoPressed,
     /// Take back what was done last.
     UndoLast,
@@ -161,6 +185,10 @@ pub enum Message {
     WindowMoved {
         x: i32,
         y: i32,
+    },
+    /// Whether the window is maximized after it was moved or resized.
+    WindowPlaced {
+        maximized: bool,
     },
     WindowOpened(window::Id),
     /// How many pixels the display shows per unit of length.
@@ -393,6 +421,10 @@ impl Message {
                 | Self::SaveDetails
                 | Self::AskRebuild(_)
                 | Self::SetPreviewCacheCapMb(_)
+                | Self::ShortcutTyped(Some(_))
+                | Self::ResolveShortcutConflict { .. }
+                | Self::ResetShortcut(_)
+                | Self::ResetAllShortcuts
                 | Self::ForgetMissingFonts
                 | Self::AcceptConfirm
                 | Self::FileDropped(_)
@@ -409,20 +441,6 @@ impl Message {
             Self::MenuChosen(chosen) => chosen.changes_library(),
             _ => false,
         }
-    }
-
-    /// Keys that act on the fonts in the grid.
-    pub(super) fn is_grid_shortcut(&self) -> bool {
-        matches!(
-            self,
-            Self::FocusMove { .. }
-                | Self::FocusOpenSelected
-                | Self::FocusToggleActive
-                | Self::SelectAllCards
-                | Self::DeletePressed
-                | Self::UndoPressed
-                | Self::FocusSearchShortcut
-        )
     }
 }
 
@@ -565,11 +583,16 @@ pub enum AppEffect {
         policy: CollisionPolicy,
     },
     SaveWindowGeometry(WindowGeometry),
+    /// Send [`Message::WindowPlaced`].
+    CheckMaximized,
     SaveAppearance(Appearance),
+    SaveLayouts(ViewLayouts),
     /// In the title bar and the taskbar.
     ShowIcon(AppIcon),
     ScrollToTop,
     ScrollToY(f32),
+    /// Takes the keyboard from a text field that is now behind a dialog.
+    Unfocus,
     FocusSearchInput,
     FocusCardPreviewInput,
     FocusRenameInput,

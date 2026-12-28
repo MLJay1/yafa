@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use yafa_core::normalize_tag;
+use yafa_core::{GridLayout, ViewLayouts, normalize_tag};
 
 use super::{
     AppEffect, AppState, DEFAULT_FONT_SIZE_PX, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, NavView,
@@ -242,12 +242,11 @@ impl AppState {
     }
 
     pub(super) fn set_sort_order(&mut self, order: SortOrder, effects: &mut Vec<AppEffect>) {
-        let effective =
-            if order == SortOrder::Alphabetical && self.sort_order == SortOrder::Alphabetical {
-                SortOrder::ReverseAlphabetical
-            } else {
-                order
-            };
+        let effective = if order == self.sort_order {
+            order.reversed()
+        } else {
+            order
+        };
         if effective == SortOrder::Random {
             self.random_seed = self
                 .random_seed
@@ -262,22 +261,53 @@ impl AppState {
         effects.extend(self.schedule_visible_renders());
     }
 
-    pub(super) fn set_grid_columns(&mut self, cols: u8, effects: &mut Vec<AppEffect>) {
-        self.compact_list = false;
-        self.grid_columns = cols.clamp(1, 3);
-        self.bump_render_epoch();
-        effects.extend(self.schedule_visible_renders());
-        effects.extend(self.active_preview_render_effect());
+    /// What the layout of the current view is stored as.
+    fn layout_key(&self) -> &'static str {
+        if self.selected_collection.is_some() {
+            return "collections";
+        }
+        if self.favorites_only {
+            return "favorites";
+        }
+        match self.active_view {
+            NavView::BrowseOnline => "browse_online",
+            NavView::MyLibrary => "my_library",
+            NavView::Active => "active",
+            NavView::System => "system",
+        }
     }
 
-    pub(super) fn set_compact_list(&mut self, enabled: bool, effects: &mut Vec<AppEffect>) {
-        if self.compact_list != enabled {
-            self.compact_list = enabled;
-            self.scroll_offset_y = 0.0;
-            self.bump_render_epoch();
-            effects.push(AppEffect::ScrollToTop);
+    /// How the fonts of the current view are arranged. All collections have the same layout.
+    pub fn layout(&self) -> GridLayout {
+        self.layouts.of(self.layout_key())
+    }
+
+    pub(super) fn set_layout(&mut self, layout: GridLayout, effects: &mut Vec<AppEffect>) {
+        let key = self.layout_key().to_string();
+        let mut layouts = self.layouts.clone();
+        layouts.views.insert(key, layout);
+        self.set_layouts(layouts, effects);
+    }
+
+    /// Changes to the list, or back to the columns from before.
+    pub(super) fn toggle_list(&mut self, effects: &mut Vec<AppEffect>) {
+        let layout = if !self.layout().is_list() {
+            GridLayout::List
+        } else if let Some(columns) = self.last_columns {
+            columns
+        } else if self.layouts.default.is_list() {
+            GridLayout::TwoColumns
+        } else {
+            self.layouts.default
+        };
+        self.set_layout(layout, effects);
+    }
+
+    pub(super) fn set_layouts(&mut self, layouts: ViewLayouts, effects: &mut Vec<AppEffect>) {
+        if self.layouts != layouts {
+            self.layouts = layouts;
+            effects.push(AppEffect::SaveLayouts(self.layouts.clone()));
             effects.extend(self.schedule_visible_renders());
-            effects.extend(self.active_preview_render_effect());
         }
     }
 

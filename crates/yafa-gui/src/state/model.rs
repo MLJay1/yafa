@@ -143,6 +143,7 @@ impl CanvasTheme {
 pub enum SortOrder {
     #[default]
     Popular,
+    LeastPopular,
     Recent,
     Oldest,
     Alphabetical,
@@ -164,6 +165,7 @@ impl SortOrder {
     pub fn label(self) -> &'static str {
         match self {
             Self::Popular => "Popular",
+            Self::LeastPopular => "Popular ↑",
             Self::Recent => "New",
             Self::Oldest => "Old",
             Self::Alphabetical => "A–Z",
@@ -172,6 +174,22 @@ impl SortOrder {
             Self::Random => "Random",
         }
     }
+
+    /// What a click on the order that is in use already changes it to.
+    pub fn reversed(self) -> Self {
+        match self {
+            Self::Popular => Self::LeastPopular,
+            Self::Alphabetical => Self::ReverseAlphabetical,
+            order => order,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsPage {
+    #[default]
+    General,
+    Shortcuts,
 }
 
 /// Quick sample-text preset modes inspired by Fontshare.

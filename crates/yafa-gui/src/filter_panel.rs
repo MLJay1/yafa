@@ -10,6 +10,7 @@ use crate::state::{AppState, Message};
 use crate::theme::{
     accent, choice_btn_style, floating_style, ghost_btn_style, on_accent, text_muted, text_primary,
 };
+use crate::tooltip::tip;
 use crate::widgets::{label_btn, section_divider, slim_scrollable};
 
 const CHIP_HEIGHT: f32 = 24.0;
@@ -37,11 +38,14 @@ pub(crate) fn view_filter_button(state: &AppState) -> Element<'_, Message> {
         "Filters & Tags ▾".to_string()
     };
     let color = if count > 0 { accent() } else { text_primary() };
-    label_btn(label, 11.0, color, CHIP_HEIGHT)
+    let button = label_btn(label, 11.0, color, CHIP_HEIGHT)
         .padding([0, 10])
         .on_press(Message::ToggleFilterPanel)
-        .style(ghost_btn_style(state.show_filters || count > 0))
-        .into()
+        .style(ghost_btn_style(state.show_filters || count > 0));
+    tip(
+        button,
+        "Narrow down by category, mood, language, source and more",
+    )
 }
 
 /// The filters in use, or the most common ones to start with.
@@ -93,9 +97,9 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
     let options = &state.filter_options;
     let filters = &state.filters;
 
-    let mode = |label: &'static str, match_any: bool| {
+    let mode = |label: &'static str, match_any: bool, hint: &'static str| {
         let is_on = filters.match_any == match_any;
-        chip(label, is_on, Message::SetMatchAny(match_any))
+        tip(chip(label, is_on, Message::SetMatchAny(match_any)), hint)
     };
     let clear = |label: &'static str, is_useful: bool, message| {
         let color = if is_useful {
@@ -112,8 +116,8 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
         text("Filters & Tags").size(15).color(text_primary()),
         space::horizontal(),
         muted("Match tags and scripts"),
-        mode("All (AND)", false),
-        mode("Any (OR)", true),
+        mode("All (AND)", false, "Only fonts with everything you choose"),
+        mode("Any (OR)", true, "Fonts with at least one of your choices"),
         space::horizontal().width(8),
         clear("Clear Tags", !filters.tags.is_empty(), Message::ClearTags),
         clear("✕", true, Message::ToggleFilterPanel),

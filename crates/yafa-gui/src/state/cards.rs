@@ -91,8 +91,13 @@ impl AppState {
             // Blocking collision modal requires an explicit decision; do not leak Escape behind it.
         } else if self.color_panel.is_some() {
             self.color_panel = None;
+        } else if self.show_shortcuts {
+            self.show_shortcuts = false;
         } else if self.show_settings {
-            self.show_settings = false;
+            // First only what is being changed there.
+            if self.shortcut_edit.take().is_none() {
+                self.show_settings = false;
+            }
         } else if self.show_compare {
             self.show_compare = false;
         } else if let Some(drawer) = &mut self.drawer

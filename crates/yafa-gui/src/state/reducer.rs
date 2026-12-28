@@ -1,10 +1,11 @@
 //! Decides what each message changes. This never touches files, the network or the screen:
 //! whatever has to be done is returned as a list of effects.
 
-use yafa_core::Appearance;
+use yafa_core::{Appearance, ViewLayouts};
 
 use super::{
-    AppEffect, AppState, GLYPHS_PER_PAGE, LoadStatus, Message, Screen, ToastNotice, code_point,
+    AppEffect, AppState, GLYPHS_PER_PAGE, LoadStatus, Message, Screen, SettingsPage, ToastNotice,
+    code_point,
 };
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
@@ -16,13 +17,24 @@ use crate::selection::{ConfirmAction, favorite_label};
 /// While the library is loading or needs attention, `yafa_state` does not reflect the file on
 /// disk. Nothing may be written then, or the user's favorites and activations would be lost.
 pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
+    if let Message::KeyPressed(press) = message {
+        return match state.message_for_key(&press) {
+            Some(message) => apply_message(state, message),
+            None => Vec::new(),
+        };
+    }
     if let Some(reason) = state.save_block_reason()
         && message.changes_library()
     {
         state.status_banner = Some(reason.to_string());
         return Vec::new();
     }
+    let had_modal = state.has_modal_open();
     let mut effects = reduce(state, message);
+    state.follow_shortcuts();
+    if !had_modal && state.has_modal_open() {
+        effects.push(AppEffect::Unfocus);
+    }
     if state.save_block_reason().is_some() {
         effects.retain(|effect| {
             !matches!(
@@ -58,11 +70,6 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
 
 fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
     let mut effects = Vec::new();
-
-    // The keyboard doesn't reach the fonts behind an open menu.
-    if message.is_grid_shortcut() && state.context_menu.take().is_some() {
-        return effects;
-    }
 
     match message {
         Message::OnboardingPathChanged(path) => state.onboarding_path_changed(path),
@@ -178,8 +185,22 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.set_appearance(appearance, &mut effects);
         }
         Message::SetSortOrder(order) => state.set_sort_order(order, &mut effects),
-        Message::SetGridColumns(cols) => state.set_grid_columns(cols, &mut effects),
-        Message::SetCompactList(enabled) => state.set_compact_list(enabled, &mut effects),
+        Message::SetLayout(layout) => state.set_layout(layout, &mut effects),
+        Message::ToggleList => state.toggle_list(&mut effects),
+        Message::SetDefaultLayout(default) => {
+            let layouts = ViewLayouts {
+                default,
+                ..state.layouts.clone()
+            };
+            state.set_layouts(layouts, &mut effects);
+        }
+        Message::UseDefaultLayoutEverywhere => {
+            let layouts = ViewLayouts {
+                default: state.layouts.default,
+                ..ViewLayouts::default()
+            };
+            state.set_layouts(layouts, &mut effects);
+        }
         Message::ResetFilters => state.reset_filters(&mut effects),
         Message::ScrollToTop => {
             state.scroll_offset_y = 0.0;
@@ -188,10 +209,29 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::ToggleSettings => {
             state.show_settings = !state.show_settings;
+            state.shortcut_edit = None;
+            state.settings_page = SettingsPage::General;
             if state.show_settings {
                 effects.push(AppEffect::LoadDiagnostics);
             }
         }
+        Message::ShowSettingsPage(page) => {
+            state.settings_page = page;
+            state.shortcut_edit = None;
+        }
+        Message::ToggleShortcuts => state.show_shortcuts = !state.show_shortcuts,
+        Message::EditShortcuts => {
+            state.edit_shortcuts();
+            effects.push(AppEffect::LoadDiagnostics);
+        }
+        Message::EditShortcut(action) => state.edit_shortcut(action),
+        Message::ShortcutTyped(combo) => state.shortcut_typed(combo, &mut effects),
+        Message::CancelShortcutEdit => state.shortcut_edit = None,
+        Message::ResolveShortcutConflict { swap } => {
+            state.resolve_shortcut_conflict(swap, &mut effects)
+        }
+        Message::ResetShortcut(action) => state.reset_shortcut(action, &mut effects),
+        Message::ResetAllShortcuts => state.reset_all_shortcuts(&mut effects),
         Message::ToggleActivateOnInstall => {
             state.yafa_state.preferences.activate_on_install =
                 !state.yafa_state.preferences.activate_on_install;
@@ -230,6 +270,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.context_menu = None;
             return reduce(state, *chosen);
         }
+        // Turned into another message in `apply_message`.
+        Message::KeyPressed(_) => {}
         Message::EscapePressed => state.escape_pressed(),
         Message::FocusSearchShortcut => {
             if state.screen == Screen::Workspace && !state.has_modal_open() {
@@ -321,6 +363,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::WindowResized { width, height } => {
             state.window_resized(width, height, &mut effects)
         }
+        Message::WindowPlaced { maximized } => state.window_placed(maximized, &mut effects),
         Message::WindowOpened(_) => {}
         Message::ScaleFactorChanged(scale) => state.scale_factor_changed(scale, &mut effects),
         // Windows reports a far away position while the window is minimized.

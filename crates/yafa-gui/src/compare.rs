@@ -11,15 +11,17 @@ use iced::{Alignment, Background, Element, Length, Size};
 use yafa_core::PreviewAlignment;
 
 use crate::colors::wide_color_button;
+use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, CompareChange, CompareFontItem, Message};
 use crate::theme::{
     Palette, accent, accent_slider_style, bg_base, bg_surface, choice_btn_style, ghost_btn_style,
     hairline, hairline_border, hairline_hover, minimal_input_style, on_accent,
     slim_scrollbar_style, text_muted, text_primary,
 };
+use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
-    Picture, horizontal, modal, preview_note, slider_reset, specimen_image, style_dropdown,
-    truncate_label,
+    Picture, horizontal, label_btn, modal, preview_note, slider_reset, specimen_image,
+    style_dropdown, truncate_label,
 };
 
 pub fn view_compare_modal<'a>(
@@ -31,9 +33,9 @@ pub fn view_compare_modal<'a>(
     }
 
     let pairing = state.compare_pairing_mode;
-    let mode_btn = |label: &'static str, target: bool| {
+    let mode_btn = |label: &'static str, target: bool, hint: &'static str| {
         let active = pairing == target;
-        button(
+        let button = button(
             container(
                 text(label)
                     .size(11)
@@ -45,51 +47,40 @@ pub fn view_compare_modal<'a>(
         .height(Length::Fixed(28.0))
         .padding([0, 12])
         .on_press(Message::SetComparePairingMode(target))
-        .style(choice_btn_style(active))
+        .style(choice_btn_style(active));
+        tip(button, hint)
     };
 
     let mut header_actions = row![
-        mode_btn("Side by Side", false),
-        mode_btn("Heading + Body", true),
+        mode_btn("Side by Side", false, "The same text in every font"),
+        mode_btn(
+            "Heading + Body",
+            true,
+            "The first font as a heading above text in the second one"
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
 
     if state.compare_items.len() >= 2 {
-        header_actions = header_actions.push(
-            button(
-                container(
-                    text("⇄ Swap")
-                        .size(11)
-                        .color(accent())
-                        .wrapping(Wrapping::None),
-                )
-                .center_y(Length::Fill),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([0, 10])
-            .on_press(Message::SwapCompareOrder)
-            .style(ghost_btn_style(false)),
-        );
+        header_actions = header_actions.push(tip(
+            label_btn("⇄ Swap", 11.0, accent(), 28.0)
+                .padding([0, 10])
+                .on_press(Message::SwapCompareOrder)
+                .style(ghost_btn_style(false)),
+            "Let the first two fonts trade places",
+        ));
     }
 
     header_actions = header_actions
-        .push(
-            button(
-                container(
-                    text("Clear All")
-                        .size(11)
-                        .color(text_muted())
-                        .wrapping(Wrapping::None),
-                )
-                .center_y(Length::Fill),
-            )
-            .height(Length::Fixed(28.0))
-            .padding([0, 10])
-            .on_press(Message::ClearCompareFonts)
-            .style(ghost_btn_style(false)),
-        )
-        .push(
+        .push(tip(
+            label_btn("Clear All", 11.0, text_muted(), 28.0)
+                .padding([0, 10])
+                .on_press(Message::ClearCompareFonts)
+                .style(ghost_btn_style(false)),
+            "Remove all fonts from Compare",
+        ))
+        .push(with_tooltip(
             button(
                 container(
                     text("✕")
@@ -104,7 +95,10 @@ pub fn view_compare_modal<'a>(
             .padding(0)
             .on_press(Message::CloseCompareModal)
             .style(ghost_btn_style(false)),
-        );
+            "Close. Your fonts stay in Compare.",
+            state.shortcut(ShortcutAction::OpenCompare),
+            Side::Below,
+        ));
 
     let header = row![
         column![
@@ -209,8 +203,10 @@ fn change(
 const ROW_HEIGHT: f32 = 22.0;
 
 /// A slider with its value in front of it, and a button that brings back the initial one.
+#[allow(clippy::too_many_arguments)]
 fn view_slider<'a>(
     label: String,
+    hint: &'static str,
     range: RangeInclusive<f32>,
     step: f32,
     value: f32,
@@ -223,10 +219,13 @@ fn view_slider<'a>(
             .color(text_muted())
             .wrapping(Wrapping::None)
             .width(Length::Fixed(70.0)),
-        slider(range, value, on_change.clone())
-            .step(step)
-            .width(Length::Fill)
-            .style(accent_slider_style),
+        tip(
+            slider(range, value, on_change.clone())
+                .step(step)
+                .width(Length::Fill)
+                .style(accent_slider_style),
+            hint
+        ),
         slider_reset(value, initial, on_change),
     ]
     .spacing(6)
@@ -242,21 +241,45 @@ fn view_size_slider<'a>(
 ) -> Element<'a, Message> {
     let label = format!("Size {:.0}px", item.size_px);
     let on_change = change(item, CompareChange::Size);
-    view_slider(label, range, 1.0, item.size_px, initial, on_change)
+    view_slider(
+        label,
+        "Size of the text",
+        range,
+        1.0,
+        item.size_px,
+        initial,
+        on_change,
+    )
 }
 
 fn view_spacing_slider<'a>(item: &CompareFontItem) -> Element<'a, Message> {
     let spacing = item.letter_spacing_em;
     let label = format!("Track {spacing:+.2}");
     let on_change = change(item, CompareChange::LetterSpacing);
-    view_slider(label, -0.08..=0.25, 0.01, spacing, 0.0, on_change)
+    view_slider(
+        label,
+        "Tracking: the space between all letters",
+        -0.08..=0.25,
+        0.01,
+        spacing,
+        0.0,
+        on_change,
+    )
 }
 
 fn view_line_slider<'a>(item: &CompareFontItem) -> Element<'a, Message> {
     let label = format!("Line {:.2}×", item.line_height);
     let on_change = change(item, CompareChange::LineHeight);
     let initial = CompareFontItem::DEFAULT_LINE_HEIGHT;
-    view_slider(label, 1.0..=2.2, 0.05, item.line_height, initial, on_change)
+    view_slider(
+        label,
+        "Line height, compared to the size of the text",
+        1.0..=2.2,
+        0.05,
+        item.line_height,
+        initial,
+        on_change,
+    )
 }
 
 /// Only variable fonts have a weight to choose. If another font beside it is one, this leaves
@@ -273,6 +296,7 @@ fn view_weight_slider<'a>(
     let range = axis.min..=axis.max;
     Some(view_slider(
         label,
+        "Weight of the variable font",
         range,
         1.0,
         axis.value,
@@ -354,15 +378,18 @@ fn view_compare_column<'a>(
         ]
         .spacing(2),
         space::horizontal(),
-        button(
-            text("×")
-                .size(12)
-                .color(text_muted())
-                .wrapping(Wrapping::None),
-        )
-        .padding([2, 7])
-        .on_press(Message::ToggleCompareFont(item.card_id.clone()))
-        .style(ghost_btn_style(false)),
+        tip(
+            button(
+                text("×")
+                    .size(12)
+                    .color(text_muted())
+                    .wrapping(Wrapping::None),
+            )
+            .padding([2, 7])
+            .on_press(Message::ToggleCompareFont(item.card_id.clone()))
+            .style(ghost_btn_style(false)),
+            "Remove from Compare"
+        ),
     ]
     .align_y(Alignment::Center);
 

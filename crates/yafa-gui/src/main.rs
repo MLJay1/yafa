@@ -2,12 +2,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use iced::{Point, Size, window};
-use yafa_core::{AppConfig, default_config_file};
+use yafa_core::{AppConfig, WindowGeometry, default_config_file};
 use yafa_gui::{YafaApp, window_icon};
 
 fn main() -> iced::Result {
     let mut settings = window::Settings {
-        size: Size::new(1320.0, 860.0),
+        size: Size::new(
+            WindowGeometry::DEFAULT.width as f32,
+            WindowGeometry::DEFAULT.height as f32,
+        ),
         min_size: Some(Size::new(900.0, 600.0)),
         ..window::Settings::default()
     };
@@ -23,10 +26,14 @@ fn main() -> iced::Result {
         .and_then(|path| AppConfig::load(&path).ok());
     let appearance = config.as_ref().map(|cfg| cfg.appearance);
     settings.icon = window_icon(appearance.unwrap_or_default().icon);
-    if let Some(geom) = config.and_then(|cfg| cfg.window) {
+    if let Some(geom) = config
+        .and_then(|cfg| cfg.window)
+        .map(WindowGeometry::repaired)
+    {
         let w = (geom.width as f32).clamp(900.0, 3840.0);
         let h = (geom.height as f32).clamp(600.0, 2160.0);
         settings.size = Size::new(w, h);
+        settings.maximized = geom.maximized;
         if let (Some(x), Some(y)) = (geom.x, geom.y)
             && yafa_os::is_on_a_screen(x, y, w as u32)
         {

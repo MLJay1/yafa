@@ -9,19 +9,15 @@ use super::{
 };
 
 impl AppState {
-    /// Effective number of grid columns (`1` when Compact List mode is active).
+    /// Effective number of grid columns (`1` for the list).
     pub fn effective_columns(&self) -> usize {
-        if self.compact_list {
-            1
-        } else {
-            self.grid_columns.clamp(1, 3) as usize
-        }
+        self.layout().columns()
     }
 
     /// Effective specimen font size used for rendering cards (capped in Compact List mode
     /// so single-line rows stay dense and crisp).
     pub fn effective_render_font_size(&self) -> f32 {
-        if self.compact_list {
+        if self.layout().is_list() {
             (self.font_size_px * 0.65).clamp(16.0, 34.0)
         } else {
             self.font_size_px
@@ -31,7 +27,7 @@ impl AppState {
     /// Dynamically computes card height based on the active preview font size so
     /// small sizes pack more fonts on screen and large sizes give spacious showcases.
     pub fn card_height(&self) -> f32 {
-        if self.compact_list {
+        if self.layout().is_list() {
             (self.effective_render_font_size() * 1.55).clamp(46.0, 64.0)
         } else {
             self.preview_area_height()
@@ -42,7 +38,7 @@ impl AppState {
     }
 
     pub fn preview_area_height(&self) -> f32 {
-        if self.compact_list {
+        if self.layout().is_list() {
             (self.card_height() - 12.0).max(28.0)
         } else {
             (self.font_size_px * 1.45).clamp(40.0, 210.0)
@@ -50,10 +46,10 @@ impl AppState {
     }
 
     pub fn max_render_width_px(&self) -> u32 {
-        if self.compact_list {
+        if self.layout().is_list() {
             920
         } else {
-            match self.grid_columns {
+            match self.effective_columns() {
                 1 => 1400,
                 2 => 900,
                 _ => 640,
@@ -97,11 +93,31 @@ impl AppState {
         start..end
     }
 
+    /// Another view can have another layout, for which all images have to be rendered again.
+    fn follow_layout(&mut self) -> Vec<AppEffect> {
+        let layout = self.layout();
+        if !layout.is_list() {
+            self.last_columns = Some(layout);
+        }
+        let old = std::mem::replace(&mut self.shown_layout, layout);
+        if old == layout {
+            return Vec::new();
+        }
+        self.bump_render_epoch();
+        let mut effects = Vec::from_iter(self.active_preview_render_effect());
+        if old.is_list() != layout.is_list() {
+            self.scroll_offset_y = 0.0;
+            effects.push(AppEffect::ScrollToTop);
+        }
+        effects
+    }
+
     /// Schedules off-thread specimen renders for visible cards whose cached epoch is stale.
     pub fn schedule_visible_renders(&mut self) -> Vec<AppEffect> {
         if self.screen != Screen::Workspace {
             return Vec::new();
         }
+        let mut effects = self.follow_layout();
         let cols = self.effective_columns();
         let total = self.cached_cards.len();
         let row_range = self.visible_row_range(total);
@@ -113,7 +129,6 @@ impl AppState {
         let render_size_px = self.effective_render_font_size();
         let epoch = self.render_epoch;
 
-        let mut effects = Vec::new();
         for card in &self.cached_cards[start_idx..end_idx] {
             let Some(font) = card.font() else {
                 continue;

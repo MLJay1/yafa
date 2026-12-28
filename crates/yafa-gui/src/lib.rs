@@ -18,10 +18,13 @@ pub mod runtime;
 pub mod search;
 mod selection;
 mod settings;
+mod shortcut_views;
+pub mod shortcuts;
 mod side_scroll;
 mod specimen_input;
 pub mod state;
 pub mod theme;
+mod tooltip;
 pub mod view;
 pub mod watcher;
 mod widgets;
@@ -44,6 +47,7 @@ pub use state::{
     CompareChange, CompareFontItem, DetailsEditor, DetailsField, DrawerState, FontCardItem,
     GlyphTile, LibrarySnapshot, LoadStatus, Message, NavView, OverviewMode, PendingCollision,
     PreviewFont, PreviewInk, PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset,
-    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, apply_message,
+    Screen, SettingsPage, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
+    apply_message,
 };
 pub use widgets::{OverviewPictures, Picture};

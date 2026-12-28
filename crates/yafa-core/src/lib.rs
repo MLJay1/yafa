@@ -19,7 +19,8 @@ pub mod state_guard;
 pub use builds::FontBuild;
 pub use config::{
     ActiveMode, ActiveSelection, AppConfig, AppIcon, AppTheme, Appearance, FamilyDetails,
-    FamilyManifest, UserPreferences, WindowGeometry, YafaState, format_hex_color, parse_hex_color,
+    FamilyManifest, GridLayout, UserPreferences, ViewLayouts, WindowGeometry, YafaState,
+    format_hex_color, parse_hex_color,
 };
 pub use db::{
     CacheDb, CatalogCacheRow, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint,

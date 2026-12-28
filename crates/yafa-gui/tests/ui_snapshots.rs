@@ -11,11 +11,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iced::advanced::widget::operation::{
     Operation, Outcome, Scrollable, black_box, focusable, text_input,
 };
+use iced::event::Status;
 use iced::keyboard::{self, Modifiers, key};
 use iced::widget::Id;
 use iced::{Color, Event, Font, Pixels, Point, Rectangle, Size, Vector, window};
@@ -24,16 +25,17 @@ use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
     AppIcon, AppTheme, AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle,
-    FormatPreference, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind, NerdFontVariant,
-    PreviewAlignment, YafaPaths,
+    FormatPreference, GridLayout, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind,
+    NerdFontVariant, PreviewAlignment, YafaPaths,
 };
+use yafa_gui::shortcuts::{KeyPress, ShortcutAction};
 use yafa_gui::theme::{app_theme, bg_base};
 use yafa_gui::view;
 use yafa_gui::{
     AppEffect, AppState, BatchAction, CompareChange, CopyKind, DetailsField, GlyphTile, InstallEnd,
     InstallFilter, LoadStatus, Message, NavView, OverviewMode, OverviewPictures, PendingCollision,
-    Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SpecimenBitmap, ToastNotice,
-    apply_message,
+    Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SortOrder, SpecimenBitmap,
+    ToastNotice, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -157,6 +159,8 @@ struct Lab {
     scale: f32,
     window: Size,
     effects: Vec<AppEffect>,
+    /// How far the clock of this window is ahead.
+    passed: Duration,
 }
 
 impl Lab {
@@ -175,6 +179,7 @@ impl Lab {
             scale: 1.0,
             window: WINDOW,
             effects: Vec::new(),
+            passed: Duration::ZERO,
         }
     }
 
@@ -244,6 +249,11 @@ impl Lab {
                     self.with_ui(|ui, renderer, _| {
                         ui.operate(renderer, &mut focusable::focus::<()>(id.clone()));
                         ui.operate(renderer, &mut text_input::select_all::<()>(id));
+                    });
+                }
+                AppEffect::Unfocus => {
+                    self.with_ui(|ui, renderer, _| {
+                        ui.operate(renderer, &mut focusable::unfocus::<()>());
                     });
                 }
                 AppEffect::UndoUnlessTyping if !self.is_typing() => self.send(Message::UndoLast),
@@ -428,19 +438,24 @@ impl Lab {
         });
     }
 
-    fn event(&mut self, event: Event) {
+    fn event(&mut self, event: Event) -> Status {
         let mut messages = Vec::new();
-        self.with_ui(|ui, renderer, cursor| {
+        let now = Instant::now() + self.passed;
+        let status = self.with_ui(|ui, renderer, cursor| {
             // The app redraws after every event as well.
-            let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
-            for event in [event, redraw] {
+            let redraw = Event::Window(window::Event::RedrawRequested(now));
+            let [status, _] = [event, redraw].map(|event| {
                 let mut clipboard = clipboard::Null;
-                let _ = ui.update(&[event], cursor, renderer, &mut clipboard, &mut messages);
-            }
+                let (_, statuses) =
+                    ui.update(&[event], cursor, renderer, &mut clipboard, &mut messages);
+                statuses[0]
+            });
+            status
         });
         for message in messages {
             self.send(message);
         }
+        status
     }
 
     fn move_to(&mut self, x: f32, y: f32) {
@@ -486,16 +501,48 @@ impl Lab {
         }));
     }
 
+    /// Like the runtime, hands on what no text field has used.
     fn key(&mut self, key: keyboard::Key, text: Option<&str>) {
-        self.event(Event::Keyboard(keyboard::Event::KeyPressed {
+        self.press_key(key.clone(), key, Modifiers::empty(), text);
+    }
+
+    /// Rests with the mouse on something until its tooltip appears.
+    fn point_at(&mut self, x: f32, y: f32) {
+        self.move_to(x, y);
+        self.passed += Duration::from_secs(1);
+        self.redraw();
+    }
+
+    fn redraw(&mut self) {
+        let redraw = Event::Window(window::Event::RedrawRequested(Instant::now() + self.passed));
+        self.event(redraw);
+    }
+
+    fn press_key(
+        &mut self,
+        key: keyboard::Key,
+        modified_key: keyboard::Key,
+        modifiers: Modifiers,
+        text: Option<&str>,
+    ) {
+        let press = KeyPress {
             key: key.clone(),
-            modified_key: key,
+            modified_key: modified_key.clone(),
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            modifiers,
+        };
+        let status = self.event(Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key,
             physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
             location: keyboard::Location::Standard,
-            modifiers: Modifiers::empty(),
+            modifiers,
             text: text.map(Into::into),
             repeat: false,
         }));
+        if status == Status::Ignored {
+            self.send(Message::KeyPressed(press));
+        }
     }
 
     fn type_text(&mut self, text: &str) {
@@ -532,9 +579,10 @@ impl Lab {
         let style = renderer::Style {
             text_color: Color::WHITE,
         };
+        let now = Instant::now() + self.passed;
         let rgba = self.with_ui(|ui, renderer, cursor| {
             // Menus find their place in the first update.
-            let redraw = Event::Window(window::Event::RedrawRequested(Instant::now()));
+            let redraw = Event::Window(window::Event::RedrawRequested(now));
             let mut clipboard = clipboard::Null;
             let _ = ui.update(&[redraw], cursor, renderer, &mut clipboard, &mut Vec::new());
             ui.draw(renderer, &theme, &style, cursor);
@@ -993,7 +1041,7 @@ async fn snapshots_of_the_library() {
     lab.capture("01_library_grid.png");
     lab.send(Message::SelectView(NavView::System));
     lab.capture("02_system_grid.png");
-    lab.send(Message::SetCompactList(true));
+    lab.send(Message::SetLayout(GridLayout::List));
     lab.capture("03_system_compact_list.png");
 
     // The library is on display while online and system fonts are being loaded
@@ -1127,7 +1175,7 @@ async fn snapshots_of_problems() {
     lab.send(Message::ToggleIssueDetails);
     lab.capture("09_library_notes_expanded.png");
     lab.send(Message::DismissIssues);
-    lab.send(Message::SetCompactList(true));
+    lab.send(Message::SetLayout(GridLayout::List));
     lab.capture("10_library_compact_license.png");
 
     // Font Update / Collision dialog (Update, Keep both, Skip + Apply to all)
@@ -1177,10 +1225,10 @@ async fn snapshots_of_online_fonts() {
     // Failed sources, missing previews, running and failed installs
     let mut lab = Lab::new(build_online_state()).await;
     lab.capture("11_online_problems.png");
-    lab.send(Message::SetCompactList(true));
+    lab.send(Message::SetLayout(GridLayout::List));
     lab.capture("12_online_compact.png");
     lab.send(Message::DismissProviderFailures);
-    lab.send(Message::SetCompactList(false));
+    lab.send(Message::SetLayout(GridLayout::TwoColumns));
     lab.send(Message::ActivateCardPreview("online:clash-display".into()));
     // Opening the card tries again; this is the second failure.
     lab.send(Message::PreviewFailed(PreviewFont::Online(
@@ -1255,7 +1303,7 @@ async fn snapshots_of_selections() {
     lab.capture("29_batch_uninstall_confirm.png");
 
     lab.show(build_library_state());
-    lab.send(Message::SetCompactList(true));
+    lab.send(Message::SetLayout(GridLayout::List));
     lab.send(Message::SelectAllCards);
     lab.send(Message::Batch(BatchAction::Activate));
     lab.capture("30_selection_compact.png");
@@ -1314,13 +1362,13 @@ async fn snapshots_of_editing() {
     lab.capture("35_editing_styles.png");
 
     lab.show(build_library_state());
-    lab.send(Message::SetCompactList(true));
+    lab.send(Message::SetLayout(GridLayout::List));
     lab.send(Message::ActivateCardPreview("local:jetbrains-mono".into()));
     lab.capture("36_editing_compact.png");
 
     lab.show(build_library_state());
     lab.send(Message::SetPreviewAlignment(PreviewAlignment::Right));
-    lab.send(Message::SetGridColumns(3));
+    lab.send(Message::SetLayout(GridLayout::ThreeColumns));
     lab.send(Message::ActivateCardPreview("local:lato".into()));
     lab.set_scale(1.25);
     lab.capture("37_right_aligned_three_columns.png");
@@ -1823,7 +1871,7 @@ async fn snapshots_of_preview_colors() {
     lab.click(THIRD_NAME.0, THIRD_NAME.1);
     lab.capture("86_cards_in_newsprint.png");
     lab.send(Message::CloseCardPreview);
-    lab.send(Message::SetCompactList(true));
+    lab.send(Message::SetLayout(GridLayout::List));
     lab.capture("87_list_in_newsprint.png");
 
     lab.send(Message::OpenDrawer("local:lato".into()));
@@ -1941,6 +1989,53 @@ async fn undo_leaves_text_fields_alone() {
     assert_ne!(is_favorite(&lab), was_favorite);
 }
 
+#[tokio::test]
+async fn typing_never_triggers_shortcuts() {
+    let mut lab = library_lab().await;
+    let question_mark = |lab: &mut Lab| {
+        let key = |key: &str| keyboard::Key::Character(key.into());
+        lab.press_key(key("/"), key("?"), Modifiers::SHIFT, Some("?"));
+    };
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    let was_active = lab.state.active_local_count();
+    lab.type_text("a");
+    lab.key(keyboard::Key::Named(key::Named::Space), Some(" "));
+    question_mark(&mut lab);
+    assert_eq!(lab.edited_text(), Some("a ?"));
+    lab.key(keyboard::Key::Named(key::Named::Delete), None);
+    assert!(!lab.state.show_shortcuts && lab.state.confirm.is_none());
+    assert_eq!(lab.state.active_local_count(), was_active);
+
+    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    question_mark(&mut lab);
+    assert!(lab.state.show_shortcuts);
+}
+
+/// The button for the settings, in the sidebar.
+const SETTINGS_BUTTON: (f32, f32) = (64.0, 827.0);
+
+#[tokio::test]
+async fn a_tooltip_shows_its_text_beside_the_button_and_moves_nothing() {
+    let mut lab = library_lab().await;
+    lab.move_to(SETTINGS_BUTTON.0, SETTINGS_BUTTON.1);
+    let (size, before) = lab.screenshot();
+    lab.point_at(SETTINGS_BUTTON.0, SETTINGS_BUTTON.1);
+    let (_, after) = lab.screenshot();
+    let mut bright = 0;
+    for (place, (old, new)) in before.chunks(4).zip(after.chunks(4)).enumerate() {
+        let (x, y) = (place as u32 % size.width, place as u32 / size.width);
+        if old != new {
+            assert!(y > 700 && x < 600, "{x} {y}");
+            bright += usize::from(new[..3].iter().all(|part| *part > 180));
+        }
+    }
+    assert!(bright > 40, "no text: {bright}");
+
+    lab.press();
+    lab.release();
+    assert!(lab.state.show_settings);
+}
+
 /// The library in several collections: all, some, none, and not even installed.
 fn build_state_with_collections() -> AppState {
     let mut state = build_library_state();
@@ -1980,7 +2075,7 @@ async fn snapshots_of_the_context_menu() {
     lab.send(Message::CardPressed("local:open-sans".into()));
     lab.hold(Modifiers::empty());
     // Close to the corner, where there is no room below and beside the mouse.
-    lab.state.compact_list = true;
+    lab.state.layouts.default = GridLayout::List;
     lab.set_window(Size::new(900.0, 600.0));
     lab.right_click(850.0, 205.0);
     lab.send(Message::ShowMenuCollections);
@@ -2032,4 +2127,76 @@ async fn snapshots_of_active_fonts_and_undo() {
     lab.send(Message::AskDeleteCollection(Some("Wishlist".into())));
     lab.move_to(100.0, 420.0);
     lab.capture("105_sidebar_collections_light.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_tooltips_and_shortcuts() {
+    let mut lab = Lab::new(build_library_state()).await;
+    lab.point_at(SETTINGS_BUTTON.0, SETTINGS_BUTTON.1);
+    lab.capture("106_tooltip_sidebar.png");
+    lab.point_at(956.0, 74.0);
+    lab.capture("107_tooltip_list.png");
+    lab.point_at(1291.0, 119.0);
+    lab.capture("108_tooltip_at_the_edge.png");
+    lab.point_at(1271.0, 165.0);
+    lab.capture("109_tooltip_on_a_card.png");
+
+    lab.send(Message::ToggleShortcuts);
+    lab.capture("110_shortcuts.png");
+    lab.send(Message::EditShortcuts);
+    lab.capture("111_shortcut_settings.png");
+    let ctrl = |lab: &mut Lab, letter: &str| {
+        let key = keyboard::Key::Character(letter.into());
+        lab.press_key(key.clone(), key, Modifiers::COMMAND, None);
+    };
+    lab.send(Message::EditShortcut(ShortcutAction::OpenSettings));
+    ctrl(&mut lab, "k");
+    lab.send(Message::EditShortcut(ShortcutAction::SelectAll));
+    lab.key(keyboard::Key::Named(key::Named::Tab), None);
+    lab.capture("112_shortcut_recording.png");
+    ctrl(&mut lab, "f");
+    lab.capture("113_shortcut_conflict.png");
+    lab.send(Message::ResolveShortcutConflict { swap: false });
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::ResetAllShortcuts);
+    lab.move_to(660.0, 500.0);
+    lab.scroll(2000.0);
+    lab.capture("114_shortcut_reset_paper.png");
+    lab.send(Message::ToggleSettings);
+    // The new shortcut is in the tooltip at once.
+    lab.point_at(SETTINGS_BUTTON.0, SETTINGS_BUTTON.1);
+    lab.capture("115_tooltip_changed_shortcut.png");
+
+    lab.show(build_library_state());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::ToggleShortcuts);
+    lab.capture("116_shortcuts_smallest_window.png");
+    lab.send(Message::EditShortcuts);
+    lab.capture("117_shortcut_settings_smallest_window.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_layouts_and_settings_tooltips() {
+    let mut lab = Lab::new(build_online_state()).await;
+    lab.send(Message::SetSortOrder(SortOrder::Popular));
+    lab.send(Message::ToggleList);
+    lab.capture("118_least_popular_list.png");
+    lab.send(Message::SelectView(NavView::MyLibrary));
+    lab.capture("119_library_keeps_its_columns.png");
+    lab.send(Message::ToggleSettings);
+    lab.point_at(735.0, 622.0);
+    lab.capture("120_tooltip_default_view.png");
+    lab.send(Message::SetDefaultLayout(GridLayout::ThreeColumns));
+    lab.point_at(830.0, 406.0);
+    lab.capture("121_tooltip_contrast.png");
+    lab.scroll(560.0);
+    lab.point_at(880.0, 400.0);
+    lab.capture("122_settings_middle.png");
+
+    let mut lab = Lab::new(build_library_state()).await;
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.point_at(697.0, 181.0);
+    lab.capture("123_tooltip_in_the_overview.png");
 }

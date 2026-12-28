@@ -26,10 +26,10 @@
 | **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete** |
 | **Phase 4 (Everyday Workflow & Live Watcher)** | Handle-free debounced live inbox/library watcher, interactive collision/update dialog (`Update` / `Keep both` / `Skip`), window drag-and-drop import, Recycle Bin / Trash uninstall with confirmation, 1-click collection activation, collection rename + safe delete with Undo, Reveal-in-Folder file selection, warm-cream sliders, aligned toggle switches, keyboard navigation, and remembered window geometry. | **Complete** |
 | **Phase 5 (Extras, CI & Packaging)** | Paragraph preview with tracking & line-height, live character coverage & Cyrillic/Greek detection, Side-by-Side / Heading+Body comparison modal, collection `.zip` bundle export, opt-in `.woff2` import conversion, library folder switching, preview cache management & provider sync timestamps in Settings, GitHub Actions CI, and Windows/Linux release packaging scripts. | **Complete** |
-| **Milestones 1–5** | See [MILESTONES.md](MILESTONES.md): import picker and copy actions, filter panel and tagging, waterfall, named instances and glyph browser, details editor with notes, format switch, preview colors and styles in Compare, a right-click menu, switches for whole collections and undo. Also six themes, a contrast slider and a choice of app icons. | **Complete** |
+| **Milestones 1–6** | See [MILESTONES.md](MILESTONES.md): import picker and copy actions, filter panel and tagging, waterfall, named instances and glyph browser, details editor with notes, format switch, preview colors and styles in Compare, a right-click menu, switches for whole collections and undo, tooltips everywhere, and keyboard shortcuts that can be changed. Also six themes, a contrast slider, a choice of app icons, and a layout per view. | **Complete** |
 | **Final check** | Multi-selection with batch actions, text editing inside the preview (can be turned off), style dropdown, preview alignment, and the fixes listed in section 15 of the improvement report. Afterwards: previews in display resolution, line breaks for all scripts, a watcher that sees changes inside font folders, and `state.rs` split by area (section 16). | **Complete** |
 
-**Automated Test Coverage (Current):** `243` offline workspace tests (`yafa-core`: 63, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 15 + 1 ignored contact-sheet test, `yafa-gui`: 118 + 17 ignored snapshot runs with 105 scenes, `yafa-os`: 24), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `262` offline workspace tests (`yafa-core`: 66, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 15 + 1 ignored contact-sheet test, `yafa-gui`: 134 + 19 ignored snapshot runs with 123 scenes, `yafa-os`: 24), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -158,7 +158,7 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
   - **Floating Settings Modal:** Centered `620px` modal over an `opaque` backdrop with per-provider enable/disable toggles, tag-support badges, cached counts, the last refresh error, extra Nerd Fonts builds, and library path.
   - **Notices above the grid:** Library problems and notes, sources that could not be refreshed, and running or failed installs (progress, `Cancel`, `Retry`, `Dismiss`).
   - **Failed previews** show "Preview unavailable" and are retried only on refresh or click.
-- **Keyboard Shortcuts:** `Esc` closes Settings → Font Overview modal → Inline Card Preview; `Ctrl+F` focuses the Search bar.
+- **Keyboard Shortcuts:** `?` or `F1` shows all of them. They can be changed under Settings → Keyboard Shortcuts, and appear in the tooltips. `Esc` closes whatever is on top.
 - **Layout Stability Guarantee:** All dynamic-label buttons use `Wrapping::None` and fixed dimensions so state transitions never wrap lines or shift adjacent UI elements.
 
 ---
@@ -172,9 +172,9 @@ Each source implements an async `FontProvider` trait cached locally in SQLite wi
 
 ---
 
-## 10. Remaining Roadmap & Feature Milestones
+## 10. Feature Milestones & Roadmap
 
-The approved post-v1.0 designer feature roadmap is split into six self-contained, single-session milestones in **[docs/MILESTONES.md](./MILESTONES.md)**:
+The approved post-v1.0 designer feature roadmap was split into six milestones in **[docs/MILESTONES.md](./MILESTONES.md)**. All of them are complete:
 1. **M1:** In-App Import Picker, System-to-Library Copy & Overview-Only Copy Actions
 2. **M2:** Categorized Filter & Tag Popover, Provider/Status/Script Filters & Batch/Custom Tagging
 3. **M3:** Overview Specimen Power Tools (Waterfall Mode, Interactive Glyph Browser & Named `fvar` Instances)

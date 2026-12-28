@@ -10,12 +10,14 @@ use yafa_core::{CollisionPolicy, FormatPreference};
 
 use crate::library::Rebuild;
 use crate::selection::ConfirmAction;
+use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, Message, NavView};
 use crate::theme::{
     accent, accent_btn_style, active_green, bg_base, bg_surface, danger_btn_style, danger_red,
     floating_style, ghost_btn_style, hairline, hairline_border, hairline_hover,
     minimal_input_style, on_accent, text_muted, text_primary, warn_amber,
 };
+use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{label_btn, modal, small_btn};
 
 /// A short message that disappears after a while, with an optional Undo button.
@@ -41,7 +43,12 @@ pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
     .spacing(12)
     .align_y(Alignment::Center);
     if toast.undo.is_some() {
-        content = content.push(small_btn("Undo", Message::TriggerUndo, true));
+        content = content.push(with_tooltip(
+            small_btn("Undo", Message::TriggerUndo, true),
+            "Take this back",
+            state.shortcut(ShortcutAction::Undo),
+            Side::Below,
+        ));
     }
     content = content.push(small_btn("Dismiss", Message::DismissToast, false));
 
@@ -69,9 +76,12 @@ pub fn view_active_bar(state: &AppState) -> Option<Element<'_, Message>> {
             .size(11)
             .color(text_muted()),
         space::horizontal(),
-        label_btn("Deactivate All", 11.0, text_primary(), 28.0)
-            .on_press(Message::AskDeactivateAll)
-            .style(ghost_btn_style(false)),
+        tip(
+            label_btn("Deactivate All", 11.0, text_primary(), 28.0)
+                .on_press(Message::AskDeactivateAll)
+                .style(ghost_btn_style(false)),
+            "Remove all of them from other apps, for a fresh start. They stay in your library."
+        ),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -186,22 +196,30 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
         };
         actions = actions
             .push(if all_local_active {
-                action("Deactivate All", active_green()).on_press(set_active)
+                tip(
+                    action("Deactivate All", active_green()).on_press(set_active),
+                    "Remove these fonts from other apps",
+                )
             } else {
-                label_btn("Activate All", 11.0, on_accent(), 28.0)
-                    .on_press(set_active)
-                    .style(accent_btn_style())
+                tip(
+                    label_btn("Activate All", 11.0, on_accent(), 28.0)
+                        .on_press(set_active)
+                        .style(accent_btn_style()),
+                    "Make the installed ones available in other apps",
+                )
             })
-            .push(
+            .push(tip(
                 action("Export .zip", text_primary())
                     .on_press(Message::ExportCollection(col_name.clone())),
-            );
+                "Save the font files with their licenses, to share or archive them",
+            ));
     }
     if !is_renaming {
-        actions = actions.push(
+        actions = actions.push(tip(
             action("Rename", text_primary())
                 .on_press(Message::StartRenameCollection(col_name.clone())),
-        );
+            "Give this collection another name",
+        ));
     }
     let is_confirming_delete =
         state.confirm_delete_collection.as_deref() == Some(col_name.as_str());
@@ -214,10 +232,11 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
             )
             .push(action("Cancel", text_muted()).on_press(Message::AskDeleteCollection(None)))
     } else {
-        actions.push(
+        actions.push(tip(
             action("Delete", text_muted())
                 .on_press(Message::AskDeleteCollection(Some(col_name.clone()))),
-        )
+            "Delete this collection. The fonts stay.",
+        ))
     };
 
     let content = row![left, space::horizontal(), actions]

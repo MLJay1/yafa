@@ -2,22 +2,25 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, row, slider, space, text,
+    button, column, container, image, keyed_column, mouse_area, opaque, row, slider, space, text,
 };
 use iced::{Alignment, Background, Element, Length};
 use yafa_core::{
-    AppIcon, AppTheme, Appearance, FormatPreference, NerdFontVariant, PreviewAlignment,
+    AppIcon, AppTheme, Appearance, FormatPreference, GridLayout, NerdFontVariant, PreviewAlignment,
+    ViewLayouts,
 };
 use yafa_sources::{ALL_PROVIDERS, ProviderTagSupport};
 
 use crate::library::describe_age;
-use crate::state::{AppState, Message};
+use crate::shortcut_views::view_shortcut_settings;
+use crate::state::{AppState, Message, SettingsPage};
 use crate::theme::{
     Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_elevated,
     choice_btn_style, ghost_btn_style, hairline, hairline_border, on_accent, text_muted,
     text_primary, warn_amber,
 };
-use crate::widgets::{modal, modal_panel, slider_reset, view_toggle_switch};
+use crate::tooltip::tip;
+use crate::widgets::{label_btn, modal, modal_panel, slider_reset, view_toggle_switch};
 
 const ICON_CREDIT_URL: &str = "https://www.flaticon.com/free-icons/letter-y";
 
@@ -25,9 +28,7 @@ const ICON_CREDIT_URL: &str = "https://www.flaticon.com/free-icons/letter-y";
 /// to the workspace behind it until closed.
 pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     let header = row![
-        text("Settings & Font Providers")
-            .size(20)
-            .color(text_primary()),
+        text("Settings").size(20).color(text_primary()),
         space::horizontal(),
         button(
             container(
@@ -49,22 +50,79 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     ]
     .align_y(Alignment::Center);
 
+    let page_btn = |label: &'static str, page: SettingsPage, hint: &'static str| {
+        let is_open = state.settings_page == page;
+        let color = if is_open { on_accent() } else { text_muted() };
+        let button = label_btn(label, 12.0, color, 30.0)
+            .on_press(Message::ShowSettingsPage(page))
+            .style(choice_btn_style(is_open));
+        tip(button, hint)
+    };
+    let pages = row![
+        page_btn(
+            "General",
+            SettingsPage::General,
+            "Appearance, previews, installing and font sources"
+        ),
+        page_btn(
+            "Keyboard Shortcuts",
+            SettingsPage::Shortcuts,
+            "See and change the keys for everything"
+        ),
+    ]
+    .spacing(6);
+    let page = match state.settings_page {
+        SettingsPage::General => view_general_settings(state),
+        SettingsPage::Shortcuts => view_shortcut_settings(state),
+    };
+    let done = button(
+        container(
+            text("Done")
+                .size(12)
+                .color(on_accent())
+                .wrapping(Wrapping::None),
+        )
+        .center_y(Length::Fill),
+    )
+    .height(Length::Fixed(34.0))
+    .padding([0, 22])
+    .on_press(Message::ToggleSettings)
+    .style(accent_btn_style());
+    let footer = row![icon_credit(), space::horizontal(), done].align_y(Alignment::Center);
+
+    let content = container(column![header, pages, page, footer].spacing(18)).padding(26);
+    // The key makes iced start at the top of the other page.
+    let panel = keyed_column([(
+        state.settings_page as usize,
+        modal_panel(content)
+            .width(Length::Fixed(620.0))
+            .max_height(680.0)
+            .into(),
+    )]);
+    let modal_card = opaque(mouse_area(panel).on_press(Message::Noop));
+
+    modal(modal_card, Message::ToggleSettings)
+}
+
+fn view_general_settings(state: &AppState) -> Element<'_, Message> {
     let preferences = &state.yafa_state.preferences;
-    let format_btn = |label, preference| {
-        choice_btn(
+    let format_btn = |label, preference, hint: &'static str| {
+        let button = choice_btn(
             label,
             72.0,
             preferences.format_preference == preference,
             Message::SetFormatPreference(preference),
-        )
+        );
+        tip(button, hint)
     };
-    let alignment_btn = |label, alignment| {
-        choice_btn(
+    let alignment_btn = |label, alignment, hint: &'static str| {
+        let button = choice_btn(
             label,
             62.0,
             preferences.preview_alignment == alignment,
             Message::SetPreviewAlignment(alignment),
-        )
+        );
+        tip(button, hint)
     };
 
     let general_col = column![
@@ -72,19 +130,27 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         view_theme_setting(state.appearance),
         view_contrast_setting(state.appearance),
         view_icon_setting(state.appearance.icon),
+        view_layout_setting(&state.layouts),
         space::vertical().height(4),
         text("PREVIEWS").size(11).color(text_muted()),
         setting_box(
             "Edit text inside previews",
-            on_off(preferences.edit_previews, Message::ToggleEditPreviews),
+            tip(
+                on_off(preferences.edit_previews, Message::ToggleEditPreviews),
+                if preferences.edit_previews {
+                    "Turn off to select fonts by clicking their preview"
+                } else {
+                    "Turn on to type into a preview by clicking it"
+                }
+            ),
             "Click a preview to type your own text into it. When this is off, a click anywhere on a card selects it.",
         ),
         setting_box(
             "Text alignment",
             row![
-                alignment_btn("Left", PreviewAlignment::Left),
-                alignment_btn("Center", PreviewAlignment::Center),
-                alignment_btn("Right", PreviewAlignment::Right),
+                alignment_btn("Left", PreviewAlignment::Left, "Previews start at the left edge"),
+                alignment_btn("Center", PreviewAlignment::Center, "Previews sit in the middle"),
+                alignment_btn("Right", PreviewAlignment::Right, "Previews end at the right edge, handy for right-to-left scripts"),
             ]
             .spacing(6),
             "Where the sample text sits in cards, lists, the overview and comparisons.",
@@ -94,17 +160,32 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         text("INSTALLATION").size(11).color(text_muted()),
         setting_box(
             "Activate fonts on install",
-            on_off(
-                preferences.activate_on_install,
-                Message::ToggleActivateOnInstall
+            tip(
+                on_off(
+                    preferences.activate_on_install,
+                    Message::ToggleActivateOnInstall
+                ),
+                if preferences.activate_on_install {
+                    "Turn off to only add new fonts to My Library and activate them yourself"
+                } else {
+                    "Turn on to use new fonts in other apps right away"
+                }
             ),
             "Automatically activate newly installed fonts in the OS so they appear in design apps right away.",
         ),
         setting_box(
             "Preferred download format",
             row![
-                format_btn("Variable", FormatPreference::VariablePreferred),
-                format_btn("Static", FormatPreference::StaticPreferred),
+                format_btn(
+                    "Variable",
+                    FormatPreference::VariablePreferred,
+                    "One file with every weight in between. Best for the web and current design apps."
+                ),
+                format_btn(
+                    "Static",
+                    FormatPreference::StaticPreferred,
+                    "One file per style. Works everywhere, also in Office and older apps."
+                ),
             ]
             .spacing(6),
             "Prefer variable or static font files when online providers offer both.",
@@ -112,9 +193,16 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         view_nerd_font_setting(state),
         setting_box(
             "Convert .woff2 webfonts on import",
-            on_off(
-                preferences.convert_woff2_on_import,
-                Message::ToggleConvertWoff2
+            tip(
+                on_off(
+                    preferences.convert_woff2_on_import,
+                    Message::ToggleConvertWoff2
+                ),
+                if preferences.convert_woff2_on_import {
+                    "Turn off to leave .woff2 files out of imports"
+                } else {
+                    "Turn on to import web fonts. Windows can't use .woff2 files as they are."
+                }
             ),
             "Decompress .woff2 files to desktop .ttf/.otf automatically when dropped into inbox or onto the window.",
         ),
@@ -132,10 +220,20 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     for info in ALL_PROVIDERS {
         let enabled = state.is_provider_enabled(info.id);
         let count = state.cached_count_for_provider(info.id);
-        let (badge_label, badge_color) = match info.tag_support {
-            ProviderTagSupport::Full => ("Full tags", active_green()),
-            ProviderTagSupport::Curated => ("Curated tags", accent()),
-            ProviderTagSupport::CategoryOnly => ("Category only — no mood tags", warn_amber()),
+        let (badge_label, badge_color, badge_hint) = match info.tag_support {
+            ProviderTagSupport::Full => (
+                "Full tags",
+                active_green(),
+                "Can be filtered by category, mood and style",
+            ),
+            ProviderTagSupport::Curated => {
+                ("Curated tags", accent(), "Tags are chosen by hand for yafa")
+            }
+            ProviderTagSupport::CategoryOnly => (
+                "Category only — no mood tags",
+                warn_amber(),
+                "These fonts are missing when you filter by mood or style",
+            ),
         };
 
         let failure = state
@@ -152,18 +250,28 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                 row![
                     text(info.display_name).size(14).color(text_primary()),
                     space::horizontal(),
-                    view_toggle_switch(
-                        enabled,
-                        "On",
-                        "Off",
-                        accent(),
-                        text_muted(),
-                        Message::ToggleProvider(info.id.to_string()),
+                    tip(
+                        view_toggle_switch(
+                            enabled,
+                            "On",
+                            "Off",
+                            accent(),
+                            text_muted(),
+                            Message::ToggleProvider(info.id.to_string()),
+                        ),
+                        if enabled {
+                            format!(
+                                "Hide fonts from {} in Browse Online. Installed ones stay.",
+                                info.display_name
+                            )
+                        } else {
+                            format!("Show fonts from {} in Browse Online", info.display_name)
+                        },
                     ),
                 ]
                 .align_y(Alignment::Center),
                 row![
-                    text(badge_label).size(11).color(badge_color),
+                    tip(text(badge_label).size(11).color(badge_color), badge_hint),
                     space::horizontal().width(12),
                     text(format!("{count} cached")).size(11).color(text_muted()),
                     space::horizontal().width(12),
@@ -199,77 +307,22 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
 
     if let Some(paths) = &state.paths {
         library_row = library_row
-            .push(
-                button(
-                    container(
-                        text("Change Folder…")
-                            .size(11)
-                            .color(accent())
-                            .wrapping(Wrapping::None),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .height(Length::Fixed(28.0))
-                .padding([0, 12])
-                .on_press(Message::PickNewLibraryFolder)
-                .style(ghost_btn_style(false)),
-            )
-            .push(
-                button(
-                    container(
-                        text("Reveal Folder")
-                            .size(11)
-                            .color(text_primary())
-                            .wrapping(Wrapping::None),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .height(Length::Fixed(28.0))
-                .padding([0, 12])
-                .on_press(Message::RevealPath(paths.root.clone()))
-                .style(ghost_btn_style(false)),
-            );
+            .push(tip(
+                label_btn("Change Folder…", 11.0, accent(), 28.0)
+                    .on_press(Message::PickNewLibraryFolder)
+                    .style(ghost_btn_style(false)),
+                "Open another library, or start one in an empty folder. Your fonts are not moved.",
+            ))
+            .push(tip(
+                label_btn("Reveal Folder", 11.0, text_primary(), 28.0)
+                    .on_press(Message::RevealPath(paths.root.clone()))
+                    .style(ghost_btn_style(false)),
+                "Show the folder with your fonts, favorites and collections",
+            ));
     }
-
-    let modal_card = opaque(
-        mouse_area(
-            modal_panel(
-                container(
-                    column![
-                        header,
-                        general_col,
-                        providers_col,
-                        library_row,
-                        row![
-                            icon_credit(),
-                            space::horizontal(),
-                            button(
-                                container(
-                                    text("Done")
-                                        .size(12)
-                                        .color(on_accent())
-                                        .wrapping(Wrapping::None)
-                                )
-                                .center_y(Length::Fill)
-                            )
-                            .height(Length::Fixed(34.0))
-                            .padding([0, 22])
-                            .on_press(Message::ToggleSettings)
-                            .style(accent_btn_style()),
-                        ]
-                        .align_y(Alignment::Center),
-                    ]
-                    .spacing(18),
-                )
-                .padding(26),
-            )
-            .width(Length::Fixed(620.0))
-            .max_height(680.0),
-        )
-        .on_press(Message::Noop),
-    );
-
-    modal(modal_card, Message::ToggleSettings)
+    column![general_col, providers_col, library_row]
+        .spacing(18)
+        .into()
 }
 
 /// The credit that Flaticon's free license asks for. See `assets/icon/README.md`.
@@ -394,7 +447,7 @@ fn view_theme_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
                 text_primary()
             })
             .wrapping(Wrapping::None);
-        button(
+        let tile = button(
             column![sample, label]
                 .spacing(6)
                 .align_x(Alignment::Center)
@@ -403,8 +456,8 @@ fn view_theme_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
         .width(Length::Fill)
         .padding([5, 5])
         .on_press(Message::SetTheme(theme))
-        .style(choice_btn_style(is_chosen))
-        .into()
+        .style(choice_btn_style(is_chosen));
+        tip(tile, theme_hint(theme))
     });
     outlined(
         column![
@@ -420,6 +473,11 @@ fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
     const SIZE: f32 = 48.0;
     let tiles = AppIcon::ALL.map(|icon| {
         let is_chosen = icon == chosen;
+        let hint = match icon {
+            AppIcon::Tile => "Stands out on a dark taskbar",
+            AppIcon::DarkTile => "Stands out on a light taskbar",
+            AppIcon::Letter => "Only the letter, with an outline",
+        };
         let picture =
             crate::icon::picture(icon).map(|picture| image(picture).width(SIZE).height(SIZE));
         let label = text(icon.label())
@@ -438,7 +496,7 @@ fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
                 border: hairline_border(hairline()),
                 ..Default::default()
             });
-        button(
+        let tile = button(
             column![sample, label]
                 .spacing(6)
                 .align_x(Alignment::Center)
@@ -447,8 +505,8 @@ fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
         .width(Length::Fixed(110.0))
         .padding([5, 5])
         .on_press(Message::SetIcon(icon))
-        .style(choice_btn_style(is_chosen))
-        .into()
+        .style(choice_btn_style(is_chosen));
+        tip(tile, hint)
     });
     outlined(
         row![
@@ -464,6 +522,59 @@ fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
         ]
         .spacing(16),
     )
+}
+
+fn theme_hint(theme: AppTheme) -> &'static str {
+    match theme {
+        AppTheme::Obsidian => "Black with cream-colored text",
+        AppTheme::Graphite => "Neutral dark gray",
+        AppTheme::Midnight => "Dark blue",
+        AppTheme::Espresso => "Dark brown",
+        AppTheme::Paper => "Light and warm, like uncoated paper",
+        AppTheme::Daylight => "Light and neutral",
+    }
+}
+
+/// How the fonts are arranged in views the user hasn't changed.
+fn view_layout_setting(layouts: &ViewLayouts) -> Element<'_, Message> {
+    let choices = GridLayout::ALL.map(|layout| {
+        let is_chosen = layouts.default == layout;
+        let button = choice_btn(
+            layout.label(),
+            50.0,
+            is_chosen,
+            Message::SetDefaultLayout(layout),
+        );
+        tip(button, layout_hint(layout))
+    });
+    let has_others = layouts.views.values().any(|own| *own != layouts.default);
+    let everywhere = has_others.then(|| {
+        tip(
+            label_btn("Use Everywhere", 11.0, text_primary(), 28.0)
+                .on_press(Message::UseDefaultLayoutEverywhere)
+                .style(ghost_btn_style(false)),
+            "Forget what you chose in single views and show all of them like this",
+        )
+    });
+    setting_box(
+        "Default view",
+        row![]
+            .push(everywhere)
+            .push(space::horizontal().width(4))
+            .extend(choices)
+            .spacing(6)
+            .align_y(Alignment::Center),
+        "For views you haven't changed yet. Each one, like My Library or Browse Online, remembers what you last chose in it.",
+    )
+}
+
+pub(crate) fn layout_hint(layout: GridLayout) -> &'static str {
+    match layout {
+        GridLayout::List => "One slim line per font, to see many at once",
+        GridLayout::OneColumn => "One wide card per row, for long sample texts",
+        GridLayout::TwoColumns => "Two cards side by side",
+        GridLayout::ThreeColumns => "Three cards side by side",
+    }
 }
 
 /// Everything around the slider shows its effect at once.
@@ -483,14 +594,17 @@ fn view_contrast_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
             .wrapping(Wrapping::None)
             .width(52)
             .align_x(Alignment::End),
-            slider(
-                0.0..=f32::from(Appearance::MAX_CONTRAST),
-                contrast,
-                |value| Message::SetContrast(value as u8)
-            )
-            .step(5.0_f32)
-            .width(190)
-            .style(accent_slider_style),
+            tip(
+                slider(
+                    0.0..=f32::from(Appearance::MAX_CONTRAST),
+                    contrast,
+                    |value| Message::SetContrast(value as u8)
+                )
+                .step(5.0_f32)
+                .width(190)
+                .style(accent_slider_style),
+                "Drag to the right if gray text is hard to read"
+            ),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -501,15 +615,26 @@ fn view_contrast_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
 /// Chooses which Nerd Fonts builds are installed besides the standard one.
 fn view_nerd_font_setting(state: &AppState) -> Element<'_, Message> {
     let extras = &state.yafa_state.preferences.nerd_font_extras;
-    let toggle = |label, variant| {
+    let toggle = |label, variant, hint: &'static str| {
         let message = Message::ToggleNerdFontExtra(variant);
-        choice_btn(label, 68.0, extras.contains(&variant), message)
+        tip(
+            choice_btn(label, 68.0, extras.contains(&variant), message),
+            hint,
+        )
     };
     setting_box(
         "Extra Nerd Fonts builds",
         row![
-            toggle("Mono", NerdFontVariant::Mono),
-            toggle("Propo", NerdFontVariant::Propo),
+            toggle(
+                "Mono",
+                NerdFontVariant::Mono,
+                "For terminals that cut off wide icons"
+            ),
+            toggle(
+                "Propo",
+                NerdFontVariant::Propo,
+                "For text outside of terminals, such as menus and presentations"
+            ),
         ]
         .spacing(6),
         "The standard build is always installed. Mono squeezes icons into one character cell, Propo gives them their natural width.",
@@ -538,11 +663,9 @@ fn view_preview_cache_setting(state: &AppState) -> Element<'_, Message> {
         (500_u64, "500 MB"),
         (1024_u64, "1 GB"),
     ] {
-        caps = caps.push(choice_btn(
-            label,
-            58.0,
-            cap_mb == mb,
-            Message::SetPreviewCacheCapMb(mb),
+        caps = caps.push(tip(
+            choice_btn(label, 58.0, cap_mb == mb, Message::SetPreviewCacheCapMb(mb)),
+            format!("Keep up to {label} of downloaded previews. The oldest ones go first."),
         ));
     }
 
@@ -551,19 +674,12 @@ fn view_preview_cache_setting(state: &AppState) -> Element<'_, Message> {
             row![
                 text("Preview disk cache").size(14).color(text_primary()),
                 space::horizontal(),
-                button(
-                    container(
-                        text("Clear Cache")
-                            .size(11)
-                            .color(text_primary())
-                            .wrapping(Wrapping::None)
-                    )
-                    .center_y(Length::Fill)
-                )
-                .height(Length::Fixed(26.0))
-                .padding([0, 12])
-                .on_press(Message::ClearPreviewCache)
-                .style(ghost_btn_style(false)),
+                tip(
+                    label_btn("Clear Cache", 11.0, text_primary(), 26.0)
+                        .on_press(Message::ClearPreviewCache)
+                        .style(ghost_btn_style(false)),
+                    "Delete downloaded previews. They load again when needed, and your fonts stay."
+                ),
             ]
             .align_y(Alignment::Center),
             row![

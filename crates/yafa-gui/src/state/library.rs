@@ -312,6 +312,7 @@ impl AppState {
             && self.pending_collisions.is_empty()
             && self.color_panel.is_none()
             && !self.show_settings
+            && !self.show_shortcuts
             && !self.show_compare
             && !is_editing_details
     }

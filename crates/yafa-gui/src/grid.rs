@@ -17,6 +17,7 @@ use yafa_os::SystemFontOrigin;
 use yafa_sources::LocalStatus;
 
 use crate::installs::{InstallJob, plural};
+use crate::shortcuts::ShortcutAction;
 use crate::specimen_input::SpecimenInput;
 use crate::state::{
     AppState, CARD_FOOTER_HEIGHT, CARD_HEADER_HEIGHT, CARD_PADDING, CARD_SPACING, CardPreviewState,
@@ -26,9 +27,10 @@ use crate::theme::{
     Palette, accent_btn_style, card_action_btn_style, hairline, on_accent, slider_style_on,
     text_muted, text_primary, transparent_btn_style,
 };
+use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
-    Picture, horizontal, preview_note, slim_scrollable, specimen_image, style_dropdown,
-    truncate_label, view_toggle_switch,
+    Picture, active_hint, horizontal, preview_note, slim_scrollable, specimen_image,
+    style_dropdown, truncate_label, view_toggle_switch,
 };
 
 pub(crate) fn view_grid<'a>(
@@ -158,7 +160,7 @@ pub(crate) fn view_grid<'a>(
                 .active_preview
                 .as_ref()
                 .filter(|p| p.card_id == card.id);
-            grid_row = grid_row.push(match (preview, state.compact_list) {
+            grid_row = grid_row.push(match (preview, state.layout().is_list()) {
                 (None, false) => view_card(state, card, handle, look),
                 (None, true) => view_compact_row(state, card, handle, look),
                 (Some(preview), is_compact) => {
@@ -176,7 +178,7 @@ pub(crate) fn view_grid<'a>(
             grid_row = grid_row.push(space::horizontal().height(card_h));
         }
         keys.push(GridSlot::Row {
-            compact: state.compact_list,
+            compact: state.layout().is_list(),
             cols,
             index: r,
         });
@@ -288,27 +290,54 @@ fn text_btn<'a>(label: &'a str, color: Color, message: Message) -> Element<'a, M
         .into()
 }
 
+fn view_button<'a>(
+    state: &AppState,
+    label: &'static str,
+    card: &FontCardItem,
+    look: CardLook,
+) -> Element<'a, Message> {
+    let button = text_btn(label, look.detail, Message::OpenDrawer(card.id.clone()));
+    with_tooltip(
+        button,
+        "All styles, characters and details",
+        state.shortcut(ShortcutAction::OpenOverview),
+        Side::Below,
+    )
+}
+
 fn favorite_and_compare<'a>(
     state: &AppState,
     card: &FontCardItem,
     look: CardLook,
 ) -> Element<'a, Message> {
-    let icon = |icon: &'static str, is_on: bool, message| {
+    let icon = |icon: &'static str, is_on: bool, hint: &'static str, message| {
         let color = if is_on { look.ink } else { look.detail };
-        button(text(icon).size(12).color(color).wrapping(Wrapping::None))
+        let button = button(text(icon).size(12).color(color).wrapping(Wrapping::None))
             .padding([0, 4])
             .on_press(message)
-            .style(transparent_btn_style())
+            .style(transparent_btn_style());
+        tip(button, hint)
     };
+    let is_compared = state.is_in_compare(&card.slug);
     row![
         icon(
             if card.is_favorite { "★" } else { "☆" },
             card.is_favorite,
+            if card.is_favorite {
+                "Remove from Favorites"
+            } else {
+                "Add to Favorites"
+            },
             Message::ToggleFavorite(card.slug.clone()),
         ),
         icon(
             "⇄",
-            state.is_in_compare(&card.slug),
+            is_compared,
+            if is_compared {
+                "Remove from Compare"
+            } else {
+                "Mark for Compare, to see up to 3 fonts side by side"
+            },
             Message::ToggleCompareFont(card.id.clone()),
         ),
     ]
@@ -339,7 +368,7 @@ fn view_specimen<'a>(
                 .color(look.colors.text_muted)
                 .wrapping(Wrapping::None),
         );
-        let content: Element<'a, Message> = if state.compact_list {
+        let content: Element<'a, Message> = if state.layout().is_list() {
             row![name, note]
                 .spacing(10)
                 .align_y(Alignment::Center)
@@ -387,7 +416,7 @@ fn view_card<'a>(
     handle: Option<&'a Picture>,
     look: CardLook,
 ) -> Element<'a, Message> {
-    let (max_title_chars, max_foundry_chars, view_label) = match state.grid_columns {
+    let (max_title_chars, max_foundry_chars, view_label) = match state.effective_columns() {
         1 => (64, 60, "View Family"),
         2 => (32, 30, "View Family"),
         _ => (18, 18, "View"),
@@ -408,11 +437,7 @@ fn view_card<'a>(
         favorite_and_compare(state, card, look),
         space::horizontal(),
         details,
-        text_btn(
-            view_label,
-            look.detail,
-            Message::OpenDrawer(card.id.clone())
-        ),
+        view_button(state, view_label, card, look),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -475,7 +500,11 @@ fn license_warning<'a>(card: &FontCardItem, look: CardLook) -> Option<Element<'a
         LicenseKind::PersonalOnly => "Personal use only",
         _ => return None,
     };
-    Some(small_text(label, look.colors.warn_amber).into())
+    let hint = match card.license {
+        LicenseKind::PersonalOnly => "Paid work needs another license from the maker",
+        _ => "Check the terms of the maker before you use it for paid work",
+    };
+    Some(tip(small_text(label, look.colors.warn_amber), hint))
 }
 
 /// Installs the font or switches it on and off, or says where it comes from.
@@ -503,7 +532,7 @@ fn build_card_action<'a>(
             } else {
                 look.colors.text_muted
             };
-            button(in_line(small_text(label, color)))
+            let button = button(in_line(small_text(label, color)))
                 .height(Length::Fixed(CARD_FOOTER_HEIGHT))
                 .padding(0)
                 .on_press_maybe(
@@ -511,17 +540,27 @@ fn build_card_action<'a>(
                         .is_none()
                         .then(|| Message::InstallOnlineFamily(card.slug.clone())),
                 )
-                .style(card_action_btn_style(look.ink))
-                .into()
+                .style(card_action_btn_style(look.ink));
+            let hint = if state.yafa_state.preferences.activate_on_install {
+                "Download into your library and activate"
+            } else {
+                "Download into your library"
+            };
+            tip(button, hint)
         }
-        (_, status) => view_toggle_switch(
-            status == LocalStatus::Active,
-            "Active",
-            "Off",
-            look.colors.active_green,
-            look.colors.text_muted,
-            Message::ToggleFamilyActive(card.slug.clone()),
-        ),
+        (_, status) => {
+            let is_active = status == LocalStatus::Active;
+            let switch = view_toggle_switch(
+                is_active,
+                "Active",
+                "Off",
+                look.colors.active_green,
+                look.colors.text_muted,
+                Message::ToggleFamilyActive(card.slug.clone()),
+            );
+            let shortcut = state.shortcut(ShortcutAction::ToggleActive);
+            with_tooltip(switch, active_hint(is_active), shortcut, Side::Below)
+        }
     }
 }
 
@@ -559,11 +598,7 @@ fn view_compact_row<'a>(
             .width(Length::Fixed(62.0))
             .align_x(Alignment::End),
     )
-    .push(text_btn(
-        "View",
-        look.detail,
-        Message::OpenDrawer(card.id.clone()),
-    ))
+    .push(view_button(state, "View", card, look))
     .push(
         container(build_card_action(state, card, look))
             .width(Length::Fixed(98.0))
@@ -610,6 +645,9 @@ fn view_editor<'a>(
         .into()
 }
 
+const APPLY_HINT: &str = "Show this text in all previews";
+const RESET_HINT: &str = "Back to the name of the font and its usual style";
+
 fn weight_slider<'a>(
     preview: &CardPreviewState,
     look: CardLook,
@@ -632,7 +670,7 @@ fn view_active_card<'a>(
     editor: Element<'a, Message>,
     look: CardLook,
 ) -> Element<'a, Message> {
-    let style_width = if state.grid_columns >= 3 {
+    let style_width = if state.effective_columns() >= 3 {
         132.0
     } else {
         190.0
@@ -648,7 +686,7 @@ fn view_active_card<'a>(
         ));
     }
     // The text may say anything now, so this tells which font it is.
-    let is_narrow = state.grid_columns >= 3 && preview.styles.len() > 1;
+    let is_narrow = state.effective_columns() >= 3 && preview.styles.len() > 1;
     if !is_narrow {
         let name = truncate_label(&preview.font_name, 24);
         header = header.push(small_text(name, look.ink));
@@ -657,7 +695,11 @@ fn view_active_card<'a>(
     if let Some(slider) = weight_slider(
         preview,
         look,
-        if state.grid_columns >= 3 { 72.0 } else { 120.0 },
+        if state.effective_columns() >= 3 {
+            72.0
+        } else {
+            120.0
+        },
     ) {
         header = header.push(small_text("Weight", look.ink)).push(slider);
     }
@@ -665,13 +707,15 @@ fn view_active_card<'a>(
 
     let footer = row![
         // Its own margin would add to the one of the card.
-        container(text_btn(
-            "Apply to All",
-            look.ink,
-            Message::CardPreviewApplyToAll
+        container(tip(
+            text_btn("Apply to All", look.ink, Message::CardPreviewApplyToAll),
+            APPLY_HINT
         ))
         .padding(Padding::ZERO.left(-TEXT_INSET)),
-        text_btn("Reset", look.ink, Message::CardPreviewReset),
+        tip(
+            text_btn("Reset", look.ink, Message::CardPreviewReset),
+            RESET_HINT
+        ),
         space::horizontal(),
         text_btn(
             "View Family",
@@ -710,8 +754,14 @@ fn view_active_compact_row<'a>(
         .push(weight_slider(preview, look, 84.0))
         .push(
             row![
-                text_btn("All", look.ink, Message::CardPreviewApplyToAll),
-                text_btn("Reset", look.ink, Message::CardPreviewReset),
+                tip(
+                    text_btn("All", look.ink, Message::CardPreviewApplyToAll),
+                    APPLY_HINT
+                ),
+                tip(
+                    text_btn("Reset", look.ink, Message::CardPreviewReset),
+                    RESET_HINT
+                ),
                 text_btn(
                     "View",
                     look.ink,

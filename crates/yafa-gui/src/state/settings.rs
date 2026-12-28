@@ -240,18 +240,13 @@ impl AppState {
             }
 
             let compare_width = self.compare_text_width();
-            let mut geom = self.window_geometry.unwrap_or(WindowGeometry {
+            let geometry = WindowGeometry {
                 width,
                 height,
-                x: None,
-                y: None,
-            });
-            geom.width = width;
-            geom.height = height;
-            if self.window_geometry != Some(geom) {
-                self.window_geometry = Some(geom);
-                effects.push(AppEffect::SaveWindowGeometry(geom));
-            }
+                ..self.window_geometry.unwrap_or(WindowGeometry::DEFAULT)
+            };
+            self.window_geometry = Some(geometry);
+            effects.push(AppEffect::CheckMaximized);
             if self.compare_text_width() != compare_width {
                 effects.extend(self.compare_render_effects());
             }
@@ -267,17 +262,31 @@ impl AppState {
     }
 
     pub(super) fn window_moved(&mut self, x: i32, y: i32, effects: &mut Vec<AppEffect>) {
-        let mut geom = self.window_geometry.unwrap_or(WindowGeometry {
-            width: 1320,
-            height: 860,
-            x: None,
-            y: None,
-        });
-        geom.x = Some(x);
-        geom.y = Some(y);
-        if self.window_geometry != Some(geom) {
-            self.window_geometry = Some(geom);
-            effects.push(AppEffect::SaveWindowGeometry(geom));
+        let geometry = WindowGeometry {
+            x: Some(x),
+            y: Some(y),
+            ..self.window_geometry.unwrap_or(WindowGeometry::DEFAULT)
+        };
+        self.window_geometry = Some(geometry);
+        effects.push(AppEffect::CheckMaximized);
+    }
+
+    /// After the window was moved or resized. A maximized window is a bit larger than the screen,
+    /// so its own size and position are useless for the next start.
+    pub(super) fn window_placed(&mut self, maximized: bool, effects: &mut Vec<AppEffect>) {
+        let old = self.remembered_window;
+        let geometry = if maximized {
+            old.unwrap_or(WindowGeometry::DEFAULT)
+        } else {
+            self.window_geometry.unwrap_or(WindowGeometry::DEFAULT)
+        };
+        let geometry = WindowGeometry {
+            maximized,
+            ..geometry
+        };
+        if old != Some(geometry) {
+            self.remembered_window = Some(geometry);
+            effects.push(AppEffect::SaveWindowGeometry(geometry));
         }
     }
 

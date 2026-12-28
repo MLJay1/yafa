@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use iced::{Point, keyboard};
 use yafa_core::{
-    Appearance, FamilySummary, IndexedFontFile, LibraryIssue, LibraryProblem, WindowGeometry,
-    YafaPaths, YafaState, slugify_family,
+    Appearance, FamilySummary, GridLayout, IndexedFontFile, LibraryIssue, LibraryProblem,
+    ViewLayouts, WindowGeometry, YafaPaths, YafaState, slugify_family,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{CacheStats, MergedCatalogFamily};
@@ -29,6 +29,7 @@ use crate::edits::{EditLog, UndoStack};
 use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
 use crate::selection::{ConfirmAction, SelectionSummary};
+use crate::shortcuts::{ShortcutEdit, ShortcutMap};
 use model::{
     default_style_index, local_style_options, online_style_options, same_style_index, style_label,
     to_render_align,
@@ -40,9 +41,9 @@ pub use model::{
     CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult, ColorPanel, CompareFontItem,
     DetailsEditor, DetailsField, DrawerState, FontCardItem, GLYPHS_PER_PAGE, GlyphTile,
     LibrarySnapshot, LoadStatus, NavView, OverviewMode, PendingCollision, PreviewFont, PreviewInk,
-    PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, WATERFALL_SIZES_PX, WeightAxis,
-    code_point, default_sort_for_view,
+    PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset, Screen, SettingsPage,
+    SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, WATERFALL_SIZES_PX,
+    WeightAxis, code_point, default_sort_for_view,
 };
 pub use reducer::apply_message;
 
@@ -117,9 +118,20 @@ pub struct AppState {
     /// and Browse Online defaults to Popular).
     pub sort_order_custom: bool,
     pub random_seed: u64,
-    pub grid_columns: u8,
-    pub compact_list: bool,
+    /// How the fonts are arranged in each view, see [`AppState::layout`].
+    pub layouts: ViewLayouts,
+    /// The layout the images on display were rendered for.
+    pub(crate) shown_layout: GridLayout,
+    /// What the shortcut for the list goes back to.
+    pub(crate) last_columns: Option<GridLayout>,
     pub show_settings: bool,
+    pub settings_page: SettingsPage,
+    /// The shortcuts in use. They follow the ones in `yafa_state`.
+    pub shortcuts: ShortcutMap,
+    /// Set while a shortcut is being changed in the settings.
+    pub shortcut_edit: Option<ShortcutEdit>,
+    /// Whether the overview of all shortcuts is open.
+    pub show_shortcuts: bool,
     pub hovered_card: Option<String>,
     /// Index of the keyboard-focused card in `cached_cards`.
     pub focused_card_idx: Option<usize>,
@@ -168,8 +180,10 @@ pub struct AppState {
     pub preview_cache_stats: Option<CacheStats>,
     /// Last successful sync UNIX timestamps per provider ID shown in Settings.
     pub provider_last_synced: HashMap<String, i64>,
-    /// Latest remembered window size and position.
+    /// The size and position of the window right now.
     pub window_geometry: Option<WindowGeometry>,
+    /// How the window is opened next time.
+    pub remembered_window: Option<WindowGeometry>,
     /// Last observed window height, so horizontal-only resizes don't overwrite `viewport_height`.
     pub(crate) last_window_height: Option<u32>,
     /// Root of the library that is being opened instead of the current one.
@@ -248,9 +262,14 @@ impl AppState {
             sort_order: SortOrder::Alphabetical,
             sort_order_custom: false,
             random_seed: 0x9E37_79B9_7F4A_7C15,
-            grid_columns: 2,
-            compact_list: false,
+            layouts: ViewLayouts::default(),
+            shown_layout: GridLayout::default(),
+            last_columns: None,
             show_settings: false,
+            settings_page: SettingsPage::General,
+            shortcuts: ShortcutMap::default(),
+            shortcut_edit: None,
+            show_shortcuts: false,
             hovered_card: None,
             focused_card_idx: None,
             selected_cards: HashSet::new(),
@@ -281,6 +300,7 @@ impl AppState {
             preview_cache_stats: None,
             provider_last_synced: HashMap::new(),
             window_geometry: None,
+            remembered_window: None,
             last_window_height: None,
             switching_to: None,
             library_loading: false,
@@ -493,6 +513,7 @@ impl AppState {
     /// Whether a blocking overlay modal is open (used to guard keyboard grid navigation).
     pub fn has_modal_open(&self) -> bool {
         self.show_settings
+            || self.show_shortcuts
             || self.show_compare
             || self.drawer.is_some()
             || self.confirm.is_some()
