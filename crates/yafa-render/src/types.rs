@@ -198,6 +198,14 @@ pub struct InspectedAxis {
     pub max_value: f32,
 }
 
+/// A ready-made combination of axis values from the font's `fvar` table, such as "Bold".
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedInstanceInfo {
+    pub name: String,
+    /// A value for every axis of the font.
+    pub coordinates: Vec<(String, f32)>,
+}
+
 /// Supported character group extracted from the font's `cmap` table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharsetGroup {
@@ -223,6 +231,7 @@ impl TextCoverage {
 pub struct FontInspection {
     pub glyph_count: u32,
     pub axes: Vec<InspectedAxis>,
+    pub named_instances: Vec<NamedInstanceInfo>,
     pub features: Vec<OpenTypeFeatureInfo>,
     pub charset_groups: Vec<CharsetGroup>,
 }

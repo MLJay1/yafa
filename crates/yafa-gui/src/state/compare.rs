@@ -28,7 +28,7 @@ impl AppState {
         if !self.show_compare {
             return None;
         }
-        let (fg, bg) = self.canvas_theme.colors();
+        let (fg, bg) = self.canvas_colors();
         let count = self.compare_items.len();
         self.compare_items
             .get(idx)

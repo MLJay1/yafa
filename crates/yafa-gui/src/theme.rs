@@ -1,40 +1,233 @@
+//! The colors of the interface.
+//!
+//! Every theme is a [`Palette`]. [`use_appearance`] chooses the one that the functions named
+//! after the colors, such as [`text_primary`], answer with. The view does that before it builds
+//! anything, on the thread that also draws the widgets.
+
+use std::cell::Cell;
+
 use iced::overlay::menu;
 use iced::widget::{button, container, pick_list, scrollable, slider, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
+use yafa_core::{AppTheme, Appearance};
 
-// Fontshare-inspired matte obsidian editorial palette.
-pub const BG_BASE: Color = color!(0x0E0E0E);
-pub const BG_SURFACE: Color = color!(0x121212);
-pub const BG_ELEVATED: Color = color!(0x1C1C1B);
-pub const HAIRLINE: Color = color!(0x262626);
-pub const HAIRLINE_HOVER: Color = color!(0xE8E6D5);
+use crate::state::CanvasTheme;
 
-pub const CREAM: Color = color!(0xFAF8DF);
-pub const PAPER_LIGHT: Color = color!(0xF6F4EA);
-pub const INK_DARK: Color = color!(0x0E0E0E);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    pub bg_base: Color,
+    pub bg_surface: Color,
+    pub bg_elevated: Color,
+    pub hairline: Color,
+    pub hairline_hover: Color,
+    /// Fills what is chosen, and colors the most important text.
+    pub accent: Color,
+    pub on_accent: Color,
+    pub text_primary: Color,
+    pub text_muted: Color,
+    pub active_green: Color,
+    pub warn_amber: Color,
+    pub danger_red: Color,
+}
 
-pub const TEXT_PRIMARY: Color = color!(0xF5F4EB);
-pub const TEXT_MUTED: Color = color!(0x7E7E78);
+/// Fontshare-inspired matte black with warm white.
+const OBSIDIAN: Palette = Palette {
+    bg_base: color!(0x0E0E0E),
+    bg_surface: color!(0x121212),
+    bg_elevated: color!(0x1C1C1B),
+    hairline: color!(0x262626),
+    hairline_hover: color!(0xE8E6D5),
+    accent: color!(0xFAF8DF),
+    on_accent: color!(0x0E0E0E),
+    text_primary: color!(0xF5F4EB),
+    text_muted: color!(0x7E7E78),
+    active_green: color!(0x7FE3A2),
+    warn_amber: color!(0xF4C97A),
+    danger_red: color!(0xE07A72),
+};
 
-pub const ACTIVE_GREEN: Color = color!(0x7FE3A2);
-pub const WARN_AMBER: Color = color!(0xF4C97A);
-pub const DANGER_RED: Color = color!(0xE07A72);
+/// Dark gray instead of black, which is softer on the eyes.
+const GRAPHITE: Palette = Palette {
+    bg_base: color!(0x1E1F21),
+    bg_surface: color!(0x242528),
+    bg_elevated: color!(0x303236),
+    hairline: color!(0x3B3D42),
+    hairline_hover: color!(0xD5D7DC),
+    accent: color!(0xECEDEF),
+    on_accent: color!(0x1A1B1D),
+    text_primary: color!(0xF0F1F3),
+    text_muted: color!(0x989BA2),
+    active_green: color!(0x86E0A6),
+    warn_amber: color!(0xF2CA80),
+    danger_red: color!(0xEE8A82),
+};
 
-/// Darker variants for text on [`PAPER_LIGHT`].
-pub const ACTIVE_GREEN_INK: Color = color!(0x1F7A43);
-pub const WARN_AMBER_INK: Color = color!(0x8A5A00);
+const MIDNIGHT: Palette = Palette {
+    bg_base: color!(0x0B1120),
+    bg_surface: color!(0x101829),
+    bg_elevated: color!(0x1B2540),
+    hairline: color!(0x26324F),
+    hairline_hover: color!(0xC4D4F5),
+    accent: color!(0xB4CCFF),
+    on_accent: color!(0x0B1120),
+    text_primary: color!(0xE9EFFB),
+    text_muted: color!(0x7F8EAD),
+    active_green: color!(0x79E2B0),
+    warn_amber: color!(0xF5CC83),
+    danger_red: color!(0xF08A8A),
+};
 
-pub fn app_theme() -> Theme {
-    Theme::Dark
+const ESPRESSO: Palette = Palette {
+    bg_base: color!(0x17110D),
+    bg_surface: color!(0x1D1611),
+    bg_elevated: color!(0x2B211A),
+    hairline: color!(0x3A2D23),
+    hairline_hover: color!(0xEAD5BF),
+    accent: color!(0xF0C79A),
+    on_accent: color!(0x1C130C),
+    text_primary: color!(0xF7EBDD),
+    text_muted: color!(0x9C8875),
+    active_green: color!(0x9FD98C),
+    warn_amber: color!(0xF4CF72),
+    danger_red: color!(0xEB8372),
+};
+
+const PAPER: Palette = Palette {
+    bg_base: color!(0xF6F4EA),
+    bg_surface: color!(0xFCFBF5),
+    bg_elevated: color!(0xE9E6D8),
+    hairline: color!(0xD6D2C0),
+    hairline_hover: color!(0x45443C),
+    accent: color!(0x0E0E0E),
+    on_accent: color!(0xFAF8DF),
+    text_primary: color!(0x111111),
+    text_muted: color!(0x6C6A60),
+    active_green: color!(0x1F7A43),
+    warn_amber: color!(0x8A5A00),
+    danger_red: color!(0xB3352C),
+};
+
+const DAYLIGHT: Palette = Palette {
+    bg_base: color!(0xFFFFFF),
+    bg_surface: color!(0xFAFAFB),
+    bg_elevated: color!(0xECEDF0),
+    hairline: color!(0xD9DBE0),
+    hairline_hover: color!(0x3C4048),
+    accent: color!(0x1C4FD6),
+    on_accent: color!(0xFFFFFF),
+    text_primary: color!(0x14161A),
+    text_muted: color!(0x676C76),
+    active_green: color!(0x1B7A45),
+    warn_amber: color!(0x8A5A00),
+    danger_red: color!(0xB9302B),
+};
+
+fn mix(from: Color, to: Color, amount: f32) -> Color {
+    let mix = |from: f32, to: f32| from + (to - from) * amount;
+    Color::from_rgb(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b))
+}
+
+impl Palette {
+    pub fn of(appearance: Appearance) -> Self {
+        let colors = match appearance.theme {
+            AppTheme::Obsidian => OBSIDIAN,
+            AppTheme::Graphite => GRAPHITE,
+            AppTheme::Midnight => MIDNIGHT,
+            AppTheme::Espresso => ESPRESSO,
+            AppTheme::Paper => PAPER,
+            AppTheme::Daylight => DAYLIGHT,
+        };
+        let extreme = if appearance.theme.is_light() {
+            Color::BLACK
+        } else {
+            Color::WHITE
+        };
+        colors.with_contrast(appearance.contrast_amount(), extreme)
+    }
+
+    /// Moves everything that has to be read or made out towards the color of the main text.
+    /// Backgrounds stay as they are, so a theme keeps its character.
+    fn with_contrast(self, amount: f32, extreme: Color) -> Self {
+        let text = mix(self.text_primary, extreme, amount);
+        Self {
+            text_primary: text,
+            text_muted: mix(self.text_muted, text, amount * 0.65),
+            hairline: mix(self.hairline, text, amount * 0.35),
+            active_green: mix(self.active_green, text, amount * 0.25),
+            warn_amber: mix(self.warn_amber, text, amount * 0.25),
+            danger_red: mix(self.danger_red, text, amount * 0.25),
+            ..self
+        }
+    }
+
+    /// The colors for previews. They can be as dark or light as the theme, or the opposite.
+    pub fn of_canvas(appearance: Appearance, canvas: CanvasTheme) -> Self {
+        let theme = match (canvas, appearance.theme.is_light()) {
+            (CanvasTheme::Dark, true) => AppTheme::Obsidian,
+            (CanvasTheme::Light, false) => AppTheme::Paper,
+            _ => appearance.theme,
+        };
+        Self::of(Appearance {
+            theme,
+            ..appearance
+        })
+    }
+}
+
+thread_local! {
+    static PALETTE: Cell<Palette> = const { Cell::new(OBSIDIAN) };
+}
+
+/// Decides on the colors of everything built and drawn on this thread from now on.
+pub fn use_appearance(appearance: Appearance) {
+    PALETTE.set(Palette::of(appearance));
+}
+
+macro_rules! colors {
+    ($($name:ident),*) => {
+        $(pub fn $name() -> Color {
+            PALETTE.get().$name
+        })*
+    };
+}
+
+colors!(
+    bg_base,
+    bg_surface,
+    bg_elevated,
+    hairline,
+    hairline_hover,
+    accent,
+    on_accent,
+    text_primary,
+    text_muted,
+    active_green,
+    warn_amber,
+    danger_red
+);
+
+/// Black for shadows and behind dialogs. A light window needs less of it.
+pub fn shade(strength: f32) -> Color {
+    let is_light = bg_base().relative_luminance() > 0.5;
+    Color::BLACK.scale_alpha(strength * if is_light { 0.45 } else { 1.0 })
+}
+
+/// For the few things that are not given colors of their own.
+pub fn app_theme(theme: AppTheme) -> Theme {
+    if theme.is_light() {
+        Theme::Light
+    } else {
+        Theme::Dark
+    }
 }
 
 /// What lies in front of the fonts, such as a message.
 pub fn floating_style(accent: Color) -> container::Style {
     container::Style {
-        background: Some(Background::Color(BG_ELEVATED)),
+        background: Some(Background::Color(bg_elevated())),
         border: hairline_border(accent),
         shadow: Shadow {
-            color: Color::BLACK.scale_alpha(0.6),
+            color: shade(0.6),
             offset: Vector::new(0.0, 4.0),
             blur_radius: 18.0,
         },
@@ -73,7 +266,7 @@ pub fn slim_scrollbar_style(theme: &Theme, status: scrollable::Status) -> scroll
         background: None,
         border: Border::default(),
         scroller: scrollable::Scroller {
-            background: CREAM.scale_alpha(opacity).into(),
+            background: accent().scale_alpha(opacity).into(),
             border: iced::border::rounded(3),
         },
     };
@@ -84,39 +277,48 @@ pub fn slim_scrollbar_style(theme: &Theme, status: scrollable::Status) -> scroll
     }
 }
 
-/// Editorial warm-cream slider matching the matte obsidian palette instead of iced's default blue.
-pub fn cream_slider_style(_theme: &Theme, status: slider::Status) -> slider::Style {
-    let (handle_bg, radius, filled) = match status {
-        slider::Status::Dragged => (TEXT_PRIMARY, 7.0, CREAM),
-        slider::Status::Hovered => (TEXT_PRIMARY, 6.5, CREAM),
-        slider::Status::Active => (CREAM, 6.0, CREAM.scale_alpha(0.85)),
-    };
-    slider::Style {
-        rail: slider::Rail {
-            backgrounds: (Background::Color(filled), Background::Color(HAIRLINE)),
-            width: 3.0,
-            border: iced::border::rounded(2),
-        },
-        handle: slider::Handle {
-            shape: slider::HandleShape::Circle { radius },
-            background: Background::Color(handle_bg),
-            border_width: 1.5,
-            border_color: BG_BASE,
-        },
+pub fn accent_slider_style(theme: &Theme, status: slider::Status) -> slider::Style {
+    slider_style_on(PALETTE.get())(theme, status)
+}
+
+/// For a slider that lies on a preview, which can have other colors than the window.
+pub fn slider_style_on(colors: Palette) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |_, status| {
+        let (handle, radius, filled) = match status {
+            slider::Status::Dragged => (colors.text_primary, 7.0, colors.accent),
+            slider::Status::Hovered => (colors.text_primary, 6.5, colors.accent),
+            slider::Status::Active => (colors.accent, 6.0, colors.accent.scale_alpha(0.85)),
+        };
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (
+                    Background::Color(filled),
+                    Background::Color(colors.hairline),
+                ),
+                width: 3.0,
+                border: iced::border::rounded(2),
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius },
+                background: Background::Color(handle),
+                border_width: 1.5,
+                border_color: colors.bg_base,
+            },
+        }
     }
 }
 
-pub fn cream_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
+pub fn accent_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
     |_, status| button::Style {
         background: Some(Background::Color(
             if matches!(status, button::Status::Hovered) {
-                TEXT_PRIMARY
+                text_primary()
             } else {
-                CREAM
+                accent()
             },
         )),
-        text_color: INK_DARK,
-        border: hairline_border(CREAM),
+        text_color: on_accent(),
+        border: hairline_border(accent()),
         ..Default::default()
     }
 }
@@ -125,13 +327,13 @@ pub fn ghost_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> butto
     move |_, status| button::Style {
         background: Some(Background::Color(
             if active || matches!(status, button::Status::Hovered) {
-                BG_ELEVATED
+                bg_elevated()
             } else {
-                BG_BASE
+                bg_base()
             },
         )),
-        text_color: if active { CREAM } else { TEXT_PRIMARY },
-        border: hairline_border(HAIRLINE),
+        text_color: if active { accent() } else { text_primary() },
+        border: hairline_border(hairline()),
         ..Default::default()
     }
 }
@@ -139,7 +341,7 @@ pub fn ghost_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> butto
 pub fn transparent_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
     |_, _| button::Style {
         background: None,
-        text_color: TEXT_PRIMARY,
+        text_color: text_primary(),
         ..Default::default()
     }
 }
@@ -158,7 +360,7 @@ pub fn card_action_btn_style(
         } else {
             button::Style {
                 background: None,
-                text_color: TEXT_PRIMARY,
+                text_color: text_primary(),
                 ..Default::default()
             }
         }
@@ -167,17 +369,17 @@ pub fn card_action_btn_style(
 
 pub fn minimal_input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
     let border_color = match status {
-        text_input::Status::Focused { .. } => HAIRLINE_HOVER,
-        text_input::Status::Hovered => Color::from_rgb8(0x4A, 0x4A, 0x46),
+        text_input::Status::Focused { .. } => hairline_hover(),
+        text_input::Status::Hovered => mix(hairline(), text_primary(), 0.17),
         _ => Color::TRANSPARENT,
     };
     text_input::Style {
-        background: Background::Color(BG_BASE),
+        background: Background::Color(bg_base()),
         border: hairline_border(border_color),
-        icon: TEXT_MUTED,
-        placeholder: TEXT_MUTED,
-        value: TEXT_PRIMARY,
-        selection: Color::from_rgba8(0xFA, 0xF8, 0xDF, 0.25),
+        icon: text_muted(),
+        placeholder: text_muted(),
+        value: text_primary(),
+        selection: accent().scale_alpha(0.25),
     }
 }
 
@@ -185,13 +387,13 @@ pub fn danger_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
     |_, status| button::Style {
         background: Some(Background::Color(
             if matches!(status, button::Status::Hovered) {
-                DANGER_RED.scale_alpha(0.22)
+                danger_red().scale_alpha(0.22)
             } else {
-                DANGER_RED.scale_alpha(0.10)
+                danger_red().scale_alpha(0.10)
             },
         )),
-        text_color: DANGER_RED,
-        border: hairline_border(DANGER_RED),
+        text_color: danger_red(),
+        border: hairline_border(danger_red()),
         ..Default::default()
     }
 }
@@ -200,14 +402,14 @@ pub fn danger_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
 pub fn choice_btn_style(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
         background: Some(Background::Color(if chosen {
-            CREAM
+            accent()
         } else if matches!(status, button::Status::Hovered) {
-            BG_ELEVATED
+            bg_elevated()
         } else {
-            BG_BASE
+            bg_base()
         })),
-        text_color: if chosen { INK_DARK } else { TEXT_MUTED },
-        border: subtle_border(if chosen { CREAM } else { HAIRLINE }),
+        text_color: if chosen { on_accent() } else { text_muted() },
+        border: subtle_border(if chosen { accent() } else { hairline() }),
         ..Default::default()
     }
 }
@@ -228,15 +430,81 @@ pub fn dropdown_style(ink: Color) -> impl Fn(&Theme, pick_list::Status) -> pick_
 
 pub fn menu_style(_: &Theme) -> menu::Style {
     menu::Style {
-        background: Background::Color(BG_ELEVATED),
-        border: hairline_border(TEXT_MUTED),
-        text_color: TEXT_PRIMARY,
-        selected_text_color: INK_DARK,
-        selected_background: Background::Color(CREAM),
+        background: Background::Color(bg_elevated()),
+        border: hairline_border(text_muted()),
+        text_color: text_primary(),
+        selected_text_color: on_accent(),
+        selected_background: Background::Color(accent()),
         shadow: Shadow {
-            color: Color::BLACK.scale_alpha(0.5),
+            color: shade(0.5),
             offset: Vector::new(0.0, 4.0),
             blur_radius: 12.0,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palettes(contrast: u8) -> impl Iterator<Item = (AppTheme, Palette)> {
+        AppTheme::ALL
+            .into_iter()
+            .map(move |theme| (theme, Palette::of(Appearance { theme, contrast })))
+    }
+
+    #[test]
+    fn text_can_be_read_in_every_theme() {
+        for contrast in [0, 50, 100] {
+            for (theme, colors) in palettes(contrast) {
+                let grounds = [colors.bg_base, colors.bg_surface];
+                let texts = [
+                    colors.text_primary,
+                    colors.text_muted,
+                    colors.accent,
+                    colors.active_green,
+                    colors.warn_amber,
+                    colors.danger_red,
+                ];
+                for (n, text) in texts.into_iter().enumerate() {
+                    for ground in grounds {
+                        let ratio = text.relative_contrast(ground);
+                        assert!(ratio >= 4.5, "{theme:?}, text {n}: {ratio:.2}");
+                    }
+                }
+                let ratio = colors.on_accent.relative_contrast(colors.accent);
+                assert!(ratio >= 4.5, "{theme:?}, on accent: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn more_contrast_makes_secondary_text_and_lines_easier_to_see() {
+        for ((theme, low), (_, high)) in palettes(0).zip(palettes(100)) {
+            let ratio = |text: Color, colors: Palette| text.relative_contrast(colors.bg_base);
+            // The strictest level of the web accessibility guidelines asks for 7.
+            assert!(ratio(high.text_muted, high) >= 10.0, "{theme:?}");
+            assert!(ratio(high.text_muted, high) > ratio(low.text_muted, low) * 1.8);
+            assert!(ratio(high.hairline, high) > ratio(low.hairline, low) * 1.5);
+            // Secondary text still looks different from the main text.
+            assert!(ratio(high.text_muted, high) < ratio(high.text_primary, high) * 0.85);
+            assert_eq!(low.bg_base, high.bg_base);
+        }
+    }
+
+    #[test]
+    fn a_canvas_is_as_dark_as_its_name_in_every_theme() {
+        for theme in AppTheme::ALL {
+            let appearance = Appearance { theme, contrast: 0 };
+            let brightness = |canvas| {
+                Palette::of_canvas(appearance, canvas)
+                    .bg_base
+                    .relative_luminance()
+            };
+            assert!(brightness(CanvasTheme::Dark) < 0.05);
+            assert!(brightness(CanvasTheme::Light) > 0.8);
+            let own = Palette::of_canvas(appearance, CanvasTheme::matching(theme));
+            assert_eq!(own, Palette::of(appearance));
+        }
     }
 }

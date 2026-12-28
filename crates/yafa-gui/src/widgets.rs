@@ -12,23 +12,23 @@ use yafa_core::PreviewAlignment;
 
 use crate::state::{AppState, Message, NavView, PreviewFont, PreviewStyleOption, SpecimenBitmap};
 use crate::theme::{
-    BG_SURFACE, HAIRLINE, HAIRLINE_HOVER, INK_DARK, TEXT_MUTED, TEXT_PRIMARY, cream_btn_style,
-    dropdown_style, ghost_btn_style, hairline_border, menu_style, slim_scrollbar_style,
+    accent_btn_style, bg_surface, dropdown_style, ghost_btn_style, hairline, hairline_border,
+    hairline_hover, menu_style, on_accent, shade, slim_scrollbar_style, text_primary,
 };
 
 /// Height of a [`view_toggle_switch`].
 pub(crate) const TOGGLE_HEIGHT: f32 = 24.0;
 
 /// Unambiguous sliding toggle switch with an explicit label, replacing state-ambiguous buttons.
-/// Its colors work on dark and light backgrounds.
 pub fn view_toggle_switch<'a>(
     is_on: bool,
     on_label: &'static str,
     off_label: &'static str,
-    accent: Color,
+    on_color: Color,
+    off_color: Color,
     message: Message,
 ) -> Element<'a, Message> {
-    let color = if is_on { accent } else { TEXT_MUTED };
+    let color = if is_on { on_color } else { off_color };
     let knob = container(space::horizontal())
         .width(Length::Fixed(12.0))
         .height(Length::Fixed(12.0))
@@ -80,7 +80,7 @@ pub fn view_toggle_switch<'a>(
         .on_press(message)
         .style(move |_, status| button::Style {
             background: matches!(status, button::Status::Hovered)
-                .then(|| Background::Color(TEXT_MUTED.scale_alpha(0.18))),
+                .then(|| Background::Color(off_color.scale_alpha(0.18))),
             text_color: color,
             border: iced::border::rounded(4),
             ..Default::default()
@@ -106,12 +106,12 @@ pub(crate) fn small_btn<'a>(
     message: Message,
     primary: bool,
 ) -> Element<'a, Message> {
-    let color = if primary { INK_DARK } else { TEXT_PRIMARY };
+    let color = if primary { on_accent() } else { text_primary() };
     let btn = button(text(label).size(12).color(color).wrapping(Wrapping::None))
         .padding([5, 12])
         .on_press(message);
     if primary {
-        btn.style(cream_btn_style()).into()
+        btn.style(accent_btn_style()).into()
     } else {
         btn.style(ghost_btn_style(false)).into()
     }
@@ -138,8 +138,8 @@ pub(crate) fn modal_panel<'a>(
     container(slim_scrollable(content))
         .padding(2)
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_SURFACE)),
-            border: hairline_border(HAIRLINE_HOVER),
+            background: Some(Background::Color(bg_surface())),
+            border: hairline_border(hairline_hover()),
             ..Default::default()
         })
 }
@@ -149,7 +149,7 @@ pub(crate) fn section_divider<'a>() -> Element<'a, Message> {
         .width(Length::Fill)
         .height(Length::Fixed(1.0))
         .style(|_| container::Style {
-            background: Some(Background::Color(HAIRLINE)),
+            background: Some(Background::Color(hairline())),
             ..Default::default()
         })
         .into()
@@ -191,7 +191,7 @@ pub(crate) fn modal<'a>(
                 .center(Length::Fill)
                 .padding(24)
                 .style(|_| container::Style {
-                    background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.76))),
+                    background: Some(Background::Color(shade(0.76))),
                     ..Default::default()
                 }),
         )
@@ -215,6 +215,16 @@ impl Picture {
             size: bitmap.display_size(),
         }
     }
+}
+
+/// The images in the overview of a font. What isn't rendered yet is missing.
+#[derive(Default)]
+pub struct OverviewPictures<'a> {
+    pub specimen: Option<&'a Picture>,
+    /// See [`crate::state::DrawerState::waterfall`].
+    pub waterfall: Vec<&'a Picture>,
+    /// See [`crate::state::DrawerState::glyph_tiles`].
+    pub glyphs: Vec<&'a Picture>,
 }
 
 /// An image of rendered text, as large as fits, at the side chosen in the settings.
@@ -242,14 +252,14 @@ pub(crate) fn horizontal(alignment: PreviewAlignment) -> Horizontal {
     }
 }
 
-/// A style in the dropdown. Two styles can have the same name.
+/// An entry of a dropdown. Two of them can have the same name.
 #[derive(Clone, PartialEq)]
-struct StyleChoice {
+struct Choice {
     idx: usize,
     label: String,
 }
 
-impl fmt::Display for StyleChoice {
+impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.label)
     }
@@ -263,22 +273,36 @@ pub(crate) fn style_dropdown<'a>(
     ink: Color,
     on_select: fn(usize) -> Message,
 ) -> Element<'a, Message> {
-    let choice = |(idx, style): (usize, &PreviewStyleOption)| StyleChoice {
+    let labels = styles.iter().map(|style| style.label.as_str());
+    dropdown(labels, Some(selected), size, ink, on_select)
+}
+
+/// Chooses one of `labels` by its place among them.
+pub(crate) fn dropdown<'a, 'l>(
+    labels: impl Iterator<Item = &'l str>,
+    selected: Option<usize>,
+    size: Size,
+    ink: Color,
+    on_select: fn(usize) -> Message,
+) -> Element<'a, Message> {
+    let choice = |(idx, label)| Choice {
         idx,
-        label: truncate_label(&style.label, (size.width / 6.5) as usize - 3),
+        label: truncate_label(label, (size.width / 6.5) as usize - 3),
     };
-    let choices: Vec<_> = styles.iter().enumerate().map(choice).collect();
-    let chosen = choices.get(selected).cloned();
+    let choices: Vec<_> = labels.enumerate().map(choice).collect();
+    let count = choices.len();
+    let chosen = selected.and_then(|selected| choices.get(selected).cloned());
     const MAX_MENU_HEIGHT: f32 = 260.0;
     // The line of text is a bit higher than its letters. Entries of the menu are as high as the
     // closed dropdown.
     let line_height = 11.0 * 1.3;
     pick_list(choices, chosen, move |choice| on_select(choice.idx))
+        .placeholder("Custom")
         .text_size(11)
         .padding([(size.height - line_height) / 2.0, 8.0])
         .width(Length::Fixed(size.width))
         .menu_height(Length::Fixed(
-            (styles.len() as f32 * size.height).min(MAX_MENU_HEIGHT),
+            (count as f32 * size.height).min(MAX_MENU_HEIGHT),
         ))
         .style(dropdown_style(ink))
         .menu_style(menu_style)

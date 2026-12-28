@@ -25,6 +25,65 @@ pub struct WindowGeometry {
     pub y: Option<i32>,
 }
 
+/// The colors of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppTheme {
+    Graphite,
+    Midnight,
+    Espresso,
+    Paper,
+    Daylight,
+    /// Also stands in for themes this version doesn't know, or the whole file couldn't be read.
+    #[default]
+    #[serde(other)]
+    Obsidian,
+}
+
+impl AppTheme {
+    pub const ALL: [Self; 6] = [
+        Self::Obsidian,
+        Self::Graphite,
+        Self::Midnight,
+        Self::Espresso,
+        Self::Paper,
+        Self::Daylight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Obsidian => "Obsidian",
+            Self::Graphite => "Graphite",
+            Self::Midnight => "Midnight",
+            Self::Espresso => "Espresso",
+            Self::Paper => "Paper",
+            Self::Daylight => "Daylight",
+        }
+    }
+
+    pub fn is_light(self) -> bool {
+        matches!(self, Self::Paper | Self::Daylight)
+    }
+}
+
+/// How the window looks. Stored per computer, because it depends on the display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: AppTheme,
+    /// How much the contrast of a theme is raised, from 0 to [`Self::MAX_CONTRAST`].
+    pub contrast: u8,
+}
+
+impl Appearance {
+    pub const MAX_CONTRAST: u8 = 100;
+
+    /// The contrast from 0 to 1.
+    pub fn contrast_amount(self) -> f32 {
+        f32::from(self.contrast.min(Self::MAX_CONTRAST)) / f32::from(Self::MAX_CONTRAST)
+    }
+}
+
 /// Machine-local pointer configuration stored at:
 /// - Windows: `%APPDATA%\yafa\config.toml`
 /// - Linux: `~/.config/yafa/config.toml`
@@ -33,6 +92,8 @@ pub struct AppConfig {
     pub library_path: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowGeometry>,
+    #[serde(default)]
+    pub appearance: Appearance,
 }
 
 impl AppConfig {
@@ -40,6 +101,7 @@ impl AppConfig {
         Ok(Self {
             library_path: default_library_root()?,
             window: None,
+            appearance: Appearance::default(),
         })
     }
 

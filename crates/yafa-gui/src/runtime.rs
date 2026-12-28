@@ -11,8 +11,8 @@ use iced::widget::{Id, operation};
 use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
-    AppConfig, CacheDb, CollisionPolicy, FormatPreference, InstallFamily, NerdFontVariant,
-    WindowGeometry, YafaPaths, YafaState, default_config_file, default_library_root,
+    AppConfig, Appearance, CacheDb, CollisionPolicy, FormatPreference, InstallFamily,
+    NerdFontVariant, YafaPaths, YafaState, default_config_file, default_library_root,
     export_families_zip, open_library_state,
 };
 use yafa_os::{
@@ -37,12 +37,13 @@ use crate::library::{
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::state::{
-    AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, PreviewFont, ProviderFailure,
-    RenderedText, Screen, SpecimenBitmap, SyncScope, apply_message,
+    AppEffect, AppState, CanvasTheme, CatalogSyncResult, GlyphTile, LibrarySnapshot, Message,
+    PreviewFont, ProviderFailure, RenderedText, Screen, SpecimenBitmap, SyncScope, apply_message,
 };
 use crate::theme::app_theme;
 use crate::view;
 use crate::watcher::{DebouncedWatcher, WatchFingerprint};
+use crate::widgets::OverviewPictures;
 use crate::widgets::Picture;
 
 /// Maximum concurrent background preview downloads / specimen renders.
@@ -75,6 +76,7 @@ pub struct YafaApp {
     library: Arc<LibraryAccess>,
     watch: Arc<Mutex<WatchState>>,
     window_save_seq: Arc<AtomicU64>,
+    appearance_save_seq: Arc<AtomicU64>,
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
@@ -91,7 +93,8 @@ pub struct YafaApp {
     card_handles: HashMap<String, Picture>,
     card_preview: ShownBitmap,
     drawer_specimen: ShownBitmap,
-    glyph_specimen: ShownBitmap,
+    waterfall: Vec<ShownBitmap>,
+    glyph_tiles: Vec<ShownBitmap>,
     compare_handles: HashMap<String, ShownBitmap>,
 }
 
@@ -115,6 +118,8 @@ impl YafaApp {
             let paths = resolve_paths(&cfg);
             let mut state = AppState::workspace(paths.clone());
             state.window_geometry = cfg.window;
+            state.appearance = cfg.appearance;
+            state.canvas_theme = CanvasTheme::matching(cfg.appearance.theme);
             if let Some(geom) = cfg.window {
                 state.viewport_height = (geom.height as f32 - 140.0).max(320.0);
             }
@@ -153,6 +158,7 @@ impl YafaApp {
             library: Arc::default(),
             watch: Arc::default(),
             window_save_seq: Arc::new(AtomicU64::new(0)),
+            appearance_save_seq: Arc::new(AtomicU64::new(0)),
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
@@ -167,7 +173,8 @@ impl YafaApp {
             card_handles: HashMap::new(),
             card_preview: ShownBitmap::default(),
             drawer_specimen: ShownBitmap::default(),
-            glyph_specimen: ShownBitmap::default(),
+            waterfall: Vec::new(),
+            glyph_tiles: Vec::new(),
             compare_handles: HashMap::new(),
         };
         let task = app.dispatch_effects(init_effects);
@@ -179,7 +186,7 @@ impl YafaApp {
     }
 
     pub fn theme(&self) -> Theme {
-        app_theme()
+        app_theme(self.state.appearance.theme)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -382,8 +389,12 @@ impl YafaApp {
         let drawer = state.drawer.as_ref();
         self.drawer_specimen
             .show(drawer.and_then(|d| d.specimen_bitmap.as_ref()));
-        self.glyph_specimen
-            .show(drawer.and_then(|d| d.glyph_specimen_bitmap.as_ref()));
+        show_all(
+            &mut self.waterfall,
+            drawer.map_or(&[][..], |d| &d.waterfall).iter(),
+        );
+        let tiles = drawer.map_or(&[][..], |d| &d.glyph_tiles);
+        show_all(&mut self.glyph_tiles, tiles.iter().map(|tile| &tile.bitmap));
 
         let items = &state.compare_items;
         self.compare_slots
@@ -406,8 +417,11 @@ impl YafaApp {
             &self.scrollable_id,
             &self.card_handles,
             self.card_preview.picture(),
-            self.drawer_specimen.picture(),
-            self.glyph_specimen.picture(),
+            OverviewPictures {
+                specimen: self.drawer_specimen.picture(),
+                waterfall: pictures(&self.waterfall),
+                glyphs: pictures(&self.glyph_tiles),
+            },
             |card_id| self.compare_handles.get(card_id)?.picture(),
         )
     }
@@ -777,10 +791,45 @@ impl YafaApp {
                     },
                 )
             }
-            AppEffect::RenderGlyphSpecimen {
-                slug: _,
+            AppEffect::RenderWaterfall {
                 font,
                 text,
+                sizes_px,
+                max_width_px,
+                letter_spacing_em,
+                variations,
+                features,
+                foreground,
+                background,
+            } => {
+                let font_for_req = font.clone();
+                self.render_all_task(
+                    self.drawer_slot.next(),
+                    font,
+                    move |path| {
+                        let line = render_request(&font_for_req, path, text, 0.0)
+                            .with_letter_spacing(letter_spacing_em)
+                            .with_variations(variations)
+                            .with_features(features)
+                            .with_max_width(Some(max_width_px))
+                            .with_colors(foreground, background)
+                            .with_padding(2);
+                        let in_size = |size| {
+                            let mut line = line.clone();
+                            line.font_size_px = size;
+                            line.scaled(scale)
+                        };
+                        sizes_px.into_iter().map(in_size).collect()
+                    },
+                    move |font, specimens| Message::WaterfallRendered {
+                        font,
+                        lines: specimens.iter().map(|s| bitmap(s, scale)).collect(),
+                    },
+                )
+            }
+            AppEffect::RenderGlyphTiles {
+                font,
+                characters,
                 font_size_px,
                 variations,
                 features,
@@ -788,21 +837,35 @@ impl YafaApp {
                 background,
             } => {
                 let font_for_req = font.clone();
-                self.render_task(
+                let requested = characters.clone();
+                self.render_all_task(
                     self.glyph_slot.next(),
                     font,
                     move |path| {
-                        render_request(&font_for_req, path, text, font_size_px)
+                        let tile = render_request(&font_for_req, path, String::new(), font_size_px)
                             .with_variations(variations)
                             .with_features(features)
-                            .with_max_width(Some(1400))
                             .with_colors(foreground, background)
-                            .with_padding(10)
-                            .scaled(scale)
+                            .with_padding(2)
+                            .scaled(scale);
+                        let with_character = |character: char| {
+                            let mut tile = tile.clone();
+                            tile.text = character.to_string();
+                            tile
+                        };
+                        requested.into_iter().map(with_character).collect()
                     },
-                    move |font, specimen| Message::GlyphSpecimenRendered {
+                    move |font, specimens| Message::GlyphTilesRendered {
                         font,
-                        bitmap: bitmap(&specimen, scale),
+                        tiles: characters
+                            .into_iter()
+                            .zip(&specimens)
+                            .map(|(character, specimen)| GlyphTile {
+                                character,
+                                glyph_id: specimen.glyph_ids.first().copied(),
+                                bitmap: bitmap(specimen, scale),
+                            })
+                            .collect(),
                     },
                 )
             }
@@ -1066,16 +1129,12 @@ impl YafaApp {
                 })
             }
             AppEffect::SaveWindowGeometry(geom) => {
-                let seq = self.window_save_seq.fetch_add(1, Ordering::Relaxed) + 1;
-                let latest = Arc::clone(&self.window_save_seq);
-                Task::future(async move {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    if latest.load(Ordering::Relaxed) == seq {
-                        let _ =
-                            tokio::task::spawn_blocking(move || save_window_geometry(geom)).await;
-                    }
+                save_config_soon(&self.window_save_seq, move |cfg| cfg.window = Some(geom))
+            }
+            AppEffect::SaveAppearance(appearance) => {
+                save_config_soon(&self.appearance_save_seq, move |cfg| {
+                    cfg.appearance = appearance;
                 })
-                .discard()
             }
             AppEffect::ScrollToTop => operation::scroll_to(
                 self.scrollable_id.clone(),
@@ -1172,6 +1231,22 @@ impl YafaApp {
         request: impl FnOnce(&Path) -> RenderRequest + Send + 'static,
         rendered: impl FnOnce(PreviewFont, Arc<RenderedSpecimen>) -> Message + Send + 'static,
     ) -> Task<Message> {
+        self.render_all_task(
+            ticket,
+            font,
+            |path| vec![request(path)],
+            |font, mut specimens| rendered(font, specimens.remove(0)),
+        )
+    }
+
+    /// Like [`Self::render_task`] for several images that belong together.
+    fn render_all_task(
+        &self,
+        ticket: RenderTicket,
+        font: PreviewFont,
+        requests: impl FnOnce(&Path) -> Vec<RenderRequest> + Send + 'static,
+        rendered: impl FnOnce(PreviewFont, Vec<Arc<RenderedSpecimen>>) -> Message + Send + 'static,
+    ) -> Task<Message> {
         let loader = self.preview_loader();
         Task::future(async move {
             if !ticket.is_current() {
@@ -1181,12 +1256,12 @@ impl YafaApp {
                 return ticket.is_current().then_some(Message::PreviewFailed(font));
             };
             let turn = ticket.wait().await?;
-            let result = loader.render(&font, path, request).await;
+            let result = loader.render_all(&font, path, requests).await;
             if !turn.is_current() {
                 return None;
             }
             Some(match result {
-                Some(specimen) => rendered(font, specimen),
+                Some(specimens) => rendered(font, specimens),
                 None => Message::PreviewFailed(font),
             })
         })
@@ -1425,6 +1500,20 @@ impl ShownBitmap {
     }
 }
 
+fn show_all<'a>(
+    shown: &mut Vec<ShownBitmap>,
+    bitmaps: impl ExactSizeIterator<Item = &'a SpecimenBitmap>,
+) {
+    shown.resize_with(bitmaps.len(), ShownBitmap::default);
+    for (shown, bitmap) in shown.iter_mut().zip(bitmaps) {
+        shown.show(Some(bitmap));
+    }
+}
+
+fn pictures(shown: &[ShownBitmap]) -> Vec<&Picture> {
+    shown.iter().filter_map(ShownBitmap::picture).collect()
+}
+
 fn focus_and_select(input: &Id) -> Task<Message> {
     operation::focus(input.clone()).chain(operation::select_all(input.clone()))
 }
@@ -1566,21 +1655,35 @@ impl PreviewLoader {
         path: PathBuf,
         request: impl FnOnce(&Path) -> RenderRequest + Send + 'static,
     ) -> Option<Arc<RenderedSpecimen>> {
+        let mut specimens = self
+            .render_all(font, path, |path| vec![request(path)])
+            .await?;
+        Some(specimens.remove(0))
+    }
+
+    /// An image for each request, or nothing if the font can't be rendered.
+    async fn render_all(
+        &self,
+        font: &PreviewFont,
+        path: PathBuf,
+        requests: impl FnOnce(&Path) -> Vec<RenderRequest> + Send + 'static,
+    ) -> Option<Vec<Arc<RenderedSpecimen>>> {
         let loader = self.clone();
         let font = font.clone();
         tokio::task::spawn_blocking(move || {
-            let request = request(&path);
-            match loader.renderer.render_from_path(&path, &request) {
-                Ok(specimen) => Some(specimen),
-                Err(_) => {
-                    // A damaged download must not stay in the cache.
-                    if let (PreviewFont::Online(url), Some(cache)) = (&font, &loader.cache) {
-                        cache.forget_preview(url);
-                        loader.renderer.evict_font(&request.font_key);
+            let render =
+                |request: RenderRequest| match loader.renderer.render_from_path(&path, &request) {
+                    Ok(specimen) => Some(specimen),
+                    Err(_) => {
+                        // A damaged download must not stay in the cache.
+                        if let (PreviewFont::Online(url), Some(cache)) = (&font, &loader.cache) {
+                            cache.forget_preview(url);
+                            loader.renderer.evict_font(&request.font_key);
+                        }
+                        None
                     }
-                    None
-                }
-            }
+                };
+            requests(&path).into_iter().map(render).collect()
         })
         .await
         .ok()
@@ -1839,7 +1942,8 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
         .is_some_and(|known| known.library_path == root);
     let cfg = AppConfig {
         library_path: root,
-        window: existing_cfg.and_then(|c| c.window),
+        window: None,
+        appearance: Appearance::default(),
     };
 
     let paths = resolve_paths(&cfg);
@@ -1858,11 +1962,8 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
         },
     );
     // Remember a newly chosen folder only once it has been opened successfully.
-    if !previously_used
-        && snapshot.problem.is_none()
-        && let Some(path) = cfg_path
-    {
-        let _ = cfg.save(&path);
+    if !previously_used && snapshot.problem.is_none() {
+        persist_library_root_if_changed(&cfg.library_path);
     }
     snapshot
 }
@@ -1871,6 +1972,7 @@ fn persist_library_root_if_changed(root: &Path) {
     let Ok(cfg_path) = default_config_file() else {
         return;
     };
+    let _guard = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
     let existing = AppConfig::load(&cfg_path).ok();
     if existing
         .as_ref()
@@ -1880,20 +1982,43 @@ fn persist_library_root_if_changed(root: &Path) {
     }
     let cfg = AppConfig {
         library_path: root.to_path_buf(),
-        window: existing.and_then(|c| c.window),
+        window: existing.as_ref().and_then(|cfg| cfg.window),
+        appearance: existing.map(|cfg| cfg.appearance).unwrap_or_default(),
     };
     let _ = cfg.save(&cfg_path);
 }
 
-fn save_window_geometry(geom: WindowGeometry) {
+/// Held while the settings of this computer are read and written again, so that two changes at
+/// the same time are both kept.
+static CONFIG_FILE: Mutex<()> = Mutex::new(());
+
+/// Changes the settings of this computer once `latest` has not been used again for a moment.
+fn save_config_soon(
+    latest: &Arc<AtomicU64>,
+    change: impl FnOnce(&mut AppConfig) + Send + 'static,
+) -> Task<Message> {
+    let number = latest.fetch_add(1, Ordering::Relaxed) + 1;
+    let latest = Arc::clone(latest);
+    Task::future(async move {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if latest.load(Ordering::Relaxed) == number {
+            let _ = tokio::task::spawn_blocking(move || change_config(change)).await;
+        }
+    })
+    .discard()
+}
+
+fn change_config(change: impl FnOnce(&mut AppConfig)) {
     let Ok(cfg_path) = default_config_file() else {
         return;
     };
-    let Ok(mut cfg) = AppConfig::load(&cfg_path) else {
+    let _guard = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(old) = AppConfig::load(&cfg_path) else {
         return;
     };
-    if cfg.window != Some(geom) {
-        cfg.window = Some(geom);
+    let mut cfg = old.clone();
+    change(&mut cfg);
+    if cfg != old {
         let _ = cfg.save(&cfg_path);
     }
 }

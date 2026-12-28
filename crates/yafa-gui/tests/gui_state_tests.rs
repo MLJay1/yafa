@@ -7,8 +7,9 @@ use yafa_core::{
 };
 use yafa_gui::{
     AppEffect, AppState, CanvasTheme, CardSpecimen, CatalogSyncResult, CopyKind, InstallEnd,
-    InstallFilter, InstallOutcome, InstallStatus, Message, NavView, PreviewFont, ProviderFailure,
-    SamplePreset, Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, apply_message,
+    InstallFilter, InstallOutcome, InstallStatus, Message, NavView, OverviewMode, PreviewFont,
+    ProviderFailure, SamplePreset, Screen, SortOrder, SpecimenBitmap, SyncScope,
+    SystemOriginFilter, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{
@@ -513,6 +514,7 @@ fn inline_card_live_preview_and_floating_overview_modal_behaviors() {
             inspection: FontInspection {
                 glyph_count: 410,
                 axes: Vec::new(),
+                named_instances: Vec::new(),
                 features: vec![OpenTypeFeatureInfo {
                     tag: "smcp".into(),
                     label: "Small Caps".into(),
@@ -526,7 +528,7 @@ fn inline_card_live_preview_and_floating_overview_modal_behaviors() {
         },
     );
     assert!(insp_eff.iter().any(
-        |e| matches!(e, AppEffect::RenderGlyphSpecimen { slug, .. } if slug == "clash-display")
+        |e| matches!(e, AppEffect::RenderGlyphTiles { characters, .. } if characters == &['A', 'B', 'C'])
     ));
 
     // Toggling OpenType feature re-renders specimen with `("smcp", true)`.
@@ -1262,8 +1264,8 @@ fn phase_5_paragraph_mode_compare_export_and_settings_diagnostics() {
 
     // Paragraph preview mode, tracking, line-height, and character coverage check.
     apply_message(&mut state, Message::OpenDrawer("local:inter".into()));
-    let para_eff = apply_message(&mut state, Message::SetModalParagraphMode(true));
-    assert!(state.drawer.as_ref().unwrap().paragraph_mode);
+    let para_eff = apply_message(&mut state, Message::SetModalMode(OverviewMode::Paragraph));
+    assert_eq!(state.drawer.as_ref().unwrap().mode, OverviewMode::Paragraph);
     assert!(para_eff.iter().any(|e| matches!(
         e,
         AppEffect::RenderDrawerSpecimen {
@@ -1671,4 +1673,166 @@ fn the_filter_panel_closes_with_escape_and_with_another_view() {
     apply_message(&mut state, Message::ToggleFilterPanel);
     apply_message(&mut state, Message::SelectView(NavView::System));
     assert!(!state.show_filters);
+}
+
+/// The overview of Inter with what a look into its file finds.
+fn state_with_inspected_font() -> AppState {
+    use yafa_render::{CharsetGroup, FontInspection, InspectedAxis, NamedInstanceInfo};
+
+    let mut state = sample_workspace();
+    apply_message(&mut state, Message::OpenDrawer("local:inter".into()));
+    let axis = |tag: &str, min_value, default_value, max_value| InspectedAxis {
+        tag: tag.into(),
+        name: None,
+        min_value,
+        default_value,
+        max_value,
+    };
+    let instance = |name: &str, weight, width| NamedInstanceInfo {
+        name: name.into(),
+        coordinates: vec![("wght".into(), weight), ("wdth".into(), width)],
+    };
+    let all = (0x4E00..0x4E00 + 100).filter_map(char::from_u32).collect();
+    let group = |label: &str, sample: String| CharsetGroup {
+        label: label.into(),
+        sample,
+    };
+    let font = state.drawer.as_ref().unwrap().font().unwrap();
+    let inspection = FontInspection {
+        glyph_count: 100,
+        axes: vec![
+            axis("wght", 100.0, 400.0, 900.0),
+            axis("wdth", 75.0, 100.0, 100.0),
+        ],
+        named_instances: vec![
+            instance("Regular", 400.0, 100.0),
+            instance("Condensed Bold", 700.0, 75.0),
+        ],
+        features: Vec::new(),
+        charset_groups: vec![group("Uppercase", "ABC".into()), group("All Mapped", all)],
+    };
+    apply_message(&mut state, Message::FontInspected { font, inspection });
+    state
+}
+
+#[test]
+fn a_named_instance_moves_all_axes_at_once() {
+    let mut state = state_with_inspected_font();
+    let current = |state: &AppState| {
+        let drawer = state.drawer.as_ref().unwrap();
+        let instances = &drawer.inspection.as_ref().unwrap().named_instances;
+        instances.iter().position(|i| drawer.is_at_instance(i))
+    };
+    // The catalog only knew about the weight.
+    assert_eq!(state.drawer.as_ref().unwrap().axes.len(), 2);
+    assert_eq!(current(&state), Some(0));
+
+    let effects = apply_message(&mut state, Message::SelectNamedInstance(1));
+    let renders = |effect: &&AppEffect| {
+        matches!(effect, AppEffect::RenderDrawerSpecimen { variations, .. }
+            if variations == &[("wdth".to_string(), 75.0), ("wght".to_string(), 700.0)])
+    };
+    assert_eq!(effects.iter().filter(renders).count(), 1);
+    assert_eq!(current(&state), Some(1));
+
+    let (tag, value) = ("wght".to_string(), 650.0);
+    apply_message(&mut state, Message::AxisChanged { tag, value });
+    assert_eq!(current(&state), None);
+    apply_message(&mut state, Message::ResetAxes);
+    assert_eq!(current(&state), Some(0));
+}
+
+#[test]
+fn the_waterfall_shows_one_line_in_every_size() {
+    let mut state = state_with_inspected_font();
+    apply_message(&mut state, Message::ModalLetterSpacingChanged(0.05));
+    apply_message(&mut state, Message::ModalTextChanged("Two\nlines".into()));
+    let mode = Message::SetModalMode(OverviewMode::Waterfall);
+    let effects = apply_message(&mut state, mode);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        AppEffect::RenderWaterfall { text, sizes_px, letter_spacing_em, .. }
+            if text == "Two lines" && sizes_px.len() == 7 && *letter_spacing_em == 0.05
+    )));
+    // It keeps up with the controls.
+    let effects = apply_message(&mut state, Message::SelectNamedInstance(1));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        AppEffect::RenderWaterfall { variations, .. } if variations.len() == 2
+    )));
+}
+
+#[test]
+fn glyphs_are_browsed_in_pages_and_copied() {
+    use yafa_gui::GlyphTile;
+
+    let mut state = state_with_inspected_font();
+    let requested = |effects: &[AppEffect]| {
+        effects.iter().find_map(|effect| match effect {
+            AppEffect::RenderGlyphTiles { characters, .. } => Some(characters.clone()),
+            _ => None,
+        })
+    };
+    let effects = apply_message(&mut state, Message::SelectCharsetGroup(1));
+    let first_page = requested(&effects).unwrap();
+    assert_eq!(first_page.len(), 72);
+    let effects = apply_message(&mut state, Message::SetGlyphPage(1));
+    assert_eq!(requested(&effects).unwrap().len(), 28);
+
+    // Images of the page before arrive too late.
+    let font = state.drawer.as_ref().unwrap().font().unwrap();
+    let tile = |character| GlyphTile {
+        character,
+        glyph_id: Some(1),
+        bitmap: SpecimenBitmap {
+            width: 1,
+            height: 1,
+            rgba: vec![0; 4].into(),
+            scale: 1.0,
+        },
+    };
+    let tiles = first_page.into_iter().map(tile).collect();
+    apply_message(&mut state, Message::GlyphTilesRendered { font, tiles });
+    assert!(state.drawer.as_ref().unwrap().glyph_tiles.is_empty());
+
+    // There is no third page.
+    apply_message(&mut state, Message::SetGlyphPage(2));
+    assert_eq!(state.drawer.as_ref().unwrap().glyph_page, 1);
+    apply_message(&mut state, Message::SelectCharsetGroup(0));
+    assert_eq!(state.drawer.as_ref().unwrap().glyph_page, 0);
+
+    let effects = apply_message(&mut state, Message::CopyGlyph('ﬁ'));
+    assert_eq!(effects, [AppEffect::CopyToClipboard("ﬁ".into())]);
+    let toast = state.toast.as_ref().unwrap();
+    assert_eq!(toast.message, "Copied \"ﬁ\" (U+FB01).");
+}
+
+#[test]
+fn the_look_is_saved_and_previews_follow_the_theme() {
+    use yafa_core::{AppTheme, Appearance};
+
+    let mut state = sample_workspace();
+    // Contrast only concerns the window, so no preview is rendered again.
+    let effects = apply_message(&mut state, Message::SetContrast(140));
+    let mut appearance = Appearance {
+        theme: AppTheme::Obsidian,
+        contrast: 100,
+    };
+    assert_eq!(effects, [AppEffect::SaveAppearance(appearance)]);
+
+    let epoch = state.render_epoch;
+    let effects = apply_message(&mut state, Message::SetTheme(AppTheme::Paper));
+    appearance.theme = AppTheme::Paper;
+    assert!(effects.contains(&AppEffect::SaveAppearance(appearance)));
+    assert_eq!(state.canvas_theme, CanvasTheme::Light);
+    assert!(state.render_epoch > epoch);
+    assert!(apply_message(&mut state, Message::SetTheme(AppTheme::Paper)).is_empty());
+
+    // Previews can still be switched on their own. The library doesn't have to be available.
+    apply_message(&mut state, Message::ToggleCanvasTheme);
+    assert_eq!(state.canvas_theme, CanvasTheme::Dark);
+    state.library_loading = true;
+    apply_message(&mut state, Message::SetTheme(AppTheme::Midnight));
+    assert_eq!(state.appearance.theme, AppTheme::Midnight);
+    assert_eq!(state.canvas_theme, CanvasTheme::Dark);
 }

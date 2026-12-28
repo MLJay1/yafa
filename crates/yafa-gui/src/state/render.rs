@@ -108,7 +108,7 @@ impl AppState {
         let start_idx = (row_range.start * cols).min(total);
         let end_idx = (row_range.end * cols).min(total);
 
-        let (fg, bg) = self.canvas_theme.card_colors();
+        let (fg, bg) = self.card_colors();
         let max_width = self.max_render_width_px();
         let render_size_px = self.effective_render_font_size();
         let epoch = self.render_epoch;
@@ -202,7 +202,7 @@ impl AppState {
         let font = preview
             .font()
             .filter(|font| !self.failed_previews.contains(font))?;
-        let (fg, bg) = self.canvas_theme.card_colors();
+        let (fg, bg) = self.card_colors();
         Some(AppEffect::RenderCardPreviewSpecimen {
             card_id: preview.card_id.clone(),
             font,

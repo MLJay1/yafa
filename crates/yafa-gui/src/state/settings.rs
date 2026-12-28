@@ -3,13 +3,58 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use yafa_core::{NerdFontVariant, WindowGeometry};
+use yafa_core::{Appearance, NerdFontVariant, WindowGeometry};
 use yafa_sources::CacheStats;
 
-use super::{AppEffect, AppState, LoadStatus, MAX_SCALE_FACTOR, SyncScope, ToastNotice};
+use super::{
+    AppEffect, AppState, CanvasTheme, LoadStatus, MAX_SCALE_FACTOR, SyncScope, ToastNotice,
+};
 use crate::installs::InstallJob;
+use crate::theme::Palette;
 
 impl AppState {
+    /// Changes the look of the window. Previews follow a theme that is dark or light, but can be
+    /// switched on their own afterwards.
+    pub(crate) fn set_appearance(&mut self, appearance: Appearance, effects: &mut Vec<AppEffect>) {
+        if self.appearance == appearance {
+            return;
+        }
+        let colors = self.canvas_colors();
+        if self.appearance.theme != appearance.theme {
+            self.canvas_theme = CanvasTheme::matching(appearance.theme);
+        }
+        self.appearance = appearance;
+        effects.push(AppEffect::SaveAppearance(appearance));
+        if self.canvas_colors() != colors {
+            effects.extend(self.render_everything_again());
+        }
+    }
+
+    /// The colors around previews.
+    pub fn canvas_palette(&self) -> Palette {
+        Palette::of_canvas(self.appearance, self.canvas_theme)
+    }
+
+    /// Text and background of rendered previews. The contrast is left out, or every movement of
+    /// its slider would render all of them again.
+    pub fn canvas_colors(&self) -> ([u8; 4], [u8; 4]) {
+        let appearance = Appearance {
+            contrast: 0,
+            ..self.appearance
+        };
+        let colors = Palette::of_canvas(appearance, self.canvas_theme);
+        (
+            colors.text_primary.into_rgba8(),
+            colors.bg_base.into_rgba8(),
+        )
+    }
+
+    /// Like [`Self::canvas_colors`] for text on font cards, where the card shows through.
+    pub fn card_colors(&self) -> ([u8; 4], [u8; 4]) {
+        let (foreground, [r, g, b, _]) = self.canvas_colors();
+        (foreground, [r, g, b, 0])
+    }
+
     pub(super) fn toggle_nerd_font_extra(
         &mut self,
         variant: NerdFontVariant,

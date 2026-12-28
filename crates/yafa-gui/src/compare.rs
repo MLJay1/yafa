@@ -4,15 +4,15 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, mouse_area, opaque, row, scrollable, slider, space, text, text_input,
 };
-use iced::{Alignment, Background, Color, Element, Length};
+use iced::{Alignment, Background, Element, Length};
 
 use yafa_core::PreviewAlignment;
 
-use crate::state::{AppState, CanvasTheme, CompareFontItem, Message};
+use crate::state::{AppState, CompareFontItem, Message};
 use crate::theme::{
-    BG_BASE, BG_SURFACE, CREAM, HAIRLINE, HAIRLINE_HOVER, INK_DARK, PAPER_LIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, choice_btn_style, cream_slider_style, ghost_btn_style, hairline_border,
-    minimal_input_style, slim_scrollbar_style,
+    Palette, accent, accent_slider_style, bg_base, bg_surface, choice_btn_style, ghost_btn_style,
+    hairline, hairline_border, hairline_hover, minimal_input_style, on_accent,
+    slim_scrollbar_style, text_muted, text_primary,
 };
 use crate::widgets::{Picture, horizontal, modal, preview_note, specimen_image, truncate_label};
 
@@ -31,7 +31,7 @@ pub fn view_compare_modal<'a>(
             container(
                 text(label)
                     .size(11)
-                    .color(if active { INK_DARK } else { TEXT_MUTED })
+                    .color(if active { on_accent() } else { text_muted() })
                     .wrapping(Wrapping::None),
             )
             .center_y(Length::Fill),
@@ -55,7 +55,7 @@ pub fn view_compare_modal<'a>(
                 container(
                     text("⇄ Swap")
                         .size(11)
-                        .color(CREAM)
+                        .color(accent())
                         .wrapping(Wrapping::None),
                 )
                 .center_y(Length::Fill),
@@ -73,7 +73,7 @@ pub fn view_compare_modal<'a>(
                 container(
                     text("Clear All")
                         .size(11)
-                        .color(TEXT_MUTED)
+                        .color(text_muted())
                         .wrapping(Wrapping::None),
                 )
                 .center_y(Length::Fill),
@@ -88,7 +88,7 @@ pub fn view_compare_modal<'a>(
                 container(
                     text("✕")
                         .size(14)
-                        .color(TEXT_MUTED)
+                        .color(text_muted())
                         .wrapping(Wrapping::None),
                 )
                 .center(Length::Fill),
@@ -102,14 +102,14 @@ pub fn view_compare_modal<'a>(
 
     let header = row![
         column![
-            text("Compare & Pair Fonts").size(22).color(TEXT_PRIMARY),
+            text("Compare & Pair Fonts").size(22).color(text_primary()),
             text(if pairing {
                 "Evaluate heading and body copy rhythm together on one canvas."
             } else {
                 "Inspect up to 3 typefaces side by side at matching or independent sizes."
             })
             .size(12)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
         ]
         .spacing(4),
         space::horizontal(),
@@ -118,19 +118,12 @@ pub fn view_compare_modal<'a>(
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let canvas_bg = match state.canvas_theme {
-        CanvasTheme::Dark => BG_BASE,
-        CanvasTheme::Light => PAPER_LIGHT,
-    };
-    let canvas_fg = match state.canvas_theme {
-        CanvasTheme::Dark => TEXT_PRIMARY,
-        CanvasTheme::Light => INK_DARK,
-    };
+    let canvas = state.canvas_palette();
 
     let content: Element<'a, Message> = if pairing {
-        view_pairing_layout(state, compare_handle, canvas_bg, canvas_fg)
+        view_pairing_layout(state, compare_handle, canvas)
     } else {
-        view_side_by_side_layout(state, compare_handle, canvas_bg, canvas_fg)
+        view_side_by_side_layout(state, compare_handle, canvas)
     };
 
     let body = column![header, content].spacing(18);
@@ -150,8 +143,8 @@ pub fn view_compare_modal<'a>(
     .max_width(960.0)
     .max_height(740.0)
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_SURFACE)),
-        border: hairline_border(HAIRLINE_HOVER),
+        background: Some(Background::Color(bg_surface())),
+        border: hairline_border(hairline_hover()),
         ..Default::default()
     });
 
@@ -163,8 +156,7 @@ pub fn view_compare_modal<'a>(
 fn view_side_by_side_layout<'a>(
     state: &'a AppState,
     compare_handle: impl Fn(&str) -> Option<&'a Picture>,
-    canvas_bg: Color,
-    canvas_fg: Color,
+    canvas: Palette,
 ) -> Element<'a, Message> {
     let text_row = text_input("Type comparison text…", &state.compare_heading_text)
         .on_input(Message::CompareHeadingTextChanged)
@@ -181,8 +173,7 @@ fn view_side_by_side_layout<'a>(
             compare_handle(&item.card_id),
             state.yafa_state.preferences.preview_alignment,
             &state.compare_heading_text,
-            canvas_bg,
-            canvas_fg,
+            canvas,
         ));
     }
 
@@ -195,12 +186,11 @@ fn view_compare_column<'a>(
     handle: Option<&'a Picture>,
     alignment: PreviewAlignment,
     sample: &'a str,
-    canvas_bg: Color,
-    canvas_fg: Color,
+    canvas: Palette,
 ) -> Element<'a, Message> {
     let card_id = item.card_id.clone();
     let specimen: Element<'a, Message> = if let Some(note) = preview_note(state, Some(&item.font)) {
-        text(note).size(12).color(TEXT_MUTED).into()
+        text(note).size(12).color(canvas.text_muted).into()
     } else if let Some(h) = handle {
         specimen_image(h, alignment)
             .height(Length::Fixed(240.0))
@@ -213,7 +203,7 @@ fn view_compare_column<'a>(
         })
         .size(item.size_px.clamp(16.0, 48.0))
         .wrapping(Wrapping::WordOrGlyph)
-        .color(canvas_fg)
+        .color(canvas.text_primary)
         .into()
     };
 
@@ -221,11 +211,11 @@ fn view_compare_column<'a>(
         column![
             text(truncate_label(&item.name, 24))
                 .size(14)
-                .color(CREAM)
+                .color(accent())
                 .wrapping(Wrapping::None),
             text(truncate_label(&item.source_name, 26))
                 .size(10)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .wrapping(Wrapping::None),
         ]
         .spacing(2),
@@ -233,7 +223,7 @@ fn view_compare_column<'a>(
         button(
             text("×")
                 .size(12)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .wrapping(Wrapping::None),
         )
         .padding([2, 7])
@@ -245,7 +235,7 @@ fn view_compare_column<'a>(
     let size_row = row![
         text(format!("{:.0}px", item.size_px))
             .size(11)
-            .color(TEXT_MUTED)
+            .color(text_muted())
             .width(38),
         slider(14.0_f32..=96.0_f32, item.size_px, move |v| {
             Message::CompareItemSizeChanged {
@@ -255,7 +245,7 @@ fn view_compare_column<'a>(
         })
         .step(1.0_f32)
         .width(Length::Fill)
-        .style(cream_slider_style),
+        .style(accent_slider_style),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -271,8 +261,8 @@ fn view_compare_column<'a>(
                 .align_x(horizontal(alignment))
                 .align_y(Alignment::Center)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(canvas_bg)),
-                    border: hairline_border(HAIRLINE),
+                    background: Some(Background::Color(canvas.bg_base)),
+                    border: hairline_border(hairline()),
                     ..Default::default()
                 }),
         ]
@@ -281,8 +271,8 @@ fn view_compare_column<'a>(
     .width(Length::Fill)
     .padding(14)
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_BASE)),
-        border: hairline_border(HAIRLINE),
+        background: Some(Background::Color(bg_base())),
+        border: hairline_border(hairline()),
         ..Default::default()
     })
     .into()
@@ -291,8 +281,7 @@ fn view_compare_column<'a>(
 fn view_pairing_layout<'a>(
     state: &'a AppState,
     compare_handle: impl Fn(&str) -> Option<&'a Picture>,
-    canvas_bg: Color,
-    canvas_fg: Color,
+    canvas: Palette,
 ) -> Element<'a, Message> {
     let alignment = state.yafa_state.preferences.preview_alignment;
     let heading_item = &state.compare_items[0];
@@ -301,13 +290,13 @@ fn view_pairing_layout<'a>(
             column![
                 text("Pin a second font to preview Heading + Body pairing")
                     .size(15)
-                    .color(TEXT_PRIMARY),
+                    .color(text_primary()),
                 text(format!(
                     "Currently pinned: {}. Click the Compare button on one more font card to pair it here.",
                     heading_item.name
                 ))
                 .size(12)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             ]
             .spacing(8)
             .align_x(Alignment::Center),
@@ -316,8 +305,8 @@ fn view_pairing_layout<'a>(
         .padding([56, 24])
         .center_x(Length::Fill)
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_BASE)),
-            border: hairline_border(HAIRLINE),
+            background: Some(Background::Color(bg_base())),
+            border: hairline_border(hairline()),
             ..Default::default()
         })
         .into();
@@ -350,11 +339,11 @@ fn view_pairing_layout<'a>(
                 truncate_label(&heading_item.name, 18)
             ))
             .size(10)
-            .color(CREAM)
+            .color(accent())
             .wrapping(Wrapping::None),
             text(format!("{:.0}px", heading_item.size_px))
                 .size(11)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .width(34),
             slider(18.0_f32..=96.0_f32, heading_item.size_px, move |v| {
                 Message::CompareItemSizeChanged {
@@ -364,7 +353,7 @@ fn view_pairing_layout<'a>(
             })
             .step(1.0_f32)
             .width(100)
-            .style(cream_slider_style),
+            .style(accent_slider_style),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -372,11 +361,11 @@ fn view_pairing_layout<'a>(
         row![
             text(format!("BODY · {}", truncate_label(&body_item.name, 18)))
                 .size(10)
-                .color(TEXT_PRIMARY)
+                .color(text_primary())
                 .wrapping(Wrapping::None),
             text(format!("{:.0}px", body_item.size_px))
                 .size(11)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .width(34),
             slider(12.0_f32..=40.0_f32, body_item.size_px, move |v| {
                 Message::CompareItemSizeChanged {
@@ -386,10 +375,10 @@ fn view_pairing_layout<'a>(
             })
             .step(1.0_f32)
             .width(96)
-            .style(cream_slider_style),
+            .style(accent_slider_style),
             text(format!("{:.2}×", body_item.line_height))
                 .size(11)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .width(36),
             slider(1.0_f32..=2.2_f32, body_item.line_height, move |v| {
                 Message::CompareItemLineHeightChanged {
@@ -399,7 +388,7 @@ fn view_pairing_layout<'a>(
             })
             .step(0.05_f32)
             .width(86)
-            .style(cream_slider_style),
+            .style(accent_slider_style),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
@@ -409,7 +398,7 @@ fn view_pairing_layout<'a>(
 
     let heading_preview: Element<'a, Message> =
         if let Some(note) = preview_note(state, Some(&heading_item.font)) {
-            text(note).size(12).color(TEXT_MUTED).into()
+            text(note).size(12).color(canvas.text_muted).into()
         } else if let Some(h) = compare_handle(&heading_item.card_id) {
             specimen_image(h, alignment)
                 .height(Length::Fixed(108.0))
@@ -418,13 +407,13 @@ fn view_pairing_layout<'a>(
             text(&state.compare_heading_text)
                 .size(heading_item.size_px.clamp(18.0, 56.0))
                 .wrapping(Wrapping::WordOrGlyph)
-                .color(canvas_fg)
+                .color(canvas.text_primary)
                 .into()
         };
 
     let body_preview: Element<'a, Message> =
         if let Some(note) = preview_note(state, Some(&body_item.font)) {
-            text(note).size(12).color(TEXT_MUTED).into()
+            text(note).size(12).color(canvas.text_muted).into()
         } else if let Some(h) = compare_handle(&body_item.card_id) {
             specimen_image(h, alignment)
                 .height(Length::Fixed(210.0))
@@ -433,7 +422,7 @@ fn view_pairing_layout<'a>(
             text(&state.compare_body_text)
                 .size(body_item.size_px.clamp(12.0, 28.0))
                 .wrapping(Wrapping::WordOrGlyph)
-                .color(canvas_fg)
+                .color(canvas.text_primary)
                 .into()
         };
 
@@ -445,8 +434,8 @@ fn view_pairing_layout<'a>(
     .width(Length::Fill)
     .padding(28)
     .style(move |_| container::Style {
-        background: Some(Background::Color(canvas_bg)),
-        border: hairline_border(HAIRLINE),
+        background: Some(Background::Color(canvas.bg_base)),
+        border: hairline_border(hairline()),
         ..Default::default()
     });
 

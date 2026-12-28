@@ -610,3 +610,38 @@ fn a_sharper_image_has_the_same_layout() {
     assert!(sharp.height.abs_diff(normal.height * 2) <= 2);
     assert_eq!(request.clone().scaled(1.0), request);
 }
+
+#[test]
+fn inspection_lists_named_instances_and_all_mapped_characters() {
+    let renderer = FontRenderer::default();
+    let path = fixture_path("OpenSans-VF.ttf");
+    let insp = renderer.inspect_from_path("opensans", &path, 0).unwrap();
+
+    let bold = insp
+        .named_instances
+        .iter()
+        .find(|instance| instance.name == "Bold")
+        .expect("Open Sans has a named instance for bold");
+    let tags: Vec<_> = insp.axes.iter().map(|axis| axis.tag.clone()).collect();
+    let named: Vec<_> = bold
+        .coordinates
+        .iter()
+        .map(|(tag, _)| tag.clone())
+        .collect();
+    assert_eq!(named, tags);
+    assert!(bold.coordinates.contains(&("wght".into(), 700.0)));
+
+    // Every other group is a part of the last one.
+    let (all, others) = insp.charset_groups.split_last().unwrap();
+    assert_eq!(all.label, "All Mapped");
+    for group in others {
+        assert!(group.sample.chars().all(|c| all.sample.contains(c)));
+    }
+    assert!(all.sample.chars().count() > 500);
+    assert!(!all.sample.contains(char::is_whitespace));
+
+    // A font without axes has no instances.
+    let path = fixture_path("Lato-Regular.ttf");
+    let insp = renderer.inspect_from_path("lato", &path, 0).unwrap();
+    assert!(insp.named_instances.is_empty());
+}

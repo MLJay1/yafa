@@ -27,11 +27,14 @@ use crate::state::{
     NavView, SamplePreset, Screen, SortOrder, SystemOriginFilter,
 };
 use crate::theme::{
-    ACTIVE_GREEN, BG_BASE, BG_SURFACE, CREAM, DANGER_RED, HAIRLINE, INK_DARK, TEXT_MUTED,
-    TEXT_PRIMARY, WARN_AMBER, choice_btn_style, cream_btn_style, cream_slider_style,
-    floating_style, ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
+    accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_surface,
+    choice_btn_style, danger_red, floating_style, ghost_btn_style, hairline, hairline_border,
+    minimal_input_style, on_accent, text_muted, text_primary, transparent_btn_style,
+    use_appearance, warn_amber,
 };
-use crate::widgets::{Picture, label_btn, slim_scrollable, small_btn, truncate_label};
+use crate::widgets::{
+    OverviewPictures, Picture, label_btn, slim_scrollable, small_btn, truncate_label,
+};
 
 /// Top-level `iced` view builder.
 #[allow(clippy::too_many_arguments)]
@@ -42,10 +45,10 @@ pub fn view<'a>(
     scrollable_id: &Id,
     card_handles: &'a HashMap<String, Picture>,
     card_preview_handle: Option<&'a Picture>,
-    drawer_handle: Option<&'a Picture>,
-    glyph_handle: Option<&'a Picture>,
+    overview_pictures: OverviewPictures<'a>,
     compare_handle: impl Fn(&str) -> Option<&'a Picture>,
 ) -> Element<'a, Message> {
+    use_appearance(state.appearance);
     match &state.screen {
         Screen::Onboarding {
             folder_input,
@@ -58,8 +61,7 @@ pub fn view<'a>(
             scrollable_id,
             card_handles,
             card_preview_handle,
-            drawer_handle,
-            glyph_handle,
+            overview_pictures,
             compare_handle,
         ),
     }
@@ -67,12 +69,12 @@ pub fn view<'a>(
 
 fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element<'a, Message> {
     let mut card = column![
-        text("yafa").size(40).color(TEXT_PRIMARY),
+        text("yafa").size(40).color(text_primary()),
         text("Yet Another Font App — local-first, cross-platform font studio")
             .size(14)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
         space::vertical().height(12),
-        text("PORTABLE LIBRARY FOLDER").size(11).color(TEXT_MUTED),
+        text("PORTABLE LIBRARY FOLDER").size(11).color(text_muted()),
         row![
             text_input("Path to YafaFonts", folder_input)
                 .on_input(Message::OnboardingPathChanged)
@@ -83,7 +85,7 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
             button(
                 text("Browse…")
                     .size(13)
-                    .color(TEXT_PRIMARY)
+                    .color(text_primary())
                     .wrapping(Wrapping::None)
             )
             .on_press(Message::PickFolderPressed)
@@ -94,13 +96,13 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
         .align_y(Alignment::Center),
         text("Fonts live in library/, drops auto-ingest from inbox/, and yafa.toml syncs cleanly across Windows & Linux.")
             .size(12)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
     ]
     .spacing(12)
     .max_width(580);
 
     if let Some(err) = error {
-        card = card.push(text(err).size(12).color(WARN_AMBER));
+        card = card.push(text(err).size(12).color(warn_amber()));
     }
 
     card = card.push(
@@ -109,19 +111,19 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
             button(
                 text("Get Started")
                     .size(13)
-                    .color(INK_DARK)
+                    .color(on_accent())
                     .wrapping(Wrapping::None)
             )
             .on_press(Message::ConfirmOnboarding)
             .padding([12, 26])
-            .style(cream_btn_style()),
+            .style(accent_btn_style()),
         ]
         .align_y(Alignment::Center),
     );
 
     container(container(card).padding(36).style(|_| container::Style {
-        background: Some(Background::Color(BG_SURFACE)),
-        border: hairline_border(HAIRLINE),
+        background: Some(Background::Color(bg_surface())),
+        border: hairline_border(hairline()),
         ..Default::default()
     }))
     .width(Length::Fill)
@@ -129,7 +131,7 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
     .center_x(Length::Fill)
     .center_y(Length::Fill)
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_BASE)),
+        background: Some(Background::Color(bg_base())),
         ..Default::default()
     })
     .into()
@@ -146,8 +148,7 @@ fn view_workspace<'a>(
     scrollable_id: &Id,
     card_handles: &'a HashMap<String, Picture>,
     card_preview_handle: Option<&'a Picture>,
-    drawer_handle: Option<&'a Picture>,
-    glyph_handle: Option<&'a Picture>,
+    overview_pictures: OverviewPictures<'a>,
     compare_handle: impl Fn(&str) -> Option<&'a Picture>,
 ) -> Element<'a, Message> {
     let sidebar = view_sidebar(state);
@@ -187,19 +188,14 @@ fn view_workspace<'a>(
         .width(Length::Fill)
         .height(Length::Fill)
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_BASE)),
+            background: Some(Background::Color(bg_base())),
             ..Default::default()
         });
 
     let mut root_layers = stack![workspace].width(Length::Fill).height(Length::Fill);
 
     if let Some(drawer) = &state.drawer {
-        root_layers = root_layers.push(view_overview_modal(
-            state,
-            drawer,
-            drawer_handle,
-            glyph_handle,
-        ));
+        root_layers = root_layers.push(view_overview_modal(state, drawer, overview_pictures));
     }
 
     if let Some(compare_modal) = view_compare_modal(state, compare_handle) {
@@ -281,7 +277,7 @@ fn view_library_problem<'a>(state: &'a AppState, problem: &LibraryProblem) -> El
         actions = row![
             text("Favorites, collections and active fonts will be reset. The old file is kept.")
                 .size(12)
-                .color(WARN_AMBER),
+                .color(warn_amber()),
             small_btn("Reset", Message::StartFresh, true),
             small_btn("Cancel", Message::AskStartFresh(false), false),
         ]
@@ -312,12 +308,12 @@ fn view_library_problem<'a>(state: &'a AppState, problem: &LibraryProblem) -> El
 
     notice_panel(
         column![
-            text(title).size(14).color(WARN_AMBER),
-            text(detail).size(12).color(TEXT_PRIMARY),
+            text(title).size(14).color(warn_amber()),
+            text(detail).size(12).color(text_primary()),
             actions,
         ]
         .spacing(10),
-        WARN_AMBER,
+        warn_amber(),
     )
 }
 
@@ -333,7 +329,11 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
             .library_issues
             .iter()
             .any(|i| i.severity == IssueSeverity::Warning);
-    let accent = if has_warning { WARN_AMBER } else { HAIRLINE };
+    let accent = if has_warning {
+        warn_amber()
+    } else {
+        hairline()
+    };
 
     let summary = row![
         text(format!(
@@ -342,9 +342,9 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
         ))
         .size(12)
         .color(if has_warning {
-            WARN_AMBER
+            warn_amber()
         } else {
-            TEXT_PRIMARY
+            text_primary()
         }),
         space::horizontal(),
         small_btn(
@@ -370,13 +370,13 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
                     column![
                         text("Active fonts not in the library")
                             .size(12)
-                            .color(TEXT_PRIMARY),
+                            .color(text_primary()),
                         text(format!(
                             "{}. They are activated again as soon as the files are back.",
                             state.missing_active.join(", ")
                         ))
                         .size(12)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                     ]
                     .spacing(2)
                     .width(Length::Fill),
@@ -389,8 +389,8 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
         for issue in &state.library_issues {
             list = list.push(
                 column![
-                    text(&issue.subject).size(12).color(TEXT_PRIMARY),
-                    text(&issue.detail).size(12).color(TEXT_MUTED),
+                    text(&issue.subject).size(12).color(text_primary()),
+                    text(&issue.detail).size(12).color(text_muted()),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -431,7 +431,7 @@ fn view_provider_failures(state: &AppState) -> Option<Element<'_, Message>> {
 
     Some(notice_panel(
         row![
-            column![text(title).size(12).color(WARN_AMBER), list]
+            column![text(title).size(12).color(warn_amber()), list]
                 .spacing(6)
                 .width(Length::Fill),
             small_btn(
@@ -447,14 +447,14 @@ fn view_provider_failures(state: &AppState) -> Option<Element<'_, Message>> {
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        WARN_AMBER,
+        warn_amber(),
     ))
 }
 
 fn failure_line<'a>(who: String, reason: &'a str) -> Element<'a, Message> {
     text(format!("{who}: {reason}."))
         .size(12)
-        .color(TEXT_MUTED)
+        .color(text_muted())
         .into()
 }
 
@@ -487,7 +487,7 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
             row![
                 text(format!("{waiting} more waiting"))
                     .size(12)
-                    .color(TEXT_MUTED)
+                    .color(text_muted())
                     .width(Length::Fill),
                 small_btn("Cancel all", Message::CancelAllInstalls, false),
             ]
@@ -495,9 +495,9 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
         );
     }
     let accent = if state.installs.iter().any(|job| !job.is_running()) {
-        WARN_AMBER
+        warn_amber()
     } else {
-        TEXT_MUTED
+        text_muted()
     };
     Some(opaque(
         container(container(slim_scrollable(list)).max_height(MAX_INSTALL_LIST_HEIGHT))
@@ -515,8 +515,8 @@ fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
                 column![
                     text(format!("{} was not installed", job.name))
                         .size(12)
-                        .color(WARN_AMBER),
-                    text(job.detail()).size(12).color(TEXT_MUTED),
+                        .color(warn_amber()),
+                    text(job.detail()).size(12).color(text_muted()),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -538,7 +538,7 @@ fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
         .push(
             text(truncate_label(&job.name, 34))
                 .size(12)
-                .color(TEXT_PRIMARY)
+                .color(text_primary())
                 .wrapping(Wrapping::None)
                 .width(Length::Fixed(200.0)),
         )
@@ -547,15 +547,15 @@ fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
                 .length(Length::Fill)
                 .girth(Length::Fixed(4.0))
                 .style(|_| progress_bar::Style {
-                    background: Background::Color(HAIRLINE),
-                    bar: Background::Color(CREAM),
+                    background: Background::Color(hairline()),
+                    bar: Background::Color(accent()),
                     border: Border::default(),
                 }),
         )
         .push(
             text(job.detail())
                 .size(12)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .wrapping(Wrapping::None)
                 .width(Length::Fixed(130.0)),
         );
@@ -581,7 +581,7 @@ fn notice_panel<'a>(
         .width(Length::Fill)
         .padding([10, 16])
         .style(move |_| container::Style {
-            background: Some(Background::Color(BG_SURFACE)),
+            background: Some(Background::Color(bg_surface())),
             border: hairline_border(accent),
             ..Default::default()
         })
@@ -595,8 +595,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     let (system_count, _, _) = state.system_family_counts();
 
     let nav_button = |label: &'static str, count: String, active: bool, message| {
-        let fg = if active { INK_DARK } else { TEXT_PRIMARY };
-        let muted = if active { INK_DARK } else { TEXT_MUTED };
+        let fg = if active { on_accent() } else { text_primary() };
+        let muted = if active { on_accent() } else { text_muted() };
         let content = row![
             text(label).size(13).color(fg).wrapping(Wrapping::None),
             space::horizontal(),
@@ -609,7 +609,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             .padding([0, 14])
             .on_press(message);
         if active {
-            button.style(cream_btn_style())
+            button.style(accent_btn_style())
         } else {
             button.style(ghost_btn_style(false))
         }
@@ -633,15 +633,15 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     );
 
     let mut collections_col = column![
-        text("COLLECTIONS").size(10).color(TEXT_MUTED),
+        text("COLLECTIONS").size(10).color(text_muted()),
         button(
             container(
                 text("All Fonts")
                     .size(12)
                     .color(if state.selected_collection.is_none() {
-                        CREAM
+                        accent()
                     } else {
-                        TEXT_MUTED
+                        text_muted()
                     })
                     .wrapping(Wrapping::None)
             )
@@ -664,12 +664,12 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                     row![
                         text(truncate_label(name, if is_confirming { 11 } else { 15 }))
                             .size(12)
-                            .color(if is_selected { CREAM } else { TEXT_MUTED })
+                            .color(if is_selected { accent() } else { text_muted() })
                             .wrapping(Wrapping::None),
                         space::horizontal(),
                         text(format!("{}", members.len()))
                             .size(10)
-                            .color(TEXT_MUTED)
+                            .color(text_muted())
                             .wrapping(Wrapping::None),
                     ]
                     .align_y(Alignment::Center)
@@ -692,7 +692,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                         container(
                             text("✓")
                                 .size(11)
-                                .color(DANGER_RED)
+                                .color(danger_red())
                                 .wrapping(Wrapping::None),
                         )
                         .width(Length::Fill)
@@ -707,13 +707,13 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                     .style(move |_, status| button::Style {
                         background: Some(Background::Color(
                             if matches!(status, button::Status::Hovered) {
-                                DANGER_RED.scale_alpha(0.22)
+                                danger_red().scale_alpha(0.22)
                             } else {
-                                DANGER_RED.scale_alpha(0.10)
+                                danger_red().scale_alpha(0.10)
                             },
                         )),
-                        text_color: DANGER_RED,
-                        border: hairline_border(DANGER_RED),
+                        text_color: danger_red(),
+                        border: hairline_border(danger_red()),
                         ..Default::default()
                     }),
                 )
@@ -722,7 +722,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                         container(
                             text("×")
                                 .size(12)
-                                .color(TEXT_MUTED)
+                                .color(text_muted())
                                 .wrapping(Wrapping::None),
                         )
                         .width(Length::Fill)
@@ -742,7 +742,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                     container(
                         text("×")
                             .size(12)
-                            .color(TEXT_MUTED)
+                            .color(text_muted())
                             .wrapping(Wrapping::None),
                     )
                     .width(Length::Fill)
@@ -771,7 +771,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         button(
             text("+")
                 .size(13)
-                .color(TEXT_PRIMARY)
+                .color(text_primary())
                 .wrapping(Wrapping::None)
         )
         .on_press(Message::CreateCollection)
@@ -793,16 +793,16 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     let status_text = state.status_banner.as_deref().unwrap_or("Ready");
     let status_lower = status_text.to_ascii_lowercase();
     let status_color = if status_lower.contains("failed") || status_lower.contains("error") {
-        WARN_AMBER
+        warn_amber()
     } else {
-        TEXT_MUTED
+        text_muted()
     };
 
     let sidebar_col = column![
         row![
-            text("yafa").size(26).color(TEXT_PRIMARY),
+            text("yafa").size(26).color(text_primary()),
             space::horizontal(),
-            text("studio").size(11).color(TEXT_MUTED),
+            text("studio").size(11).color(text_muted()),
         ]
         .align_y(Alignment::Center),
         space::vertical().height(10),
@@ -823,7 +823,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                 container(
                     text("Import Fonts…")
                         .size(12)
-                        .color(TEXT_PRIMARY)
+                        .color(text_primary())
                         .wrapping(Wrapping::None)
                 )
                 .center_x(Length::Fill)
@@ -834,7 +834,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             .padding([0, 8])
             .on_press(Message::ImportFilesPressed)
             .style(ghost_btn_style(false)),
-            label_btn("Folder…", 12.0, TEXT_PRIMARY, 36.0)
+            label_btn("Folder…", 12.0, text_primary(), 36.0)
                 .on_press(Message::ImportFolderPressed)
                 .style(ghost_btn_style(false)),
         ]
@@ -844,7 +844,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                 container(
                     text("Settings")
                         .size(12)
-                        .color(TEXT_PRIMARY)
+                        .color(text_primary())
                         .wrapping(Wrapping::None)
                 )
                 .width(Length::Fill)
@@ -862,9 +862,9 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                     text(refresh_label)
                         .size(12)
                         .color(if state.is_syncing_catalog {
-                            CREAM
+                            accent()
                         } else {
-                            TEXT_PRIMARY
+                            text_primary()
                         })
                         .wrapping(Wrapping::None)
                 )
@@ -889,8 +889,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         .height(Length::Fill)
         .padding(16)
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_BASE)),
-            border: hairline_border(HAIRLINE),
+            background: Some(Background::Color(bg_base())),
+            border: hairline_border(hairline()),
             ..Default::default()
         })
         .into()
@@ -919,7 +919,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
                 container(
                     text("✕")
                         .size(11)
-                        .color(TEXT_MUTED)
+                        .color(text_muted())
                         .wrapping(Wrapping::None),
                 )
                 .width(Length::Fill)
@@ -940,7 +940,11 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         container(
             text(if exact_active { "Exact" } else { "Fuzzy" })
                 .size(11)
-                .color(if exact_active { INK_DARK } else { TEXT_MUTED })
+                .color(if exact_active {
+                    on_accent()
+                } else {
+                    text_muted()
+                })
                 .wrapping(Wrapping::None),
         )
         .width(Length::Fill)
@@ -959,14 +963,14 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         container(
             text("All licenses")
                 .size(11)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .wrapping(Wrapping::None),
         )
         .center_x(Length::Fixed(122.0))
         .center_y(Length::Fixed(32.0))
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_BASE)),
-            border: hairline_border(HAIRLINE),
+            background: Some(Background::Color(bg_base())),
+            border: hairline_border(hairline()),
             ..Default::default()
         })
         .into()
@@ -980,9 +984,9 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
                 })
                 .size(11)
                 .color(if safe_active {
-                    ACTIVE_GREEN
+                    active_green()
                 } else {
-                    WARN_AMBER
+                    warn_amber()
                 })
                 .wrapping(Wrapping::None),
             )
@@ -1002,7 +1006,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     let size_control = row![
         text(format!("{:.0}px", state.font_size_px))
             .size(12)
-            .color(TEXT_PRIMARY)
+            .color(text_primary())
             .wrapping(Wrapping::None)
             .width(42),
         slider(
@@ -1012,7 +1016,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         )
         .step(1.0_f32)
         .width(150)
-        .style(cream_slider_style),
+        .style(accent_slider_style),
     ]
     .spacing(8)
     .align_y(Alignment::Center);
@@ -1025,8 +1029,8 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .width(Length::Fill)
     .padding(Padding::from([6, 16]))
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_BASE)),
-        border: hairline_border(HAIRLINE),
+        background: Some(Background::Color(bg_base())),
+        border: hairline_border(hairline()),
         ..Default::default()
     });
 
@@ -1048,7 +1052,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
                 container(
                     text("✕")
                         .size(11)
-                        .color(TEXT_MUTED)
+                        .color(text_muted())
                         .wrapping(Wrapping::None),
                 )
                 .width(Length::Fill)
@@ -1070,7 +1074,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             container(
                 text(label)
                     .size(11)
-                    .color(if active { INK_DARK } else { TEXT_MUTED })
+                    .color(if active { on_accent() } else { text_muted() })
                     .wrapping(Wrapping::None),
             )
             .center_y(Length::Fill),
@@ -1086,7 +1090,11 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         container(
             text("List")
                 .size(11)
-                .color(if compact_active { INK_DARK } else { TEXT_MUTED })
+                .color(if compact_active {
+                    on_accent()
+                } else {
+                    text_muted()
+                })
                 .wrapping(Wrapping::None),
         )
         .width(Length::Fill)
@@ -1106,7 +1114,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             container(
                 text(format!("{n} col"))
                     .size(11)
-                    .color(if active { INK_DARK } else { TEXT_MUTED })
+                    .color(if active { on_accent() } else { text_muted() })
                     .wrapping(Wrapping::None),
             )
             .width(Length::Fill)
@@ -1129,7 +1137,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         container(
             text(canvas_label)
                 .size(12)
-                .color(CREAM)
+                .color(accent())
                 .wrapping(Wrapping::None),
         )
         .width(Length::Fill)
@@ -1147,7 +1155,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         container(
             text("Reset All")
                 .size(12)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .wrapping(Wrapping::None),
         )
         .center_y(Length::Fill),
@@ -1176,8 +1184,8 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .width(Length::Fill)
     .padding(Padding::from([6, 16]))
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_BASE)),
-        border: hairline_border(HAIRLINE),
+        background: Some(Background::Color(bg_base())),
+        border: hairline_border(hairline()),
         ..Default::default()
     });
 
@@ -1199,7 +1207,7 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     let count = text(count)
         .size(16)
         .width(Length::Fixed(38.0))
-        .color(TEXT_PRIMARY)
+        .color(text_primary())
         .wrapping(Wrapping::None);
     let mut chips = row![].spacing(5).align_y(Alignment::Center);
 
@@ -1240,7 +1248,7 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
                     container(
                         text(format!("⇄ Compare ({})", state.compare_items.len()))
                             .size(11)
-                            .color(INK_DARK)
+                            .color(on_accent())
                             .wrapping(Wrapping::None),
                     )
                     .center_y(Length::Fill),
@@ -1248,14 +1256,14 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
                 .height(Length::Fixed(24.0))
                 .padding([0, 10])
                 .on_press(Message::OpenCompareModal)
-                .style(cream_btn_style()),
+                .style(accent_btn_style()),
             )
             .push(space::horizontal().width(8));
     }
     sort_row = sort_row.push(
         text("Sort")
             .size(11)
-            .color(TEXT_MUTED)
+            .color(text_muted())
             .wrapping(Wrapping::None),
     );
     for &order in SortOrder::ALL {
@@ -1273,7 +1281,7 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
             container(
                 text(label)
                     .size(11)
-                    .color(if active { CREAM } else { TEXT_MUTED })
+                    .color(if active { accent() } else { text_muted() })
                     .wrapping(Wrapping::None),
             )
             .center_y(Length::Fill),
@@ -1294,9 +1302,9 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
                 text("↑")
                     .size(12)
                     .color(if state.scroll_offset_y > 80.0 {
-                        CREAM
+                        accent()
                     } else {
-                        TEXT_MUTED
+                        text_muted()
                     })
                     .wrapping(Wrapping::None),
             )
@@ -1316,7 +1324,7 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
         row![
             count,
             view_filter_button(state),
-            SideScroll::new(chips, BG_BASE),
+            SideScroll::new(chips, bg_base()),
             sort_row
         ]
         .spacing(16)
@@ -1325,8 +1333,8 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     .width(Length::Fill)
     .padding([9, 16])
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_BASE)),
-        border: hairline_border(HAIRLINE),
+        background: Some(Background::Color(bg_base())),
+        border: hairline_border(hairline()),
         ..Default::default()
     })
     .into()

@@ -11,8 +11,8 @@ use zeno::{Command, Format, Mask, Origin, Point};
 
 use crate::error::{RenderError, Result};
 use crate::types::{
-    CharsetGroup, FontInspection, InspectedAxis, OpenTypeFeatureInfo, RenderRequest,
-    RenderedSpecimen, TextAlign, TextCoverage,
+    CharsetGroup, FontInspection, InspectedAxis, NamedInstanceInfo, OpenTypeFeatureInfo,
+    RenderRequest, RenderedSpecimen, TextAlign, TextCoverage,
 };
 
 /// Inspects a font binary's variable axes, user-facing OpenType features (GSUB/GPOS),
@@ -40,6 +40,23 @@ pub fn inspect_font_bytes(font_bytes: &[u8], face_index: u32) -> Result<FontInsp
                 default_value: a.default_value(),
                 max_value: a.max_value(),
             }
+        })
+        .collect();
+
+    let named_instances = sk_font
+        .named_instances()
+        .iter()
+        .filter_map(|instance| {
+            let name = sk_font
+                .localized_strings(instance.subfamily_name_id())
+                .english_or_first()?
+                .to_string();
+            let name = name.trim();
+            let tags = axes.iter().map(|axis| axis.tag.clone());
+            (!name.is_empty()).then(|| NamedInstanceInfo {
+                name: name.to_string(),
+                coordinates: tags.zip(instance.user_coords()).collect(),
+            })
         })
         .collect();
 
@@ -104,9 +121,24 @@ pub fn inspect_font_bytes(font_bytes: &[u8], face_index: u32) -> Result<FontInsp
         }
     }
 
+    // Control characters and spaces have nothing to show.
+    let all: BTreeSet<char> = charmap
+        .mappings()
+        .filter(|(_, glyph)| *glyph != GlyphId::NOTDEF)
+        .filter_map(|(code, _)| char::from_u32(code))
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
+    if !all.is_empty() {
+        charset_groups.push(CharsetGroup {
+            label: "All Mapped".to_string(),
+            sample: all.into_iter().collect(),
+        });
+    }
+
     Ok(FontInspection {
         glyph_count,
         axes,
+        named_instances,
         features,
         charset_groups,
     })

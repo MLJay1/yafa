@@ -19,13 +19,12 @@ use yafa_sources::LocalStatus;
 use crate::installs::{InstallJob, plural};
 use crate::specimen_input::SpecimenInput;
 use crate::state::{
-    AppState, CARD_FOOTER_HEIGHT, CARD_HEADER_HEIGHT, CARD_PADDING, CARD_SPACING, CanvasTheme,
-    CardPreviewState, FontCardItem, Message, NavView, RenderedText,
+    AppState, CARD_FOOTER_HEIGHT, CARD_HEADER_HEIGHT, CARD_PADDING, CARD_SPACING, CardPreviewState,
+    FontCardItem, Message, NavView, RenderedText,
 };
 use crate::theme::{
-    ACTIVE_GREEN, ACTIVE_GREEN_INK, BG_BASE, CREAM, HAIRLINE, INK_DARK, PAPER_LIGHT, TEXT_MUTED,
-    TEXT_PRIMARY, WARN_AMBER, WARN_AMBER_INK, card_action_btn_style, cream_btn_style,
-    cream_slider_style, transparent_btn_style,
+    Palette, accent_btn_style, card_action_btn_style, hairline, on_accent, slider_style_on,
+    text_muted, text_primary, transparent_btn_style,
 };
 use crate::widgets::{
     Picture, horizontal, preview_note, slim_scrollable, specimen_image, style_dropdown,
@@ -43,7 +42,7 @@ pub(crate) fn view_grid<'a>(
     if cards.is_empty()
         && let Some(label) = state.loading_label()
     {
-        return container(text(label).size(18).color(TEXT_MUTED))
+        return container(text(label).size(18).color(text_muted()))
             .center(Length::Fill)
             .into();
     }
@@ -100,17 +99,17 @@ pub(crate) fn view_grid<'a>(
 
         return container(
             column![
-                text(title).size(18).color(TEXT_PRIMARY),
-                text(subtitle).size(12).color(TEXT_MUTED),
+                text(title).size(18).color(text_primary()),
+                text(subtitle).size(12).color(text_muted()),
                 button(
                     text(cta_label)
                         .size(12)
-                        .color(INK_DARK)
+                        .color(on_accent())
                         .wrapping(Wrapping::None)
                 )
                 .padding([8, 18])
                 .on_press(cta_msg)
-                .style(cream_btn_style()),
+                .style(accent_btn_style()),
             ]
             .spacing(10)
             .align_x(Alignment::Center),
@@ -212,8 +211,8 @@ struct CardLook {
     ink: Color,
     /// For details, which stand out only while the card is used.
     detail: Color,
-    active: Color,
-    warning: Color,
+    /// For everything else.
+    colors: Palette,
     is_highlighted: bool,
 }
 
@@ -222,10 +221,8 @@ impl CardLook {
         let is_selected = state.is_selected(&card.id);
         let is_focused = state.focused_card_idx == Some(idx);
         let is_hovered = state.hovered_card.as_deref() == Some(card.id.as_str());
-        let (paper, ink, active, warning) = match state.canvas_theme {
-            CanvasTheme::Dark => (BG_BASE, CREAM, ACTIVE_GREEN, WARN_AMBER),
-            CanvasTheme::Light => (PAPER_LIGHT, INK_DARK, ACTIVE_GREEN_INK, WARN_AMBER_INK),
-        };
+        let colors = state.canvas_palette();
+        let (paper, ink) = (colors.bg_base, colors.accent);
         let tint = if is_selected { 0.09 } else { 0.0 };
         let mix = |from: f32, to: f32| from + (to - from) * tint;
         Self {
@@ -240,7 +237,7 @@ impl CardLook {
                 } else if is_hovered {
                     ink.scale_alpha(0.7)
                 } else {
-                    HAIRLINE
+                    hairline()
                 },
                 width: if is_selected || is_focused { 2.0 } else { 1.0 },
                 radius: 0.0.into(),
@@ -249,10 +246,9 @@ impl CardLook {
             detail: if is_hovered || is_selected || is_focused {
                 ink
             } else {
-                TEXT_MUTED
+                colors.text_muted
             },
-            active,
-            warning,
+            colors,
             is_highlighted: is_hovered || is_selected,
         }
     }
@@ -335,10 +331,10 @@ fn view_specimen<'a>(
     let size = state.effective_render_font_size();
     let content = if let Some(note) = preview_note(state, card.font().as_ref()) {
         let (name, note) = (
-            plain((size * 0.64).clamp(14.0, 44.0), TEXT_MUTED),
+            plain((size * 0.64).clamp(14.0, 44.0), look.colors.text_muted),
             text(note)
                 .size(10)
-                .color(TEXT_MUTED)
+                .color(look.colors.text_muted)
                 .wrapping(Wrapping::None),
         );
         let content: Element<'a, Message> = if state.compact_list {
@@ -353,8 +349,11 @@ fn view_specimen<'a>(
     } else if let Some(handle) = handle {
         specimen_image(handle, alignment)
     } else {
-        container(plain((size * 0.72).clamp(15.0, 56.0), look.ink))
-            .padding(Padding::from([0.0, TEXT_INSET]))
+        container(plain(
+            (size * 0.72).clamp(15.0, 56.0),
+            look.colors.text_primary,
+        ))
+        .padding(Padding::from([0.0, TEXT_INSET]))
     };
     let content = content
         .width(Length::Fill)
@@ -474,7 +473,7 @@ fn license_warning<'a>(card: &FontCardItem, look: CardLook) -> Option<Element<'a
         LicenseKind::PersonalOnly => "Personal use only",
         _ => return None,
     };
-    Some(small_text(label, look.warning).into())
+    Some(small_text(label, look.colors.warn_amber).into())
 }
 
 /// Installs the font or switches it on and off, or says where it comes from.
@@ -500,7 +499,7 @@ fn build_card_action<'a>(
             let color = if install.is_some() || look.is_highlighted {
                 look.ink
             } else {
-                TEXT_MUTED
+                look.colors.text_muted
             };
             button(in_line(small_text(label, color)))
                 .height(Length::Fixed(CARD_FOOTER_HEIGHT))
@@ -517,7 +516,8 @@ fn build_card_action<'a>(
             status == LocalStatus::Active,
             "Active",
             "Off",
-            look.active,
+            look.colors.active_green,
+            look.colors.text_muted,
             Message::ToggleFamilyActive(card.slug.clone()),
         ),
     }
@@ -594,7 +594,7 @@ fn view_editor<'a>(
     look: CardLook,
 ) -> Element<'a, Message> {
     if let Some(note) = preview_note(state, preview.font().as_ref()) {
-        return container(text(note).size(12).color(TEXT_MUTED))
+        return container(text(note).size(12).color(look.colors.text_muted))
             .width(Length::Fill)
             .center_y(Length::Fill)
             .padding(Padding::from([0.0, TEXT_INSET]))
@@ -608,13 +608,17 @@ fn view_editor<'a>(
         .into()
 }
 
-fn weight_slider<'a>(preview: &CardPreviewState, width: f32) -> Option<Element<'a, Message>> {
+fn weight_slider<'a>(
+    preview: &CardPreviewState,
+    look: CardLook,
+    width: f32,
+) -> Option<Element<'a, Message>> {
     let (min, current, max) = preview.weight_slider()?;
     Some(
         slider(min..=max, current, Message::CardPreviewWeightChanged)
             .step(1.0_f32)
             .width(width)
-            .style(cream_slider_style)
+            .style(slider_style_on(look.colors))
             .into(),
     )
 }
@@ -647,8 +651,11 @@ fn view_active_card<'a>(
         header = header.push(small_text(name, look.ink));
     }
     header = header.push(space::horizontal());
-    if let Some(slider) = weight_slider(preview, if state.grid_columns >= 3 { 72.0 } else { 120.0 })
-    {
+    if let Some(slider) = weight_slider(
+        preview,
+        look,
+        if state.grid_columns >= 3 { 72.0 } else { 120.0 },
+    ) {
         header = header.push(small_text("Weight", look.ink)).push(slider);
     }
     header = header.push(text_btn("✕", look.ink, Message::CloseCardPreview));
@@ -696,19 +703,21 @@ fn view_active_compact_row<'a>(
         small_text(truncate_label(&preview.font_name, 28), look.ink).into()
     };
     let style = container(title).width(Length::Fixed(COMPACT_NAME_WIDTH));
-    let row = row![style, editor].push(weight_slider(preview, 84.0)).push(
-        row![
-            text_btn("All", look.ink, Message::CardPreviewApplyToAll),
-            text_btn("Reset", look.ink, Message::CardPreviewReset),
-            text_btn(
-                "View",
-                look.ink,
-                Message::OpenDrawer(preview.card_id.clone())
-            ),
-            text_btn("✕", look.ink, Message::CloseCardPreview),
-        ]
-        .spacing(2),
-    );
+    let row = row![style, editor]
+        .push(weight_slider(preview, look, 84.0))
+        .push(
+            row![
+                text_btn("All", look.ink, Message::CardPreviewApplyToAll),
+                text_btn("Reset", look.ink, Message::CardPreviewReset),
+                text_btn(
+                    "View",
+                    look.ink,
+                    Message::OpenDrawer(preview.card_id.clone())
+                ),
+                text_btn("✕", look.ink, Message::CloseCardPreview),
+            ]
+            .spacing(2),
+        );
     card_area(&preview.card_id, compact_frame(state, row, look))
 }
 

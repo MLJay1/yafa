@@ -16,8 +16,8 @@ use crate::state::{
     ToastNotice,
 };
 use crate::theme::{
-    CREAM, DANGER_RED, INK_DARK, TEXT_PRIMARY, cream_btn_style, danger_btn_style, dropdown_style,
-    floating_style, ghost_btn_style, menu_style, minimal_input_style,
+    accent, accent_btn_style, danger_btn_style, danger_red, dropdown_style, floating_style,
+    ghost_btn_style, menu_style, minimal_input_style, on_accent, text_primary,
 };
 
 use crate::widgets::{label_btn, slim_scrollable};
@@ -410,11 +410,15 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
         }
     };
     let action = |label: String, action: BatchAction, is_primary: bool| {
-        let color = if is_primary { INK_DARK } else { TEXT_PRIMARY };
+        let color = if is_primary {
+            on_accent()
+        } else {
+            text_primary()
+        };
         let button =
             label_btn(label, 12.0, color, BAR_BUTTON_HEIGHT).on_press(Message::Batch(action));
         if is_primary {
-            button.style(cream_btn_style())
+            button.style(accent_btn_style())
         } else {
             button.style(ghost_btn_style(false))
         }
@@ -424,7 +428,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
         container(
             text(format!("{total} selected"))
                 .size(13)
-                .color(CREAM)
+                .color(accent())
                 .wrapping(text::Wrapping::None)
         )
         .center_y(BAR_BUTTON_HEIGHT)
@@ -475,12 +479,12 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
         .text_size(12)
         .padding([6, 12])
         .width(Length::Fixed(162.0))
-        .style(dropdown_style(TEXT_PRIMARY))
+        .style(dropdown_style(text_primary()))
         .menu_style(menu_style),
     );
     let is_tagging = state.batch_tag_input.is_some();
     bar = bar.push(
-        label_btn("Tag…", 12.0, TEXT_PRIMARY, BAR_BUTTON_HEIGHT)
+        label_btn("Tag…", 12.0, text_primary(), BAR_BUTTON_HEIGHT)
             .on_press(Message::ToggleBatchTags)
             .style(ghost_btn_style(is_tagging)),
     );
@@ -503,7 +507,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
                 label_btn(
                     label("Uninstall", installed),
                     12.0,
-                    DANGER_RED,
+                    danger_red(),
                     BAR_BUTTON_HEIGHT,
                 )
                 .on_press(Message::Batch(BatchAction::Uninstall))
@@ -511,7 +515,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
             );
     }
     bar = bar.push(
-        label_btn("✕", 12.0, TEXT_PRIMARY, BAR_BUTTON_HEIGHT)
+        label_btn("✕", 12.0, text_primary(), BAR_BUTTON_HEIGHT)
             .on_press(Message::ClearSelection)
             .style(ghost_btn_style(false)),
     );
@@ -528,7 +532,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
                 .spacing(8),
         )
         .padding(10)
-        .style(|_| floating_style(CREAM)),
+        .style(|_| floating_style(accent())),
     ))
 }
 
@@ -566,7 +570,7 @@ fn view_tags<'a>(state: &'a AppState, input: &'a str) -> Element<'a, Message> {
             .padding([6, 10])
             .width(Length::Fixed(150.0))
             .style(minimal_input_style),
-        label_btn("Add", 12.0, TEXT_PRIMARY, BAR_BUTTON_HEIGHT)
+        label_btn("Add", 12.0, text_primary(), BAR_BUTTON_HEIGHT)
             .on_press(add)
             .style(ghost_btn_style(false)),
     ]

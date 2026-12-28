@@ -21,15 +21,15 @@ use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
-    AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle, IndexedFontFile, LibraryIssue,
-    LibraryProblem, LicenseKind, NerdFontVariant, PreviewAlignment, YafaPaths,
+    AppTheme, AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle, IndexedFontFile,
+    LibraryIssue, LibraryProblem, LicenseKind, NerdFontVariant, PreviewAlignment, YafaPaths,
 };
-use yafa_gui::theme::{BG_BASE, app_theme};
+use yafa_gui::theme::{app_theme, bg_base};
 use yafa_gui::view;
 use yafa_gui::{
-    AppEffect, AppState, BatchAction, CopyKind, InstallEnd, InstallFilter, LoadStatus, Message,
-    NavView, PendingCollision, Picture, PreviewFont, ProviderFailure, RenderedText, SpecimenBitmap,
-    ToastNotice, UndoAction, apply_message,
+    AppEffect, AppState, BatchAction, CopyKind, GlyphTile, InstallEnd, InstallFilter, LoadStatus,
+    Message, NavView, OverviewMode, OverviewPictures, PendingCollision, Picture, PreviewFont,
+    ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -67,7 +67,8 @@ struct Handles {
     cards: HashMap<String, Picture>,
     card_preview: Option<Picture>,
     drawer: Option<Picture>,
-    glyph: Option<Picture>,
+    waterfall: Vec<Picture>,
+    glyphs: Vec<Picture>,
     compare: HashMap<String, Picture>,
 }
 
@@ -80,7 +81,7 @@ impl Handles {
             Some(Picture::new(&to_bitmap(&specimen, scale)))
         };
         let mut cards = HashMap::new();
-        let (fg, bg) = state.canvas_theme.card_colors();
+        let (fg, bg) = state.card_colors();
         for card in state.filtered_cards() {
             let Some(path) = &card.local_preview_path else {
                 continue;
@@ -93,28 +94,23 @@ impl Handles {
             cards.extend(render(path, request).map(|handle| (card.id.clone(), handle)));
         }
 
-        let (fg, bg) = state.canvas_theme.colors();
+        let (fg, bg) = state.canvas_colors();
         let drawer = state.drawer.as_ref();
         let drawer_path = drawer.and_then(|d| d.local_font_path());
         let drawer_handle = drawer.zip(drawer_path.as_ref()).and_then(|(d, path)| {
             let request = request(path, &d.modal_text, d.modal_size_px)
                 .with_letter_spacing(d.letter_spacing_em)
                 .with_line_height(d.line_height)
-                .with_wrap_width(d.paragraph_mode.then_some(760))
+                .with_variations(d.variations())
+                .with_features(d.features())
+                .with_wrap_width((d.mode == OverviewMode::Paragraph).then_some(760))
                 .with_max_width(Some(1200))
                 .with_colors(fg, bg)
                 .with_padding(12);
             render(path, request)
         });
-        let glyph = drawer.zip(drawer_path.as_ref()).and_then(|(d, path)| {
-            let groups = &d.inspection.as_ref()?.charset_groups;
-            let group = groups.get(d.selected_charset_idx)?;
-            let request = request(path, &group.sample, 28.0)
-                .with_max_width(Some(900))
-                .with_colors(fg, bg)
-                .with_padding(6);
-            render(path, request)
-        });
+        let lines = drawer.iter().flat_map(|d| &d.waterfall);
+        let tiles = drawer.iter().flat_map(|d| &d.glyph_tiles);
 
         let compared = state.compare_items.iter();
         let compare = compared
@@ -126,7 +122,8 @@ impl Handles {
             cards,
             card_preview: edited.and_then(|p| Some(Picture::new(&p.rendered.as_ref()?.bitmap))),
             drawer: drawer_handle,
-            glyph,
+            waterfall: lines.map(Picture::new).collect(),
+            glyphs: tiles.map(|tile| Picture::new(&tile.bitmap)).collect(),
             compare,
         }
     }
@@ -216,8 +213,11 @@ impl Lab {
             grid,
             &handles.cards,
             handles.card_preview.as_ref(),
-            handles.drawer.as_ref(),
-            handles.glyph.as_ref(),
+            OverviewPictures {
+                specimen: handles.drawer.as_ref(),
+                waterfall: handles.waterfall.iter().collect(),
+                glyphs: handles.glyphs.iter().collect(),
+            },
             |card_id| handles.compare.get(card_id),
         );
         let cache = std::mem::take(&mut self.cache);
@@ -232,6 +232,8 @@ impl Lab {
         for effect in effects {
             match &effect {
                 AppEffect::RenderCardPreviewSpecimen { .. } => self.render_edited_text(&effect),
+                AppEffect::RenderWaterfall { .. } => self.render_waterfall(&effect),
+                AppEffect::RenderGlyphTiles { .. } => self.render_glyph_tiles(&effect),
                 AppEffect::RenderCompareSpecimen { .. } => self.render_compared_text(&effect),
                 AppEffect::FocusCardPreviewInput => {
                     let id = self.ids[1].clone();
@@ -283,6 +285,93 @@ impl Lab {
                 bitmap: to_bitmap(&specimen, self.state.scale_factor),
                 caret_stops: stops.map(|stop| stop / scale).collect(),
             },
+        });
+    }
+
+    /// The file behind a preview. The library folder of the demo doesn't exist.
+    fn demo_file(font: &PreviewFont) -> Option<PathBuf> {
+        match font {
+            PreviewFont::Local { path, .. } if path.exists() => Some(path.clone()),
+            PreviewFont::Local { .. } => Some(fixture_path("OpenSans-VF.ttf")),
+            PreviewFont::Online(_) => None,
+        }
+    }
+
+    fn render_waterfall(&mut self, effect: &AppEffect) {
+        let AppEffect::RenderWaterfall {
+            font,
+            text,
+            sizes_px,
+            max_width_px,
+            letter_spacing_em,
+            variations,
+            features,
+            foreground,
+            background,
+        } = effect
+        else {
+            return;
+        };
+        let Some(path) = Self::demo_file(font) else {
+            return;
+        };
+        let scale = self.state.scale_factor;
+        let lines = sizes_px.iter().map(|size| {
+            let request = request(&path, text, *size)
+                .with_letter_spacing(*letter_spacing_em)
+                .with_variations(variations.clone())
+                .with_features(features.clone())
+                .with_max_width(Some(*max_width_px))
+                .with_colors(*foreground, *background)
+                .with_padding(2)
+                .scaled(scale);
+            to_bitmap(
+                &self.fonts.render_from_path(&path, &request).unwrap(),
+                scale,
+            )
+        });
+        let lines = lines.collect();
+        self.send(Message::WaterfallRendered {
+            font: font.clone(),
+            lines,
+        });
+    }
+
+    fn render_glyph_tiles(&mut self, effect: &AppEffect) {
+        let AppEffect::RenderGlyphTiles {
+            font,
+            characters,
+            font_size_px,
+            variations,
+            features,
+            foreground,
+            background,
+        } = effect
+        else {
+            return;
+        };
+        let Some(path) = Self::demo_file(font) else {
+            return;
+        };
+        let scale = self.state.scale_factor;
+        let tiles = characters.iter().map(|&character| {
+            let request = request(&path, &character.to_string(), *font_size_px)
+                .with_variations(variations.clone())
+                .with_features(features.clone())
+                .with_colors(*foreground, *background)
+                .with_padding(2)
+                .scaled(scale);
+            let specimen = self.fonts.render_from_path(&path, &request).unwrap();
+            GlyphTile {
+                character,
+                glyph_id: specimen.glyph_ids.first().copied(),
+                bitmap: to_bitmap(&specimen, scale),
+            }
+        });
+        let tiles = tiles.collect();
+        self.send(Message::GlyphTilesRendered {
+            font: font.clone(),
+            tiles,
         });
     }
 
@@ -410,7 +499,7 @@ impl Lab {
     }
 
     fn screenshot(&mut self) -> (Size<u32>, Vec<u8>) {
-        let (scale, theme) = (self.scale, app_theme());
+        let (scale, theme) = (self.scale, app_theme(self.state.appearance.theme));
         let size = Size::new(
             (self.window.width * scale) as u32,
             (self.window.height * scale) as u32,
@@ -424,7 +513,7 @@ impl Lab {
             let mut clipboard = clipboard::Null;
             let _ = ui.update(&[redraw], cursor, renderer, &mut clipboard, &mut Vec::new());
             ui.draw(renderer, &theme, &style, cursor);
-            renderer.screenshot(size, scale, BG_BASE)
+            renderer.screenshot(size, scale, bg_base())
         });
         assert_eq!(rgba.len(), (size.width * size.height * 4) as usize);
         (size, rgba)
@@ -954,7 +1043,7 @@ async fn snapshots_of_the_overview() {
     // Overview modal in Paragraph mode with tracking, line-height & live character coverage
     lab.show(build_demo_state());
     lab.send(Message::OpenDrawer("local:open-sans".into()));
-    lab.send(Message::SetModalParagraphMode(true));
+    lab.send(Message::SetModalMode(OverviewMode::Paragraph));
     lab.send(Message::ModalLetterSpacingChanged(0.03));
     lab.send(Message::ModalLineHeightChanged(1.55));
     let text = "äöüß€ Привет";
@@ -1177,7 +1266,7 @@ async fn snapshots_on_a_sharp_display() {
     lab.set_scale(1.0);
     lab.send(Message::CloseCardPreview);
     lab.send(Message::OpenDrawer("local:lato".into()));
-    lab.send(Message::SetModalParagraphMode(true));
+    lab.send(Message::SetModalMode(OverviewMode::Paragraph));
     lab.send(Message::ModalTextChanged(
         "Donaudampfschifffahrtsgesellschaftskapitänsmützenhalterung ohne Leerzeichen".into(),
     ));
@@ -1251,9 +1340,9 @@ async fn sliders_are_reset_and_styles_chosen_beside_the_preview() {
     assert_eq!(drawer.modal_size_px, 100.0);
 
     // Each mode has a size of its own to go back to.
-    lab.send(Message::SetModalParagraphMode(true));
+    lab.send(Message::SetModalMode(OverviewMode::Paragraph));
     assert_eq!(controls(&lab).1, 20.0);
-    lab.send(Message::SetModalParagraphMode(false));
+    lab.send(Message::SetModalMode(OverviewMode::Headline));
     assert_eq!(controls(&lab), initial);
 }
 
@@ -1454,7 +1543,7 @@ async fn snapshots_of_the_type_controls() {
     lab.send(Message::ModalLetterSpacingChanged(0.25));
     lab.send(Message::ModalFontSizeChanged(80.0));
     lab.capture("44_overview_slider_resets.png");
-    lab.send(Message::SetModalParagraphMode(true));
+    lab.send(Message::SetModalMode(OverviewMode::Paragraph));
     lab.send(Message::ModalLineHeightChanged(1.85));
     lab.capture("45_overview_paragraph_resets.png");
 }
@@ -1550,4 +1639,100 @@ async fn the_filter_panel_is_used_with_the_mouse() {
     assert!(!lab.state.show_filters);
     assert!(lab.selected().is_empty());
     assert_eq!(lab.state.filtered_cards().len(), shown);
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_themes() {
+    let mut lab = Lab::new(build_online_state()).await;
+    for (n, theme) in (62..).zip(AppTheme::ALL) {
+        lab.show(build_state_with_filters());
+        lab.send(Message::SetTheme(theme));
+        lab.send(Message::ToggleFilterPanel);
+        lab.send(Message::ToggleTag("modern".into()));
+        let name = theme.label().to_lowercase();
+        lab.capture(&format!("{n}_theme_{name}.png"));
+    }
+    // The contrast at its highest, and in between
+    lab.show(build_demo_state());
+    lab.send(Message::ToggleSettings);
+    lab.send(Message::SetContrast(100));
+    lab.capture("68_settings_full_contrast.png");
+    lab.show(build_library_state());
+    lab.send(Message::SetContrast(50));
+    lab.capture("69_library_half_contrast.png");
+
+    // Previews that are the opposite of the window
+    lab.show(build_library_state());
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::ToggleCanvasTheme);
+    lab.click(THIRD_NAME.0, THIRD_NAME.1);
+    lab.send(Message::ActivateCardPreview("local:open-sans".into()));
+    lab.capture("70_paper_with_dark_previews.png");
+    lab.show(build_library_state());
+    lab.send(Message::SetContrast(100));
+    lab.send(Message::ToggleCanvasTheme);
+    lab.send(Message::ActivateCardPreview("local:open-sans".into()));
+    lab.capture("71_full_contrast_with_light_previews.png");
+
+    lab.show(build_library_state());
+    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::ToggleSettings);
+    lab.capture("72_settings_daylight.png");
+}
+
+/// The overview of Open Sans with everything a look into its file finds.
+fn open_inspected_overview(lab: &mut Lab) {
+    lab.send(Message::OpenDrawer("system:open-sans".into()));
+    let path = fixture_path("OpenSans-VF.ttf");
+    let key = path.to_string_lossy();
+    let inspection = lab.fonts.inspect_from_path(&key, &path, 0).unwrap();
+    let font = lab.state.drawer.as_ref().and_then(|d| d.font()).unwrap();
+    lab.send(Message::FontInspected { font, inspection });
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_type_specimen() {
+    let mut lab = Lab::new(build_demo_state()).await;
+    lab.send(Message::SelectView(NavView::System));
+    open_inspected_overview(&mut lab);
+    lab.send(Message::SetModalMode(OverviewMode::Waterfall));
+    lab.capture("73_waterfall.png");
+    lab.send(Message::SelectNamedInstance(1));
+    lab.send(Message::ModalTextChanged(
+        "A longer text does not fit into the box in the largest sizes".into(),
+    ));
+    lab.send(Message::SetPreviewAlignment(PreviewAlignment::Center));
+    lab.send(Message::ToggleCanvasTheme);
+    lab.capture("74_waterfall_centered_on_paper.png");
+
+    // Named instances and the glyph browser
+    lab.show(build_demo_state());
+    lab.send(Message::SelectView(NavView::System));
+    open_inspected_overview(&mut lab);
+    lab.send(Message::SelectNamedInstance(3));
+    lab.capture("75_named_instances.png");
+    lab.move_to(660.0, 700.0);
+    lab.scroll(480.0);
+    lab.move_to(505.0, 400.0);
+    lab.capture("76_glyph_browser.png");
+    let groups = lab.state.drawer.as_ref().unwrap().inspection.as_ref();
+    let last = groups.unwrap().charset_groups.len() - 1;
+    lab.send(Message::SelectCharsetGroup(last));
+    lab.send(Message::SetGlyphPage(5));
+    lab.send(Message::CopyGlyph('ﬁ'));
+    lab.capture("77_glyph_browser_all_mapped.png");
+
+    // The smallest window, in a light theme
+    lab.show(build_demo_state());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SelectView(NavView::System));
+    open_inspected_overview(&mut lab);
+    lab.send(Message::SetModalMode(OverviewMode::Waterfall));
+    lab.capture("78_waterfall_smallest_window.png");
+    lab.move_to(450.0, 400.0);
+    lab.scroll(850.0);
+    lab.capture("79_glyph_browser_smallest_window.png");
 }

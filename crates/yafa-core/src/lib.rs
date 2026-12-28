@@ -16,8 +16,8 @@ mod script;
 pub mod state_guard;
 
 pub use config::{
-    ActiveMode, ActiveSelection, AppConfig, FamilyManifest, UserPreferences, WindowGeometry,
-    YafaState,
+    ActiveMode, ActiveSelection, AppConfig, AppTheme, Appearance, FamilyManifest, UserPreferences,
+    WindowGeometry, YafaState,
 };
 pub use db::{
     CacheDb, CatalogCacheRow, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint,

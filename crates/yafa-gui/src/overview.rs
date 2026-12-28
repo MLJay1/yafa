@@ -7,17 +7,21 @@ use iced::widget::{
 use iced::{Alignment, Background, Element, Length, Size};
 use yafa_core::{ActiveMode, ActiveSelection, AxisInfo, LicenseKind, PreviewAlignment};
 use yafa_os::SystemFontOrigin;
+use yafa_render::FontInspection;
 
 use crate::copy::{CopyKind, attribution};
-use crate::state::{AppState, CanvasTheme, DrawerState, Message, NavView};
+use crate::state::{
+    AppState, DrawerState, GLYPHS_PER_PAGE, Message, NavView, OverviewMode, WATERFALL_SIZES_PX,
+    code_point,
+};
 use crate::theme::{
-    ACTIVE_GREEN, BG_BASE, BG_ELEVATED, CREAM, DANGER_RED, HAIRLINE, INK_DARK, PAPER_LIGHT,
-    TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, choice_btn_style, cream_btn_style, cream_slider_style,
-    ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
+    Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_elevated,
+    choice_btn_style, danger_red, ghost_btn_style, hairline, hairline_border, minimal_input_style,
+    on_accent, text_muted, text_primary, transparent_btn_style, warn_amber,
 };
 use crate::widgets::{
-    Picture, horizontal, label_btn, modal, modal_panel, preview_note, section_divider,
-    slider_reset, specimen_image, style_dropdown, view_toggle_switch,
+    OverviewPictures, Picture, dropdown, horizontal, label_btn, modal, modal_panel, preview_note,
+    section_divider, slider_reset, specimen_image, style_dropdown, view_toggle_switch,
 };
 
 /// Centered floating Font Overview modal (breathable, scrollable, generous whitespace)
@@ -25,8 +29,7 @@ use crate::widgets::{
 pub(crate) fn view_overview_modal<'a>(
     state: &'a AppState,
     drawer: &'a DrawerState,
-    drawer_handle: Option<&'a Picture>,
-    glyph_handle: Option<&'a Picture>,
+    pictures: OverviewPictures<'a>,
 ) -> Element<'a, Message> {
     let is_fav = state.yafa_state.favorites.contains(&drawer.slug);
     let is_active = state.yafa_state.active.contains_key(&drawer.slug);
@@ -64,7 +67,7 @@ pub(crate) fn view_overview_modal<'a>(
             container(
                 text(if is_fav { "★ Saved" } else { "☆ Save" })
                     .size(12)
-                    .color(if is_fav { INK_DARK } else { TEXT_PRIMARY })
+                    .color(if is_fav { on_accent() } else { text_primary() })
                     .wrapping(Wrapping::None),
             )
             .width(Length::Fill)
@@ -90,7 +93,11 @@ pub(crate) fn view_overview_modal<'a>(
                     "⇄ Add to Compare"
                 })
                 .size(11)
-                .color(if in_compare { INK_DARK } else { TEXT_PRIMARY })
+                .color(if in_compare {
+                    on_accent()
+                } else {
+                    text_primary()
+                })
                 .wrapping(Wrapping::None)
             )
             .center_y(Length::Fill)
@@ -108,7 +115,8 @@ pub(crate) fn view_overview_modal<'a>(
             is_active,
             "Active",
             "Off",
-            ACTIVE_GREEN,
+            active_green(),
+            text_muted(),
             Message::ToggleFamilyActive(drawer.slug.clone()),
         ));
         // Reveal in Folder ONLY appears when the font is locally installed.
@@ -117,7 +125,7 @@ pub(crate) fn view_overview_modal<'a>(
                 container(
                     text("Reveal in Folder")
                         .size(11)
-                        .color(TEXT_PRIMARY)
+                        .color(text_primary())
                         .wrapping(Wrapping::None),
                 )
                 .center_y(Length::Fill),
@@ -142,7 +150,7 @@ pub(crate) fn view_overview_modal<'a>(
                 container(
                     text(label)
                         .size(12)
-                        .color(if can_copy { INK_DARK } else { TEXT_MUTED })
+                        .color(if can_copy { on_accent() } else { text_muted() })
                         .wrapping(Wrapping::None),
                 )
                 .center(Length::Fill),
@@ -153,7 +161,7 @@ pub(crate) fn view_overview_modal<'a>(
             .on_press_maybe(can_copy.then_some(Message::CopySystemFontToLibrary))
             .style(move |theme, status| {
                 if can_copy {
-                    cream_btn_style()(theme, status)
+                    accent_btn_style()(theme, status)
                 } else {
                     ghost_btn_style(false)(theme, status)
                 }
@@ -165,7 +173,7 @@ pub(crate) fn view_overview_modal<'a>(
                     container(
                         text("Reveal in Folder")
                             .size(11)
-                            .color(TEXT_PRIMARY)
+                            .color(text_primary())
                             .wrapping(Wrapping::None),
                     )
                     .center_y(Length::Fill),
@@ -185,7 +193,7 @@ pub(crate) fn view_overview_modal<'a>(
                         None => "Install Family".to_string(),
                     })
                     .size(12)
-                    .color(INK_DARK)
+                    .color(on_accent())
                     .wrapping(Wrapping::None),
                 )
                 .width(Length::Fill)
@@ -201,7 +209,7 @@ pub(crate) fn view_overview_modal<'a>(
                     .is_none()
                     .then(|| Message::InstallOnlineFamily(drawer.slug.clone())),
             )
-            .style(cream_btn_style()),
+            .style(accent_btn_style()),
         );
     }
 
@@ -211,7 +219,7 @@ pub(crate) fn view_overview_modal<'a>(
                 container(
                     text("Source ↗")
                         .size(11)
-                        .color(CREAM)
+                        .color(accent())
                         .wrapping(Wrapping::None),
                 )
                 .center_y(Length::Fill),
@@ -224,12 +232,12 @@ pub(crate) fn view_overview_modal<'a>(
     }
 
     let copy_btn = |label: &'static str, kind| {
-        label_btn(label, 11.0, TEXT_PRIMARY, 28.0)
+        label_btn(label, 11.0, text_primary(), 28.0)
             .on_press(Message::CopyFontInfo(kind))
             .style(ghost_btn_style(false))
     };
     let mut copy_actions = row![
-        text("Copy").size(11).color(TEXT_MUTED),
+        text("Copy").size(11).color(text_muted()),
         copy_btn("Name", CopyKind::Name),
         copy_btn("CSS", CopyKind::Css),
     ]
@@ -250,7 +258,7 @@ pub(crate) fn view_overview_modal<'a>(
                 container(
                     text("Uninstall")
                         .size(11)
-                        .color(DANGER_RED)
+                        .color(danger_red())
                         .wrapping(Wrapping::None),
                 )
                 .center_y(Length::Fill),
@@ -264,16 +272,16 @@ pub(crate) fn view_overview_modal<'a>(
             .style(|_, status| button::Style {
                 background: Some(Background::Color(
                     if matches!(status, button::Status::Hovered) {
-                        DANGER_RED.scale_alpha(0.18)
+                        danger_red().scale_alpha(0.18)
                     } else {
-                        BG_BASE
+                        bg_base()
                     },
                 )),
-                text_color: DANGER_RED,
+                text_color: danger_red(),
                 border: hairline_border(if matches!(status, button::Status::Hovered) {
-                    DANGER_RED
+                    danger_red()
                 } else {
-                    HAIRLINE
+                    hairline()
                 }),
                 ..Default::default()
             }),
@@ -285,7 +293,7 @@ pub(crate) fn view_overview_modal<'a>(
             container(
                 text("✕")
                     .size(14)
-                    .color(TEXT_MUTED)
+                    .color(text_muted())
                     .wrapping(Wrapping::None),
             )
             .width(Length::Fill)
@@ -303,8 +311,10 @@ pub(crate) fn view_overview_modal<'a>(
     let header = column![
         row![
             column![
-                text(&drawer.name).size(30).color(TEXT_PRIMARY),
-                text(subtitle_bits.join("  ·  ")).size(12).color(TEXT_MUTED),
+                text(&drawer.name).size(30).color(text_primary()),
+                text(subtitle_bits.join("  ·  "))
+                    .size(12)
+                    .color(text_muted()),
             ]
             .spacing(6)
             .width(Length::Fill),
@@ -317,17 +327,22 @@ pub(crate) fn view_overview_modal<'a>(
     .spacing(12);
 
     // --- Live Specimen Playground ---
-    let canvas_bg = match state.canvas_theme {
-        CanvasTheme::Dark => BG_BASE,
-        CanvasTheme::Light => PAPER_LIGHT,
-    };
+    let canvas = state.canvas_palette();
     let alignment = state.yafa_state.preferences.preview_alignment;
-    let box_height = if drawer.paragraph_mode { 220.0 } else { 168.0 };
-    let img_height = if drawer.paragraph_mode { 188.0 } else { 140.0 };
+    let is_paragraph = drawer.mode == OverviewMode::Paragraph;
+    let is_waterfall = drawer.mode == OverviewMode::Waterfall;
+    let box_height = match drawer.mode {
+        OverviewMode::Headline => Length::Fixed(168.0),
+        OverviewMode::Paragraph => Length::Fixed(220.0),
+        OverviewMode::Waterfall => Length::Shrink,
+    };
+    let img_height = if is_paragraph { 188.0 } else { 140.0 };
     let preview: Element<'a, Message> =
         if let Some(note) = preview_note(state, drawer.font().as_ref()) {
-            text(note).size(14).color(TEXT_MUTED).into()
-        } else if let Some(handle) = drawer_handle {
+            text(note).size(14).color(canvas.text_muted).into()
+        } else if is_waterfall {
+            view_waterfall(&pictures.waterfall, alignment, canvas)
+        } else if let Some(handle) = pictures.specimen {
             specimen_image(handle, alignment)
                 .height(Length::Fixed(img_height))
                 .into()
@@ -335,38 +350,28 @@ pub(crate) fn view_overview_modal<'a>(
             text(&drawer.modal_text)
                 .size(drawer.modal_size_px.clamp(14.0, 64.0))
                 .wrapping(Wrapping::WordOrGlyph)
-                .color(match state.canvas_theme {
-                    CanvasTheme::Dark => TEXT_PRIMARY,
-                    CanvasTheme::Light => INK_DARK,
-                })
+                .color(canvas.text_primary)
                 .into()
         };
 
-    let mode_toggle = |label: &'static str, paragraph: bool| {
-        let active = drawer.paragraph_mode == paragraph;
-        button(
-            container(
-                text(label)
-                    .size(11)
-                    .color(if active { INK_DARK } else { TEXT_MUTED })
-                    .wrapping(Wrapping::None),
-            )
-            .center_y(Length::Fill),
-        )
-        .height(Length::Fixed(26.0))
-        .padding([0, 10])
-        .on_press(Message::SetModalParagraphMode(paragraph))
-        .style(choice_btn_style(active))
-    };
+    let modes = OverviewMode::ALL.map(|mode| {
+        let is_active = drawer.mode == mode;
+        let color = if is_active { on_accent() } else { text_muted() };
+        label_btn(mode.label(), 11.0, color, 26.0)
+            .padding([0, 10])
+            .on_press(Message::SetModalMode(mode))
+            .style(choice_btn_style(is_active))
+            .into()
+    });
 
     // Beside the preview, so that both can be seen while switching between styles.
-    let style_width = if drawer.paragraph_mode { 150.0 } else { 196.0 };
+    let style_width = if is_paragraph { 130.0 } else { 196.0 };
     let style_choice = (drawer.styles.len() > 1).then(|| {
         style_dropdown(
             &drawer.styles,
             drawer.selected_style_idx,
             Size::new(style_width, 26.0),
-            TEXT_PRIMARY,
+            text_primary(),
             Message::SelectModalStyle,
         )
     });
@@ -374,41 +379,38 @@ pub(crate) fn view_overview_modal<'a>(
     let slider_label = |label: String, width: f32| {
         text(label)
             .size(11)
-            .color(TEXT_MUTED)
+            .color(text_muted())
             .wrapping(Wrapping::None)
             .width(width)
             .align_x(Alignment::End)
     };
-    let track_slider_w = if drawer.paragraph_mode { 88 } else { 108 };
-    let mut typography_bar = row![
-        mode_toggle("Headline", false),
-        mode_toggle("Paragraph", true),
-    ]
-    .push(style_choice)
-    .push(space::horizontal())
-    .push(slider_reset(
-        drawer.letter_spacing_em,
-        DrawerState::DEFAULT_LETTER_SPACING_EM,
-        Message::ModalLetterSpacingChanged,
-    ))
-    .push(slider_label(
-        format!("Track {:+.2}em", drawer.letter_spacing_em),
-        76.0,
-    ))
-    .push(
-        slider(
-            -0.08_f32..=0.25_f32,
+    let track_slider_w = if is_paragraph { 76 } else { 108 };
+    let mut typography_bar = row(modes)
+        .push(style_choice)
+        .push(space::horizontal())
+        .push(slider_reset(
             drawer.letter_spacing_em,
+            DrawerState::DEFAULT_LETTER_SPACING_EM,
             Message::ModalLetterSpacingChanged,
+        ))
+        .push(slider_label(
+            format!("Track {:+.2}em", drawer.letter_spacing_em),
+            76.0,
+        ))
+        .push(
+            slider(
+                -0.08_f32..=0.25_f32,
+                drawer.letter_spacing_em,
+                Message::ModalLetterSpacingChanged,
+            )
+            .step(0.01_f32)
+            .width(track_slider_w)
+            .style(accent_slider_style),
         )
-        .step(0.01_f32)
-        .width(track_slider_w)
-        .style(cream_slider_style),
-    )
-    .spacing(6)
-    .align_y(Alignment::Center);
+        .spacing(6)
+        .align_y(Alignment::Center);
 
-    if drawer.paragraph_mode {
+    if is_paragraph {
         typography_bar = typography_bar
             .push(space::horizontal().width(6))
             .push(slider_reset(
@@ -427,15 +429,15 @@ pub(crate) fn view_overview_modal<'a>(
                     Message::ModalLineHeightChanged,
                 )
                 .step(0.05_f32)
-                .width(84)
-                .style(cream_slider_style),
+                .width(70)
+                .style(accent_slider_style),
             );
     }
 
     let coverage_badge: Element<'a, Message> = match &drawer.coverage_result {
         Some(cov) if cov.is_complete() => text(format!("✓ All {} supported", cov.supported.len()))
             .size(11)
-            .color(ACTIVE_GREEN)
+            .color(active_green())
             .wrapping(Wrapping::None)
             .into(),
         Some(cov) => {
@@ -451,13 +453,13 @@ pub(crate) fn view_overview_modal<'a>(
                 cov.missing.len()
             ))
             .size(11)
-            .color(WARN_AMBER)
+            .color(warn_amber())
             .wrapping(Wrapping::None)
             .into()
         }
         None => text("Check glyph coverage for any language or symbol")
             .size(11)
-            .color(TEXT_MUTED)
+            .color(text_muted())
             .wrapping(Wrapping::None)
             .into(),
     };
@@ -468,10 +470,10 @@ pub(crate) fn view_overview_modal<'a>(
             .padding([18, 24])
             .width(Length::Fill)
             .align_x(horizontal(alignment))
-            .center_y(Length::Fixed(box_height))
+            .center_y(box_height)
             .style(move |_| container::Style {
-                background: Some(Background::Color(canvas_bg)),
-                border: hairline_border(HAIRLINE),
+                background: Some(Background::Color(canvas.bg_base)),
+                border: hairline_border(hairline()),
                 ..Default::default()
             }),
         row![
@@ -481,25 +483,32 @@ pub(crate) fn view_overview_modal<'a>(
                 .padding([10, 14])
                 .width(Length::Fill)
                 .style(minimal_input_style),
-            row![
-                slider_reset(
-                    drawer.modal_size_px,
-                    drawer.default_size_px(),
-                    Message::ModalFontSizeChanged,
-                ),
-                slider_label(format!("{:.0}px", drawer.modal_size_px), 34.0),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            slider(
-                12.0_f32..=120.0_f32,
-                drawer.modal_size_px,
-                Message::ModalFontSizeChanged
-            )
-            .step(1.0_f32)
-            .width(150)
-            .style(cream_slider_style),
         ]
+        // A waterfall has sizes of its own.
+        .push((!is_waterfall).then(|| {
+            row![
+                row![
+                    slider_reset(
+                        drawer.modal_size_px,
+                        drawer.default_size_px(),
+                        Message::ModalFontSizeChanged,
+                    ),
+                    slider_label(format!("{:.0}px", drawer.modal_size_px), 34.0),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                slider(
+                    12.0_f32..=120.0_f32,
+                    drawer.modal_size_px,
+                    Message::ModalFontSizeChanged
+                )
+                .step(1.0_f32)
+                .width(150)
+                .style(accent_slider_style),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+        }))
         .spacing(12)
         .align_y(Alignment::Center),
         row![
@@ -525,13 +534,13 @@ pub(crate) fn view_overview_modal<'a>(
     if !drawer.axes.is_empty() {
         let mut axes_grid = column![
             row![
-                text("VARIABLE AXES").size(11).color(TEXT_MUTED),
+                text("VARIABLE AXES").size(11).color(text_muted()),
                 space::horizontal(),
                 button(
                     container(
                         text("Reset Axes")
                             .size(11)
-                            .color(TEXT_MUTED)
+                            .color(text_muted())
                             .wrapping(Wrapping::None)
                     )
                     .center_y(Length::Fill)
@@ -543,7 +552,8 @@ pub(crate) fn view_overview_modal<'a>(
             ]
             .align_y(Alignment::Center),
         ]
-        .spacing(12);
+        .spacing(12)
+        .push(view_named_instances(drawer));
 
         for axis in &drawer.axes {
             let current = drawer
@@ -569,7 +579,7 @@ pub(crate) fn view_overview_modal<'a>(
                 row![
                     text(axis_label(axis))
                         .size(12)
-                        .color(TEXT_PRIMARY)
+                        .color(text_primary())
                         .width(170),
                     slider(axis.min_value..=max, current, move |v| {
                         Message::AxisChanged {
@@ -579,8 +589,8 @@ pub(crate) fn view_overview_modal<'a>(
                     })
                     .step(step)
                     .width(Length::Fill)
-                    .style(cream_slider_style),
-                    text(formatted_val).size(12).color(CREAM).width(48),
+                    .style(accent_slider_style),
+                    text(formatted_val).size(12).color(accent()).width(48),
                 ]
                 .spacing(14)
                 .align_y(Alignment::Center),
@@ -606,11 +616,11 @@ pub(crate) fn view_overview_modal<'a>(
                         row![
                             text(&feat.tag)
                                 .size(11)
-                                .color(if enabled { INK_DARK } else { CREAM })
+                                .color(if enabled { on_accent() } else { accent() })
                                 .wrapping(Wrapping::None),
                             text(&feat.label)
                                 .size(11)
-                                .color(if enabled { INK_DARK } else { TEXT_MUTED })
+                                .color(if enabled { on_accent() } else { text_muted() })
                                 .wrapping(Wrapping::None),
                         ]
                         .spacing(6)
@@ -628,10 +638,10 @@ pub(crate) fn view_overview_modal<'a>(
         let feat_rows = column![
             text("OPENTYPE FEATURES & ALTERNATE GLYPHS")
                 .size(11)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             text("Toggle stylistic sets, ligatures, small caps, figures, and alternates live.")
                 .size(11)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             feat_chips.wrap().vertical_spacing(8),
         ]
         .spacing(10);
@@ -644,7 +654,7 @@ pub(crate) fn view_overview_modal<'a>(
         let mut styles_section = column![
             text(format!("FAMILY STYLES ({})", drawer.files.len()))
                 .size(11)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
         ]
         .spacing(10);
 
@@ -668,9 +678,9 @@ pub(crate) fn view_overview_modal<'a>(
                                 )
                                 .size(13)
                                 .color(if is_selected {
-                                    CREAM
+                                    accent()
                                 } else {
-                                    TEXT_PRIMARY
+                                    text_primary()
                                 }),
                                 text(format!(
                                     "{} · {}",
@@ -678,7 +688,7 @@ pub(crate) fn view_overview_modal<'a>(
                                     file.format.as_str().to_uppercase()
                                 ))
                                 .size(11)
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                             ]
                             .spacing(10)
                             .align_y(Alignment::Center),
@@ -691,7 +701,8 @@ pub(crate) fn view_overview_modal<'a>(
                             file_active,
                             "Active",
                             "Off",
-                            ACTIVE_GREEN,
+                            active_green(),
+                            text_muted(),
                             Message::ToggleFileActive {
                                 slug: drawer.slug.clone(),
                                 filename: file.filename.clone(),
@@ -704,11 +715,11 @@ pub(crate) fn view_overview_modal<'a>(
                 .padding([8, 12])
                 .style(move |_| container::Style {
                     background: Some(Background::Color(if is_selected {
-                        BG_ELEVATED
+                        bg_elevated()
                     } else {
-                        BG_BASE
+                        bg_base()
                     })),
-                    border: hairline_border(if is_selected { CREAM } else { HAIRLINE }),
+                    border: hairline_border(if is_selected { accent() } else { hairline() }),
                     ..Default::default()
                 }),
             );
@@ -721,67 +732,13 @@ pub(crate) fn view_overview_modal<'a>(
     if let Some(insp) = &drawer.inspection
         && !insp.charset_groups.is_empty()
     {
-        let mut group_tabs = row![].spacing(6);
-        for (idx, grp) in insp.charset_groups.iter().enumerate() {
-            let active = idx == drawer.selected_charset_idx;
-            group_tabs = group_tabs.push(
-                button(
-                    container(
-                        text(&grp.label)
-                            .size(11)
-                            .color(if active { INK_DARK } else { TEXT_MUTED })
-                            .wrapping(Wrapping::None),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .height(Length::Fixed(26.0))
-                .padding([0, 10])
-                .on_press(Message::SelectCharsetGroup(idx))
-                .style(choice_btn_style(active)),
-            );
-        }
-
-        let glyph_fallback_color = match state.canvas_theme {
-            CanvasTheme::Dark => TEXT_PRIMARY,
-            CanvasTheme::Light => INK_DARK,
-        };
-        let glyph_visual: Element<'a, Message> = if let Some(gh) = glyph_handle {
-            specimen_image(gh, PreviewAlignment::Left)
-                .height(Length::Fixed(56.0))
-                .into()
-        } else if let Some(grp) = insp.charset_groups.get(drawer.selected_charset_idx) {
-            text(&grp.sample)
-                .size(18)
-                .color(glyph_fallback_color)
-                .into()
-        } else {
-            space::vertical().height(1).into()
-        };
-
-        let charset_section = column![
-            row![
-                text("CHARACTER SET & GLYPHS").size(11).color(TEXT_MUTED),
-                space::horizontal(),
-                group_tabs,
-            ]
-            .align_y(Alignment::Center),
-            container(glyph_visual)
-                .width(Length::Fill)
-                .padding([16, 20])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(canvas_bg)),
-                    border: hairline_border(HAIRLINE),
-                    ..Default::default()
-                }),
-        ]
-        .spacing(12);
-
+        let charset_section = view_glyph_browser(drawer, insp, &pictures.glyphs, canvas);
         body = body.push(section_divider()).push(charset_section);
     }
 
     // --- Metadata, Alternative Sources, Collections & Custom Tags ---
     let mut left_meta = column![
-        text("DETAILS & SOURCES").size(11).color(TEXT_MUTED),
+        text("DETAILS & SOURCES").size(11).color(text_muted()),
         meta_kv("FOUNDRY", foundry_label),
         meta_kv("SOURCE", &drawer.source_name),
     ]
@@ -802,10 +759,10 @@ pub(crate) fn view_overview_modal<'a>(
             row![
                 text("FILE")
                     .size(10)
-                    .color(TEXT_MUTED)
+                    .color(text_muted())
                     .wrapping(Wrapping::None)
                     .width(78),
-                text(path_str).size(11).color(TEXT_MUTED),
+                text(path_str).size(11).color(text_muted()),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -829,7 +786,7 @@ pub(crate) fn view_overview_modal<'a>(
                 offer.missing_charsets.join(", ")
             ))
             .size(12)
-            .color(WARN_AMBER),
+            .color(warn_amber()),
         );
     }
 
@@ -846,7 +803,7 @@ pub(crate) fn view_overview_modal<'a>(
                         container(
                             text(offer.provider.display_name())
                                 .size(11)
-                                .color(if selected { INK_DARK } else { TEXT_MUTED })
+                                .color(if selected { on_accent() } else { text_muted() })
                                 .wrapping(Wrapping::None),
                         )
                         .center_y(Length::Fill),
@@ -861,7 +818,7 @@ pub(crate) fn view_overview_modal<'a>(
         }
         left_meta = left_meta
             .push(space::vertical().height(6))
-            .push(text("SWITCH SOURCE").size(10).color(TEXT_MUTED))
+            .push(text("SWITCH SOURCE").size(10).color(text_muted()))
             .push(alt_col);
     }
 
@@ -872,12 +829,12 @@ pub(crate) fn view_overview_modal<'a>(
         .map(|s| s.iter().cloned().collect())
         .unwrap_or_default();
 
-    let mut right_meta = column![text("CUSTOM TAGS").size(11).color(TEXT_MUTED)]
+    let mut right_meta = column![text("CUSTOM TAGS").size(11).color(text_muted())]
         .spacing(8)
         .width(Length::FillPortion(1));
 
     if existing_custom_list.is_empty() {
-        right_meta = right_meta.push(text("No custom tags yet").size(12).color(TEXT_MUTED));
+        right_meta = right_meta.push(text("No custom tags yet").size(12).color(text_muted()));
     } else {
         let mut tag_rows = column![].spacing(6);
         for chunk in existing_custom_list.chunks(3) {
@@ -888,7 +845,7 @@ pub(crate) fn view_overview_modal<'a>(
                         container(
                             text(format!("{tag} ×"))
                                 .size(11)
-                                .color(CREAM)
+                                .color(accent())
                                 .wrapping(Wrapping::None),
                         )
                         .center_y(Length::Fill),
@@ -920,7 +877,7 @@ pub(crate) fn view_overview_modal<'a>(
                 container(
                     text("Add")
                         .size(11)
-                        .color(TEXT_PRIMARY)
+                        .color(text_primary())
                         .wrapping(Wrapping::None)
                 )
                 .center_y(Length::Fill)
@@ -949,7 +906,7 @@ pub(crate) fn view_overview_modal<'a>(
                         container(
                             text(format!("{} {col_name}", if in_col { "✓" } else { "+" }))
                                 .size(11)
-                                .color(if in_col { INK_DARK } else { TEXT_MUTED })
+                                .color(if in_col { on_accent() } else { text_muted() })
                                 .wrapping(Wrapping::None),
                         )
                         .center_y(Length::Fill),
@@ -967,7 +924,7 @@ pub(crate) fn view_overview_modal<'a>(
         }
         right_meta = right_meta
             .push(space::vertical().height(6))
-            .push(text("COLLECTIONS").size(10).color(TEXT_MUTED))
+            .push(text("COLLECTIONS").size(10).color(text_muted()))
             .push(col_rows);
     }
 
@@ -978,13 +935,13 @@ pub(crate) fn view_overview_modal<'a>(
     if let Some(lic) = &drawer.license_text {
         body = body.push(section_divider()).push(
             column![
-                text("LICENSE FILE").size(11).color(TEXT_MUTED),
-                container(text(lic).size(11).color(TEXT_MUTED))
+                text("LICENSE FILE").size(11).color(text_muted()),
+                container(text(lic).size(11).color(text_muted()))
                     .padding(14)
                     .width(Length::Fill)
                     .style(|_| container::Style {
-                        background: Some(Background::Color(BG_BASE)),
-                        border: hairline_border(HAIRLINE),
+                        background: Some(Background::Color(bg_base())),
+                        border: hairline_border(hairline()),
                         ..Default::default()
                     }),
             ]
@@ -1005,14 +962,227 @@ pub(crate) fn view_overview_modal<'a>(
     modal(modal_card, Message::CloseDrawer)
 }
 
+/// The sample text in several sizes, one below the other.
+fn view_waterfall<'a>(
+    lines: &[&'a Picture],
+    alignment: PreviewAlignment,
+    canvas: Palette,
+) -> Element<'a, Message> {
+    let rows = WATERFALL_SIZES_PX.iter().enumerate().map(|(idx, size)| {
+        // Room for the line before it is there, so that little moves when it arrives.
+        let height = lines
+            .get(idx)
+            .map_or(0.0, |line| line.size.height)
+            .max(size * 1.45);
+        let line: Element<'a, Message> = match lines.get(idx) {
+            Some(line) => specimen_image(line, alignment)
+                .height(Length::Fixed(height))
+                .into(),
+            None => space::vertical().height(height).into(),
+        };
+        let size = text(format!("{size:.0}px"))
+            .size(10)
+            .color(canvas.text_muted)
+            .wrapping(Wrapping::None)
+            .width(32);
+        row![size, line]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .into()
+    });
+    column(rows).spacing(2).width(Length::Fill).into()
+}
+
+/// The combinations of axis values that the maker of the font gave a name.
+fn view_named_instances(drawer: &DrawerState) -> Option<Element<'_, Message>> {
+    const MAX_CHIPS: usize = 12;
+    let instances = &drawer.inspection.as_ref()?.named_instances;
+    if instances.is_empty() {
+        return None;
+    }
+    let current = instances
+        .iter()
+        .position(|instance| drawer.is_at_instance(instance));
+    if instances.len() > MAX_CHIPS {
+        let names = instances.iter().map(|instance| instance.name.as_str());
+        let size = Size::new(230.0, 26.0);
+        let choice = dropdown(
+            names,
+            current,
+            size,
+            text_primary(),
+            Message::SelectNamedInstance,
+        );
+        let label = text("Named instance").size(12).color(text_primary());
+        return Some(
+            row![label.width(170), choice]
+                .spacing(14)
+                .align_y(Alignment::Center)
+                .into(),
+        );
+    }
+    let chips = instances.iter().enumerate().map(|(idx, instance)| {
+        let is_current = current == Some(idx);
+        let color = if is_current {
+            on_accent()
+        } else {
+            text_muted()
+        };
+        label_btn(&instance.name, 11.0, color, 26.0)
+            .padding([0, 10])
+            .on_press(Message::SelectNamedInstance(idx))
+            .style(choice_btn_style(is_current))
+            .into()
+    });
+    Some(row(chips).spacing(6).wrap().vertical_spacing(6).into())
+}
+
+/// All characters of the font in groups and pages. A click copies one.
+fn view_glyph_browser<'a>(
+    drawer: &'a DrawerState,
+    inspection: &'a FontInspection,
+    pictures: &[&'a Picture],
+    canvas: Palette,
+) -> Element<'a, Message> {
+    const PER_ROW: usize = 12;
+    let tabs = inspection
+        .charset_groups
+        .iter()
+        .enumerate()
+        .map(|(idx, group)| {
+            let is_active = idx == drawer.selected_charset_idx;
+            let color = if is_active { on_accent() } else { text_muted() };
+            label_btn(&group.label, 11.0, color, 26.0)
+                .padding([0, 10])
+                .on_press(Message::SelectCharsetGroup(idx))
+                .style(choice_btn_style(is_active))
+                .into()
+        });
+
+    let characters = drawer.glyphs_on_page();
+    let total = drawer.glyph_count();
+    let pages = total.div_ceil(GLYPHS_PER_PAGE);
+    let tile = |idx: usize| -> Element<'a, Message> {
+        let Some(&character) = characters.get(idx) else {
+            return space::horizontal().into();
+        };
+        let glyph = container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fixed(42.0));
+        let glyph = match pictures.get(idx) {
+            Some(picture) => {
+                specimen_image(picture, PreviewAlignment::Center).height(Length::Fixed(42.0))
+            }
+            None => glyph,
+        };
+        let code = text(code_point(character))
+            .size(9)
+            .color(canvas.text_muted)
+            .wrapping(Wrapping::None);
+        let content = column![glyph, code]
+            .spacing(2)
+            .align_x(Alignment::Center)
+            .width(Length::Fill);
+        mouse_area(
+            button(content)
+                .width(Length::Fill)
+                .padding([4, 2])
+                .on_press(Message::CopyGlyph(character))
+                .style(move |_, status| {
+                    let is_used = !matches!(status, button::Status::Active);
+                    let ink = canvas.accent;
+                    button::Style {
+                        background: is_used.then(|| Background::Color(ink.scale_alpha(0.12))),
+                        border: hairline_border(if is_used { ink } else { canvas.hairline }),
+                        ..Default::default()
+                    }
+                }),
+        )
+        .on_enter(Message::GlyphPointedAt(character))
+        .into()
+    };
+    // The last page is as high as the others, so the buttons below stay where they are.
+    let shown = if pages > 1 {
+        GLYPHS_PER_PAGE
+    } else {
+        characters.len()
+    };
+    let rows = (0..shown.div_ceil(PER_ROW)).map(|n| {
+        let cells = (n * PER_ROW..(n + 1) * PER_ROW).map(&tile);
+        row(cells).spacing(4).height(Length::Fixed(66.0)).into()
+    });
+
+    let details = match drawer.pointed_glyph {
+        Some(character) => {
+            let mut tiles = drawer.glyph_tiles.iter();
+            let id = tiles
+                .find(|tile| tile.character == character)
+                .and_then(|tile| tile.glyph_id);
+            let id = id.map_or(String::new(), |id| format!(" · glyph {id}"));
+            format!("{}{id} · click to copy", code_point(character))
+        }
+        None => "Click a character to copy it.".to_string(),
+    };
+    let mut footer = row![
+        text(details)
+            .size(11)
+            .color(text_muted())
+            .wrapping(Wrapping::None)
+            .width(Length::Fill)
+    ]
+    .spacing(8)
+    .height(Length::Fixed(26.0))
+    .align_y(Alignment::Center);
+    if pages > 1 {
+        let page = drawer.glyph_page;
+        let turn = |label, to: Option<usize>| {
+            let color = if to.is_some() {
+                text_primary()
+            } else {
+                text_muted()
+            };
+            label_btn(label, 11.0, color, 26.0)
+                .on_press_maybe(to.map(Message::SetGlyphPage))
+                .style(ghost_btn_style(false))
+        };
+        let first = page * GLYPHS_PER_PAGE + 1;
+        let last = first + characters.len().saturating_sub(1);
+        footer = footer
+            .push(
+                text(format!("{first}–{last} of {total}"))
+                    .size(11)
+                    .color(text_muted())
+                    .wrapping(Wrapping::None),
+            )
+            .push(turn("Previous", page.checked_sub(1)))
+            .push(turn("Next", (page + 1 < pages).then_some(page + 1)));
+    }
+
+    column![
+        text("CHARACTER SET & GLYPHS").size(11).color(text_muted()),
+        row(tabs).spacing(6).wrap().vertical_spacing(6),
+        container(column(rows).spacing(4))
+            .width(Length::Fill)
+            .padding(12)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(canvas.bg_base)),
+                border: hairline_border(hairline()),
+                ..Default::default()
+            }),
+        footer,
+    ]
+    .spacing(12)
+    .into()
+}
+
 fn meta_kv<'a>(label: &'static str, value: &'a str) -> Element<'a, Message> {
     row![
         text(label)
             .size(10)
-            .color(TEXT_MUTED)
+            .color(text_muted())
             .wrapping(Wrapping::None)
             .width(78),
-        text(value).size(12).color(TEXT_PRIMARY),
+        text(value).size(12).color(text_primary()),
     ]
     .spacing(8)
     .align_y(Alignment::Center)

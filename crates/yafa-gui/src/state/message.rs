@@ -5,16 +5,17 @@ use std::path::PathBuf;
 
 use iced::{keyboard, window};
 use yafa_core::{
-    CollisionPolicy, ExportReport, FormatPreference, NerdFontVariant, PreviewAlignment,
-    WindowGeometry,
+    AppTheme, Appearance, CollisionPolicy, ExportReport, FormatPreference, NerdFontVariant,
+    PreviewAlignment, WindowGeometry,
 };
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
 use yafa_sources::{CacheStats, DownloadProgress, FontSourceOffer, MergedCatalogFamily};
 
 use super::{
-    CatalogSyncResult, LibrarySnapshot, NavView, PendingCollision, PreviewFont, RenderedText,
-    SamplePreset, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
+    CatalogSyncResult, GlyphTile, LibrarySnapshot, NavView, OverviewMode, PendingCollision,
+    PreviewFont, RenderedText, SamplePreset, SortOrder, SpecimenBitmap, SyncScope,
+    SystemOriginFilter, ToastNotice,
 };
 use crate::copy::CopyKind;
 use crate::facets::InstallFilter;
@@ -69,6 +70,8 @@ pub enum Message {
     ClearSampleText,
     FontSizeChanged(f32),
     ToggleCanvasTheme,
+    SetTheme(AppTheme),
+    SetContrast(u8),
     SetSortOrder(SortOrder),
     SetGridColumns(u8),
     SetCompactList(bool),
@@ -181,9 +184,13 @@ pub enum Message {
         font: PreviewFont,
         bitmap: SpecimenBitmap,
     },
-    GlyphSpecimenRendered {
+    WaterfallRendered {
         font: PreviewFont,
-        bitmap: SpecimenBitmap,
+        lines: Vec<SpecimenBitmap>,
+    },
+    GlyphTilesRendered {
+        font: PreviewFont,
+        tiles: Vec<GlyphTile>,
     },
     FontInspected {
         font: PreviewFont,
@@ -243,7 +250,7 @@ pub enum Message {
     CloseDrawer,
     ModalTextChanged(String),
     ModalFontSizeChanged(f32),
-    SetModalParagraphMode(bool),
+    SetModalMode(OverviewMode),
     ModalLetterSpacingChanged(f32),
     ModalLineHeightChanged(f32),
     ModalCoverageInputChanged(String),
@@ -255,11 +262,15 @@ pub enum Message {
     SelectModalStyle(usize),
     ToggleOpenTypeFeature(String),
     SelectCharsetGroup(usize),
+    SetGlyphPage(usize),
+    GlyphPointedAt(char),
+    CopyGlyph(char),
     AxisChanged {
         tag: String,
         value: f32,
     },
     ResetAxes,
+    SelectNamedInstance(usize),
     ToggleCollectionMembership {
         collection: String,
         slug: String,
@@ -435,10 +446,21 @@ pub enum AppEffect {
         foreground: [u8; 4],
         background: [u8; 4],
     },
-    RenderGlyphSpecimen {
-        slug: String,
+    /// The same line of text in several sizes.
+    RenderWaterfall {
         font: PreviewFont,
         text: String,
+        sizes_px: Vec<f32>,
+        max_width_px: u32,
+        letter_spacing_em: f32,
+        variations: Vec<(String, f32)>,
+        features: Vec<(String, bool)>,
+        foreground: [u8; 4],
+        background: [u8; 4],
+    },
+    RenderGlyphTiles {
+        font: PreviewFont,
+        characters: Vec<char>,
         font_size_px: f32,
         variations: Vec<(String, f32)>,
         features: Vec<(String, bool)>,
@@ -478,6 +500,7 @@ pub enum AppEffect {
         policy: CollisionPolicy,
     },
     SaveWindowGeometry(WindowGeometry),
+    SaveAppearance(Appearance),
     ScrollToTop,
     ScrollToY(f32),
     FocusSearchInput,

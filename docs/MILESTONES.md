@@ -109,6 +109,14 @@
 
 ## Milestone 3: Overview Specimen Power Tools (Waterfall, Glyph Browser & Named `fvar` Instances)
 
+**Status: complete.** Decisions that later milestones should know about:
+- `OverviewMode` replaces `paragraph_mode`. The waterfall is one picture per size (`WATERFALL_SIZES_PX`), and lines that are too long are cut off at the edge.
+- The mode tabs and sliders stay in place when the mode changes. The preview box has a different height in each mode, so the sections below it move.
+- The glyph browser shows 72 glyphs per page. Pointing at one shows its code point and glyph ID. Character names are left out, because they would need a Unicode name table.
+- Added together with this milestone: **Settings → Appearance** with six themes and a contrast slider. Both are in `config.toml` (`AppConfig.appearance`), so they belong to the computer and not to the library.
+- Colors are functions in `crates/yafa-gui/src/theme.rs` (`text_muted()`, `accent()`, …) that follow the theme. New views must use them instead of fixed colors, and new scenes should also be looked at in a light theme.
+- The preview background follows the theme until it is switched with the `◐` button. Custom preview colors (M4) belong in `AppState::canvas_palette()` (around previews) and `canvas_colors()` (inside the rendered pictures).
+
 **Goal:** Turn the Font Overview modal into a complete type-specimen workbench with Waterfall sizing, an interactive Unicode Glyph Browser, and 1-click Variable Font named instances.
 
 ### Scope

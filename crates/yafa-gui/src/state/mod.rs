@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use iced::keyboard;
 use yafa_core::{
-    FamilySummary, IndexedFontFile, LibraryIssue, LibraryProblem, WindowGeometry, YafaPaths,
-    YafaState, slugify_family,
+    Appearance, FamilySummary, IndexedFontFile, LibraryIssue, LibraryProblem, WindowGeometry,
+    YafaPaths, YafaState, slugify_family,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{CacheStats, MergedCatalogFamily};
@@ -35,9 +35,10 @@ use model::{
 pub use message::{AppEffect, Message};
 pub use model::{
     CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult, CompareFontItem, DrawerState,
-    FontCardItem, LibrarySnapshot, LoadStatus, NavView, PendingCollision, PreviewFont,
-    PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction, default_sort_for_view,
+    FontCardItem, GLYPHS_PER_PAGE, GlyphTile, LibrarySnapshot, LoadStatus, NavView, OverviewMode,
+    PendingCollision, PreviewFont, PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset,
+    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction,
+    WATERFALL_SIZES_PX, code_point, default_sort_for_view,
 };
 pub use reducer::apply_message;
 
@@ -98,6 +99,8 @@ pub struct AppState {
     pub sample_preset: SamplePreset,
     pub sample_text: String,
     pub font_size_px: f32,
+    /// The look of the window on this computer.
+    pub appearance: Appearance,
     pub canvas_theme: CanvasTheme,
     pub sort_order: SortOrder,
     /// Whether the user manually selected a sort order (otherwise local/system default to A–Z
@@ -223,6 +226,7 @@ impl AppState {
             sample_preset: SamplePreset::Names,
             sample_text: String::new(),
             font_size_px: DEFAULT_FONT_SIZE_PX,
+            appearance: Appearance::default(),
             canvas_theme: CanvasTheme::Dark,
             sort_order: SortOrder::Alphabetical,
             sort_order_custom: false,

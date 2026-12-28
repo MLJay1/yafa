@@ -1,18 +1,21 @@
 //! The settings window.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, opaque, row, space, text};
+use iced::widget::{button, column, container, mouse_area, opaque, row, slider, space, text};
 use iced::{Alignment, Background, Element, Length};
-use yafa_core::{FormatPreference, NerdFontVariant, PreviewAlignment};
+use yafa_core::{AppTheme, Appearance, FormatPreference, NerdFontVariant, PreviewAlignment};
 use yafa_sources::{ALL_PROVIDERS, ProviderTagSupport};
 
 use crate::library::describe_age;
 use crate::state::{AppState, Message};
 use crate::theme::{
-    ACTIVE_GREEN, BG_BASE, CREAM, HAIRLINE, INK_DARK, TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER,
-    choice_btn_style, cream_btn_style, ghost_btn_style, hairline_border,
+    Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base,
+    choice_btn_style, ghost_btn_style, hairline, hairline_border, on_accent, text_muted,
+    text_primary, warn_amber,
 };
-use crate::widgets::{modal, modal_panel, view_toggle_switch};
+use crate::widgets::{modal, modal_panel, slider_reset, view_toggle_switch};
+
+const ICON_CREDIT_URL: &str = "https://www.flaticon.com/free-icons/letter-y";
 
 /// Floating modal window centered over an opaque dimmed backdrop, disabling all input
 /// to the workspace behind it until closed.
@@ -20,13 +23,13 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     let header = row![
         text("Settings & Font Providers")
             .size(20)
-            .color(TEXT_PRIMARY),
+            .color(text_primary()),
         space::horizontal(),
         button(
             container(
                 text("✕")
                     .size(14)
-                    .color(TEXT_MUTED)
+                    .color(text_muted())
                     .wrapping(Wrapping::None)
             )
             .width(Length::Fill)
@@ -61,7 +64,11 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     };
 
     let general_col = column![
-        text("PREVIEWS").size(11).color(TEXT_MUTED),
+        text("APPEARANCE").size(11).color(text_muted()),
+        view_theme_setting(state.appearance),
+        view_contrast_setting(state.appearance),
+        space::vertical().height(4),
+        text("PREVIEWS").size(11).color(text_muted()),
         setting_box(
             "Edit text inside previews",
             on_off(preferences.edit_previews, Message::ToggleEditPreviews),
@@ -79,7 +86,7 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         ),
         view_preview_cache_setting(state),
         space::vertical().height(4),
-        text("INSTALLATION").size(11).color(TEXT_MUTED),
+        text("INSTALLATION").size(11).color(text_muted()),
         setting_box(
             "Activate fonts on install",
             on_off(
@@ -110,10 +117,10 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     .spacing(10);
 
     let mut providers_col = column![
-        text("ONLINE FONT PROVIDERS").size(11).color(TEXT_MUTED),
+        text("ONLINE FONT PROVIDERS").size(11).color(text_muted()),
         text("Toggle sources individually. Tag compatibility indicates whether mood and style tags work consistently in yafa.")
             .size(12)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
     ]
     .spacing(10);
 
@@ -121,9 +128,9 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         let enabled = state.is_provider_enabled(info.id);
         let count = state.cached_count_for_provider(info.id);
         let (badge_label, badge_color) = match info.tag_support {
-            ProviderTagSupport::Full => ("Full tags", ACTIVE_GREEN),
-            ProviderTagSupport::Curated => ("Curated tags", CREAM),
-            ProviderTagSupport::CategoryOnly => ("Category only — no mood tags", WARN_AMBER),
+            ProviderTagSupport::Full => ("Full tags", active_green()),
+            ProviderTagSupport::Curated => ("Curated tags", accent()),
+            ProviderTagSupport::CategoryOnly => ("Category only — no mood tags", warn_amber()),
         };
 
         let failure = state
@@ -138,13 +145,14 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         providers_col = providers_col.push(outlined(
             column![
                 row![
-                    text(info.display_name).size(14).color(TEXT_PRIMARY),
+                    text(info.display_name).size(14).color(text_primary()),
                     space::horizontal(),
                     view_toggle_switch(
                         enabled,
                         "On",
                         "Off",
-                        CREAM,
+                        accent(),
+                        text_muted(),
                         Message::ToggleProvider(info.id.to_string()),
                     ),
                 ]
@@ -152,16 +160,16 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                 row![
                     text(badge_label).size(11).color(badge_color),
                     space::horizontal().width(12),
-                    text(format!("{count} cached")).size(11).color(TEXT_MUTED),
+                    text(format!("{count} cached")).size(11).color(text_muted()),
                     space::horizontal().width(12),
-                    text(synced_label).size(11).color(TEXT_MUTED),
+                    text(synced_label).size(11).color(text_muted()),
                 ],
-                text(info.tag_support_note).size(11).color(TEXT_MUTED),
+                text(info.tag_support_note).size(11).color(text_muted()),
             ]
             .push(failure.map(|failure| {
                 text(format!("Last refresh failed: {}.", failure.reason))
                     .size(11)
-                    .color(WARN_AMBER)
+                    .color(warn_amber())
             }))
             .spacing(6),
         ));
@@ -175,8 +183,8 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
 
     let mut library_row = row![
         column![
-            text("LIBRARY FOLDER").size(10).color(TEXT_MUTED),
-            text(library_info).size(12).color(TEXT_PRIMARY),
+            text("LIBRARY FOLDER").size(10).color(text_muted()),
+            text(library_info).size(12).color(text_primary()),
         ]
         .spacing(4)
         .width(Length::Fill),
@@ -191,7 +199,7 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                     container(
                         text("Change Folder…")
                             .size(11)
-                            .color(CREAM)
+                            .color(accent())
                             .wrapping(Wrapping::None),
                     )
                     .center_y(Length::Fill),
@@ -206,7 +214,7 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                     container(
                         text("Reveal Folder")
                             .size(11)
-                            .color(TEXT_PRIMARY)
+                            .color(text_primary())
                             .wrapping(Wrapping::None),
                     )
                     .center_y(Length::Fill),
@@ -228,12 +236,13 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                         providers_col,
                         library_row,
                         row![
+                            icon_credit(),
                             space::horizontal(),
                             button(
                                 container(
                                     text("Done")
                                         .size(12)
-                                        .color(INK_DARK)
+                                        .color(on_accent())
                                         .wrapping(Wrapping::None)
                                 )
                                 .center_y(Length::Fill)
@@ -241,8 +250,9 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
                             .height(Length::Fixed(34.0))
                             .padding([0, 22])
                             .on_press(Message::ToggleSettings)
-                            .style(cream_btn_style()),
-                        ],
+                            .style(accent_btn_style()),
+                        ]
+                        .align_y(Alignment::Center),
                     ]
                     .spacing(18),
                 )
@@ -257,8 +267,27 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     modal(modal_card, Message::ToggleSettings)
 }
 
+/// The credit that Flaticon's free license asks for. See `assets/icon/README.md`.
+fn icon_credit<'a>() -> Element<'a, Message> {
+    button(
+        text("Letter y icons created by NajmunNahar - Flaticon")
+            .size(11)
+            .wrapping(Wrapping::None),
+    )
+    .padding(0)
+    .on_press(Message::OpenExternalUrl(ICON_CREDIT_URL.to_string()))
+    .style(|_, status| button::Style {
+        text_color: match status {
+            button::Status::Hovered | button::Status::Pressed => text_primary(),
+            _ => text_muted(),
+        },
+        ..button::Style::default()
+    })
+    .into()
+}
+
 fn on_off<'a>(is_on: bool, message: Message) -> Element<'a, Message> {
-    view_toggle_switch(is_on, "On", "Off", CREAM, message)
+    view_toggle_switch(is_on, "On", "Off", accent(), text_muted(), message)
 }
 
 fn choice_btn<'a>(
@@ -271,7 +300,7 @@ fn choice_btn<'a>(
         container(
             text(label)
                 .size(11)
-                .color(if chosen { INK_DARK } else { TEXT_MUTED })
+                .color(if chosen { on_accent() } else { text_muted() })
                 .wrapping(Wrapping::None),
         )
         .center(Length::Fill),
@@ -293,12 +322,12 @@ fn setting_box<'a>(
     outlined(
         column![
             row![
-                text(title).size(14).color(TEXT_PRIMARY),
+                text(title).size(14).color(text_primary()),
                 space::horizontal(),
                 control.into(),
             ]
             .align_y(Alignment::Center),
-            text(description).size(11).color(TEXT_MUTED),
+            text(description).size(11).color(text_muted()),
         ]
         .spacing(6),
     )
@@ -309,11 +338,108 @@ fn outlined<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
         .width(Length::Fill)
         .padding(14)
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_BASE)),
-            border: hairline_border(HAIRLINE),
+            background: Some(Background::Color(bg_base())),
+            border: hairline_border(hairline()),
             ..Default::default()
         })
         .into()
+}
+
+/// All themes side by side, each in its own colors.
+fn view_theme_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
+    let tiles = AppTheme::ALL.map(|theme| {
+        let is_chosen = appearance.theme == theme;
+        let colors = Palette::of(Appearance {
+            theme,
+            ..appearance
+        });
+        let line = |width: f32, color| {
+            container(space::horizontal())
+                .width(width)
+                .height(3)
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(color)),
+                    ..Default::default()
+                })
+        };
+        let sample = row![
+            text("Aa").size(18).color(colors.text_primary),
+            column![
+                line(22.0, colors.accent),
+                line(28.0, colors.text_muted),
+                line(18.0, colors.text_muted),
+            ]
+            .spacing(4),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center);
+        let sample = container(sample)
+            .center_x(Length::Fill)
+            .center_y(Length::Fixed(44.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(colors.bg_base)),
+                border: hairline_border(colors.hairline),
+                ..Default::default()
+            });
+        let label = text(theme.label())
+            .size(11)
+            .color(if is_chosen {
+                on_accent()
+            } else {
+                text_primary()
+            })
+            .wrapping(Wrapping::None);
+        button(
+            column![sample, label]
+                .spacing(6)
+                .align_x(Alignment::Center)
+                .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding([5, 5])
+        .on_press(Message::SetTheme(theme))
+        .style(choice_btn_style(is_chosen))
+        .into()
+    });
+    outlined(
+        column![
+            text("Theme").size(14).color(text_primary()),
+            row(tiles).spacing(6),
+        ]
+        .spacing(10),
+    )
+}
+
+/// Everything around the slider shows its effect at once.
+fn view_contrast_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
+    let contrast = f32::from(appearance.contrast);
+    setting_box(
+        "Contrast",
+        row![
+            slider_reset(contrast, 0.0, |value| Message::SetContrast(value as u8)),
+            text(if appearance.contrast == 0 {
+                "Standard".to_string()
+            } else {
+                format!("+{contrast:.0}%")
+            })
+            .size(11)
+            .color(text_primary())
+            .wrapping(Wrapping::None)
+            .width(52)
+            .align_x(Alignment::End),
+            slider(
+                0.0..=f32::from(Appearance::MAX_CONTRAST),
+                contrast,
+                |value| Message::SetContrast(value as u8)
+            )
+            .step(5.0_f32)
+            .width(190)
+            .style(accent_slider_style),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        "Makes secondary text like this sentence, and the lines around things, stand out more from the background.",
+    )
 }
 
 /// Chooses which Nerd Fonts builds are installed besides the standard one.
@@ -367,13 +493,13 @@ fn view_preview_cache_setting(state: &AppState) -> Element<'_, Message> {
     outlined(
         column![
             row![
-                text("Preview disk cache").size(14).color(TEXT_PRIMARY),
+                text("Preview disk cache").size(14).color(text_primary()),
                 space::horizontal(),
                 button(
                     container(
                         text("Clear Cache")
                             .size(11)
-                            .color(TEXT_PRIMARY)
+                            .color(text_primary())
                             .wrapping(Wrapping::None)
                     )
                     .center_y(Length::Fill)
@@ -385,7 +511,7 @@ fn view_preview_cache_setting(state: &AppState) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
             row![
-                text(usage_label).size(11).color(TEXT_MUTED),
+                text(usage_label).size(11).color(text_muted()),
                 space::horizontal(),
                 caps,
             ]

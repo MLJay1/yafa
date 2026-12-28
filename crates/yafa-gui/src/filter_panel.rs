@@ -2,13 +2,13 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{column, container, mouse_area, opaque, row, space, text};
-use iced::{Alignment, Color, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding};
 use yafa_core::script_label;
 
 use crate::facets::{Choice, InstallFilter};
 use crate::state::{AppState, Message};
 use crate::theme::{
-    CREAM, INK_DARK, TEXT_MUTED, TEXT_PRIMARY, choice_btn_style, floating_style, ghost_btn_style,
+    accent, choice_btn_style, floating_style, ghost_btn_style, on_accent, text_muted, text_primary,
 };
 use crate::widgets::{label_btn, section_divider, slim_scrollable};
 
@@ -21,7 +21,7 @@ pub(crate) fn chip<'a>(
     is_on: bool,
     message: Message,
 ) -> Element<'a, Message> {
-    let color = if is_on { INK_DARK } else { TEXT_MUTED };
+    let color = if is_on { on_accent() } else { text_muted() };
     label_btn(label, 11.0, color, CHIP_HEIGHT)
         .padding([0, 8])
         .on_press(message)
@@ -36,7 +36,7 @@ pub(crate) fn view_filter_button(state: &AppState) -> Element<'_, Message> {
     } else {
         "Filters & Tags ▾".to_string()
     };
-    let color = if count > 0 { CREAM } else { TEXT_PRIMARY };
+    let color = if count > 0 { accent() } else { text_primary() };
     label_btn(label, 11.0, color, CHIP_HEIGHT)
         .padding([0, 10])
         .on_press(Message::ToggleFilterPanel)
@@ -58,7 +58,7 @@ pub(crate) fn bar_chips(state: &AppState) -> Vec<Element<'_, Message>> {
             .collect();
     }
 
-    let clear = label_btn("Clear all", 11.0, TEXT_PRIMARY, CHIP_HEIGHT)
+    let clear = label_btn("Clear all", 11.0, text_primary(), CHIP_HEIGHT)
         .padding([0, 8])
         .on_press(Message::ClearFilters)
         .style(ghost_btn_style(false));
@@ -98,14 +98,18 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
         chip(label, is_on, Message::SetMatchAny(match_any))
     };
     let clear = |label: &'static str, is_useful: bool, message| {
-        let color = if is_useful { TEXT_PRIMARY } else { TEXT_MUTED };
+        let color = if is_useful {
+            text_primary()
+        } else {
+            text_muted()
+        };
         label_btn(label, 11.0, color, CHIP_HEIGHT)
             .padding([0, 8])
             .on_press_maybe(is_useful.then_some(message))
             .style(ghost_btn_style(false))
     };
     let header = row![
-        text("Filters & Tags").size(15).color(TEXT_PRIMARY),
+        text("Filters & Tags").size(15).color(text_primary()),
         space::horizontal(),
         muted("Match tags and scripts"),
         mode("All (AND)", false),
@@ -175,7 +179,7 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
         container(column![header, section_divider(), slim_scrollable(sections)].spacing(14))
             .max_width(680)
             .padding(18)
-            .style(|_| floating_style(TEXT_MUTED));
+            .style(|_| floating_style(text_muted()));
     let backdrop = container(opaque(panel))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -186,14 +190,14 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
 }
 
 fn muted<'a>(content: &'a str) -> Element<'a, Message> {
-    text(content).size(11).color(TEXT_MUTED).into()
+    text(content).size(11).color(text_muted()).into()
 }
 
 fn heading<'a>(title: &'static str) -> Element<'a, Message> {
-    const HEADING: Color = TEXT_MUTED;
+    let heading_color = text_muted();
     text(title)
         .size(10)
-        .color(HEADING)
+        .color(heading_color)
         .wrapping(Wrapping::None)
         .into()
 }

@@ -9,11 +9,15 @@ use yafa_sources::FontSourceOffer;
 
 use super::{
     AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DrawerState, FontCardItem,
-    NavView, PreviewFont, SpecimenBitmap, ToastNotice, default_style_index, local_style_options,
-    online_style_options, to_render_align,
+    GlyphTile, NavView, OverviewMode, PreviewFont, SpecimenBitmap, ToastNotice, WATERFALL_SIZES_PX,
+    default_style_index, local_style_options, online_style_options, to_render_align,
 };
 use crate::copy::{self, CopyKind};
 use crate::overview::known_license;
+
+/// As much as fits beside the sizes in the smallest window. A wider image would be shrunk, and
+/// then the sizes would be wrong.
+const MAX_WATERFALL_WIDTH_PX: u32 = 672;
 
 impl AppState {
     pub(super) fn drawer_render_effect(&self) -> Option<AppEffect> {
@@ -21,12 +25,26 @@ impl AppState {
         let font = drawer
             .font()
             .filter(|font| !self.failed_previews.contains(font))?;
-        let (fg, bg) = self.canvas_theme.colors();
+        let (fg, bg) = self.canvas_colors();
         let text = if drawer.modal_text.trim().is_empty() {
             drawer.name.clone()
         } else {
             drawer.modal_text.clone()
         };
+        if drawer.mode == OverviewMode::Waterfall {
+            return Some(AppEffect::RenderWaterfall {
+                font,
+                // Each size gets a single line.
+                text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                sizes_px: WATERFALL_SIZES_PX.to_vec(),
+                max_width_px: MAX_WATERFALL_WIDTH_PX,
+                letter_spacing_em: drawer.letter_spacing_em,
+                variations: drawer.variations(),
+                features: drawer.features(),
+                foreground: fg,
+                background: bg,
+            });
+        }
         Some(AppEffect::RenderDrawerSpecimen {
             slug: drawer.slug.clone(),
             font,
@@ -34,7 +52,7 @@ impl AppState {
             font_size_px: drawer.modal_size_px.clamp(12.0, 120.0),
             letter_spacing_em: drawer.letter_spacing_em,
             line_height: drawer.line_height,
-            wrap_width_px: drawer.paragraph_mode.then_some(760),
+            wrap_width_px: (drawer.mode == OverviewMode::Paragraph).then_some(760),
             align: to_render_align(self.yafa_state.preferences.preview_alignment),
             variations: drawer.variations(),
             features: drawer.features(),
@@ -59,16 +77,18 @@ impl AppState {
 
     pub(super) fn drawer_glyph_render_effect(&self) -> Option<AppEffect> {
         let drawer = self.drawer.as_ref()?;
-        let inspection = drawer.inspection.as_ref()?;
-        let group = inspection.charset_groups.get(drawer.selected_charset_idx)?;
+        let characters = drawer.glyphs_on_page();
+        if characters.is_empty() {
+            return None;
+        }
         let font = drawer
             .font()
             .filter(|font| !self.failed_previews.contains(font))?;
-        let (fg, bg) = self.canvas_theme.colors();
-        Some(AppEffect::RenderGlyphSpecimen {
-            slug: drawer.slug.clone(),
+        // Without a background, so a tile can change its color when it is pointed at.
+        let (fg, bg) = self.card_colors();
+        Some(AppEffect::RenderGlyphTiles {
             font,
-            text: group.sample.clone(),
+            characters,
             font_size_px: 28.0,
             variations: drawer.variations(),
             features: drawer.features(),
@@ -158,11 +178,23 @@ impl AppState {
         }
     }
 
-    pub(super) fn glyph_specimen_rendered(&mut self, font: PreviewFont, bitmap: SpecimenBitmap) {
+    pub(super) fn waterfall_rendered(&mut self, font: PreviewFont, lines: Vec<SpecimenBitmap>) {
         if let Some(drawer) = &mut self.drawer
             && drawer.font() == Some(font)
         {
-            drawer.glyph_specimen_bitmap = Some(bitmap);
+            drawer.waterfall = lines;
+        }
+    }
+
+    pub(super) fn glyph_tiles_rendered(&mut self, font: PreviewFont, tiles: Vec<GlyphTile>) {
+        if let Some(drawer) = &mut self.drawer
+            && drawer.font() == Some(font)
+            && drawer
+                .glyphs_on_page()
+                .into_iter()
+                .eq(tiles.iter().map(|tile| tile.character))
+        {
+            drawer.glyph_tiles = tiles;
         }
     }
 
@@ -175,25 +207,21 @@ impl AppState {
         if let Some(drawer) = &mut self.drawer
             && drawer.font() == Some(font)
         {
-            // Augment axes if the catalog JSON didn't include them (e.g., Fontsource or local).
-            if drawer.axes.is_empty() && !inspection.axes.is_empty() {
-                drawer.axes = inspection
-                    .axes
-                    .iter()
-                    .map(|a| AxisInfo {
-                        tag: a.tag.clone(),
-                        name: a.name.clone(),
-                        min_value: a.min_value,
-                        default_value: a.default_value,
-                        max_value: a.max_value,
-                    })
-                    .collect();
-                for ax in &drawer.axes {
-                    drawer
-                        .axis_values
-                        .entry(ax.tag.clone())
-                        .or_insert(ax.default_value);
+            // Catalogs leave out some axes, or all of them.
+            for axis in &inspection.axes {
+                if !drawer.axes.iter().any(|known| known.tag == axis.tag) {
+                    drawer.axes.push(AxisInfo {
+                        tag: axis.tag.clone(),
+                        name: axis.name.clone(),
+                        min_value: axis.min_value,
+                        default_value: axis.default_value,
+                        max_value: axis.max_value,
+                    });
                 }
+                drawer
+                    .axis_values
+                    .entry(axis.tag.clone())
+                    .or_insert(axis.default_value);
             }
             for feat in &inspection.features {
                 drawer
@@ -201,7 +229,7 @@ impl AppState {
                     .entry(feat.tag.clone())
                     .or_insert(feat.default_enabled);
             }
-            drawer.selected_charset_idx = 0;
+            drawer.show_glyphs(0, 0);
             drawer.inspection = Some(inspection);
             effects.extend(self.drawer_glyph_render_effect());
         }
@@ -272,7 +300,7 @@ impl AppState {
                 modal_text,
                 modal_size_px: headline_size_px,
                 headline_size_px,
-                paragraph_mode: false,
+                mode: OverviewMode::Headline,
                 letter_spacing_em: DrawerState::DEFAULT_LETTER_SPACING_EM,
                 line_height: DrawerState::DEFAULT_LINE_HEIGHT,
                 coverage_input: String::new(),
@@ -292,8 +320,11 @@ impl AppState {
                 inspection: None,
                 feature_overrides: BTreeMap::new(),
                 selected_charset_idx: 0,
+                glyph_page: 0,
+                pointed_glyph: None,
                 specimen_bitmap: initial_bmp,
-                glyph_specimen_bitmap: None,
+                waterfall: Vec::new(),
+                glyph_tiles: Vec::new(),
             });
             if let Some(drawer) = &mut self.drawer {
                 if !shows_variable_font {
@@ -377,12 +408,12 @@ impl AppState {
         self.local_families.iter().any(|family| family.slug == slug)
     }
 
-    pub(super) fn set_modal_paragraph_mode(&mut self, enabled: bool, effects: &mut Vec<AppEffect>) {
+    pub(super) fn set_modal_mode(&mut self, mode: OverviewMode, effects: &mut Vec<AppEffect>) {
         if let Some(drawer) = &mut self.drawer
-            && drawer.paragraph_mode != enabled
+            && drawer.mode != mode
         {
-            drawer.paragraph_mode = enabled;
-            if enabled {
+            drawer.mode = mode;
+            if mode == OverviewMode::Paragraph {
                 if drawer.modal_text.trim().is_empty()
                     || drawer.modal_text == drawer.name
                     || drawer.modal_text == DEFAULT_HEADLINE_TEXT
@@ -462,6 +493,18 @@ impl AppState {
         }
         effects.extend(self.drawer_render_effect());
         effects.extend(self.drawer_glyph_render_effect());
+    }
+
+    pub(super) fn select_named_instance(&mut self, idx: usize, effects: &mut Vec<AppEffect>) {
+        let Some(drawer) = &mut self.drawer else {
+            return;
+        };
+        let instances = drawer.inspection.iter().flat_map(|i| &i.named_instances);
+        if let Some(instance) = instances.into_iter().nth(idx) {
+            drawer.axis_values.extend(instance.coordinates.clone());
+            effects.extend(self.drawer_render_effect());
+            effects.extend(self.drawer_glyph_render_effect());
+        }
     }
 
     pub(super) fn reset_axes(&mut self, effects: &mut Vec<AppEffect>) {

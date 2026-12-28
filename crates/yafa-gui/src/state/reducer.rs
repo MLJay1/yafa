@@ -1,7 +1,11 @@
 //! Decides what each message changes. This never touches files, the network or the screen:
 //! whatever has to be done is returned as a list of effects.
 
-use super::{AppEffect, AppState, LoadStatus, Message, Screen, ToastNotice};
+use yafa_core::Appearance;
+
+use super::{
+    AppEffect, AppState, GLYPHS_PER_PAGE, LoadStatus, Message, Screen, ToastNotice, code_point,
+};
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
 use crate::library::Recovery;
@@ -135,6 +139,20 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ToggleCanvasTheme => {
             state.canvas_theme = state.canvas_theme.toggled();
             effects.extend(state.render_everything_again());
+        }
+        Message::SetTheme(theme) => {
+            let appearance = Appearance {
+                theme,
+                ..state.appearance
+            };
+            state.set_appearance(appearance, &mut effects);
+        }
+        Message::SetContrast(contrast) => {
+            let appearance = Appearance {
+                contrast: contrast.min(Appearance::MAX_CONTRAST),
+                ..state.appearance
+            };
+            state.set_appearance(appearance, &mut effects);
         }
         Message::SetSortOrder(order) => state.set_sort_order(order, &mut effects),
         Message::SetGridColumns(cols) => state.set_grid_columns(cols, &mut effects),
@@ -316,9 +334,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::DrawerSpecimenRendered { font, bitmap } => {
             state.drawer_specimen_rendered(font, bitmap)
         }
-        Message::GlyphSpecimenRendered { font, bitmap } => {
-            state.glyph_specimen_rendered(font, bitmap)
-        }
+        Message::WaterfallRendered { font, lines } => state.waterfall_rendered(font, lines),
+        Message::GlyphTilesRendered { font, tiles } => state.glyph_tiles_rendered(font, tiles),
         Message::FontInspected { font, inspection } => {
             state.font_inspected(font, inspection, &mut effects)
         }
@@ -439,9 +456,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
             effects.extend(state.drawer_render_effect());
         }
-        Message::SetModalParagraphMode(enabled) => {
-            state.set_modal_paragraph_mode(enabled, &mut effects)
-        }
+        Message::SetModalMode(mode) => state.set_modal_mode(mode, &mut effects),
         Message::ModalLetterSpacingChanged(em) => {
             if let Some(drawer) = &mut state.drawer {
                 drawer.letter_spacing_em = em.clamp(-0.08, 0.25);
@@ -466,12 +481,33 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ToggleOpenTypeFeature(tag) => state.toggle_open_type_feature(tag, &mut effects),
         Message::SelectCharsetGroup(idx) => {
             if let Some(drawer) = &mut state.drawer {
-                drawer.selected_charset_idx = idx;
+                drawer.show_glyphs(idx, 0);
             }
             effects.extend(state.drawer_glyph_render_effect());
         }
+        Message::SetGlyphPage(page) => {
+            if let Some(drawer) = &mut state.drawer
+                && page * GLYPHS_PER_PAGE < drawer.glyph_count()
+            {
+                drawer.show_glyphs(drawer.selected_charset_idx, page);
+            }
+            effects.extend(state.drawer_glyph_render_effect());
+        }
+        Message::GlyphPointedAt(character) => {
+            if let Some(drawer) = &mut state.drawer {
+                drawer.pointed_glyph = Some(character);
+            }
+        }
+        Message::CopyGlyph(character) => {
+            let code = code_point(character);
+            effects.push(AppEffect::CopyToClipboard(character.to_string()));
+            state.notify(ToastNotice::info(format!(
+                "Copied \"{character}\" ({code})."
+            )));
+        }
         Message::AxisChanged { tag, value } => state.axis_changed(tag, value, &mut effects),
         Message::ResetAxes => state.reset_axes(&mut effects),
+        Message::SelectNamedInstance(idx) => state.select_named_instance(idx, &mut effects),
         Message::ToggleCollectionMembership { collection, slug } => {
             state.toggle_collection_membership(collection, slug, &mut effects)
         }

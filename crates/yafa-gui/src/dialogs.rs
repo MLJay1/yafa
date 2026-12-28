@@ -5,15 +5,15 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     Id, button, column, container, mouse_area, opaque, row, space, text, text_input,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length};
+use iced::{Alignment, Background, Border, Element, Length};
 use yafa_core::CollisionPolicy;
 
 use crate::selection::ConfirmAction;
 use crate::state::{AppState, Message};
 use crate::theme::{
-    ACTIVE_GREEN, BG_BASE, BG_SURFACE, CREAM, DANGER_RED, HAIRLINE, HAIRLINE_HOVER, INK_DARK,
-    TEXT_MUTED, TEXT_PRIMARY, WARN_AMBER, cream_btn_style, danger_btn_style, floating_style,
-    ghost_btn_style, hairline_border, minimal_input_style,
+    accent, accent_btn_style, active_green, bg_base, bg_surface, danger_btn_style, danger_red,
+    floating_style, ghost_btn_style, hairline, hairline_border, hairline_hover,
+    minimal_input_style, on_accent, text_muted, text_primary, warn_amber,
 };
 use crate::widgets::{label_btn, modal, small_btn};
 
@@ -21,14 +21,14 @@ use crate::widgets::{label_btn, modal, small_btn};
 pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
     let toast = state.toast.as_ref()?;
     let accent = if toast.is_warning {
-        WARN_AMBER
+        warn_amber()
     } else {
-        TEXT_MUTED
+        text_muted()
     };
     let message = text(&toast.message).size(12).color(if toast.is_warning {
-        WARN_AMBER
+        warn_amber()
     } else {
-        TEXT_PRIMARY
+        text_primary()
     });
     // Long messages wrap instead of pushing the buttons out.
     let is_long = toast.message.chars().count() > 70;
@@ -86,7 +86,7 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
                 container(
                     text("Save")
                         .size(11)
-                        .color(INK_DARK)
+                        .color(on_accent())
                         .wrapping(Wrapping::None)
                 )
                 .center_y(Length::Fill)
@@ -94,12 +94,12 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
             .height(Length::Fixed(28.0))
             .padding([0, 12])
             .on_press(Message::ConfirmRenameCollection)
-            .style(cream_btn_style()),
+            .style(accent_btn_style()),
             button(
                 container(
                     text("Cancel")
                         .size(11)
-                        .color(TEXT_MUTED)
+                        .color(text_muted())
                         .wrapping(Wrapping::None)
                 )
                 .center_y(Length::Fill)
@@ -124,11 +124,11 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
         row![
             text(col_name)
                 .size(14)
-                .color(CREAM)
+                .color(accent())
                 .wrapping(Wrapping::None),
             text(stats)
                 .size(11)
-                .color(TEXT_MUTED)
+                .color(text_muted())
                 .wrapping(Wrapping::None),
         ]
         .spacing(12)
@@ -147,20 +147,20 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
         };
         actions = actions
             .push(if all_local_active {
-                action("Deactivate All", ACTIVE_GREEN).on_press(set_active)
+                action("Deactivate All", active_green()).on_press(set_active)
             } else {
-                label_btn("Activate All", 11.0, INK_DARK, 28.0)
+                label_btn("Activate All", 11.0, on_accent(), 28.0)
                     .on_press(set_active)
-                    .style(cream_btn_style())
+                    .style(accent_btn_style())
             })
             .push(
-                action("Export .zip", TEXT_PRIMARY)
+                action("Export .zip", text_primary())
                     .on_press(Message::ExportCollection(col_name.clone())),
             );
     }
     if !is_renaming {
         actions = actions.push(
-            action("Rename", TEXT_PRIMARY)
+            action("Rename", text_primary())
                 .on_press(Message::StartRenameCollection(col_name.clone())),
         );
     }
@@ -169,14 +169,14 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
     actions = if is_confirming_delete {
         actions
             .push(
-                action("Delete?", DANGER_RED)
+                action("Delete?", danger_red())
                     .on_press(Message::DeleteCollection(col_name.clone()))
                     .style(danger_btn_style()),
             )
-            .push(action("Cancel", TEXT_MUTED).on_press(Message::AskDeleteCollection(None)))
+            .push(action("Cancel", text_muted()).on_press(Message::AskDeleteCollection(None)))
     } else {
         actions.push(
-            action("Delete", TEXT_MUTED)
+            action("Delete", text_muted())
                 .on_press(Message::AskDeleteCollection(Some(col_name.clone()))),
         )
     };
@@ -190,8 +190,8 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
         .width(Length::Fill)
         .padding([8, 16])
         .style(|_| container::Style {
-            background: Some(Background::Color(BG_SURFACE)),
-            border: hairline_border(HAIRLINE),
+            background: Some(Background::Color(bg_surface())),
+            border: hairline_border(hairline()),
             ..Default::default()
         })
         .into(),
@@ -223,7 +223,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
     };
 
     let header = row![
-        text("Font Update / Conflict").size(20).color(WARN_AMBER),
+        text("Font Update / Conflict").size(20).color(warn_amber()),
         space::horizontal(),
         text(if total > 1 {
             format!("1 of {total}")
@@ -231,40 +231,40 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             String::new()
         })
         .size(12)
-        .color(TEXT_MUTED),
+        .color(text_muted()),
     ]
     .align_y(Alignment::Center);
 
     let details = container(
         column![
             row![
-                text("FAMILY").size(10).color(TEXT_MUTED).width(84),
-                text(&col.family_slug).size(12).color(TEXT_PRIMARY),
+                text("FAMILY").size(10).color(text_muted()).width(84),
+                text(&col.family_slug).size(12).color(text_primary()),
             ]
             .spacing(8),
             row![
-                text("FILE").size(10).color(TEXT_MUTED).width(84),
-                text(target_name).size(12).color(CREAM),
+                text("FILE").size(10).color(text_muted()).width(84),
+                text(target_name).size(12).color(accent()),
             ]
             .spacing(8),
             row![
-                text("INCOMING").size(10).color(TEXT_MUTED).width(84),
+                text("INCOMING").size(10).color(text_muted()).width(84),
                 text(format!(
                     "{source_name}  ({})",
                     short_hash(&col.incoming_sha256)
                 ))
                 .size(12)
-                .color(TEXT_PRIMARY),
+                .color(text_primary()),
             ]
             .spacing(8),
             row![
-                text("EXISTING").size(10).color(TEXT_MUTED).width(84),
+                text("EXISTING").size(10).color(text_muted()).width(84),
                 text(format!(
                     "In library  ({})",
                     short_hash(&col.existing_sha256)
                 ))
                 .size(12)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             ]
             .spacing(8),
         ]
@@ -273,8 +273,8 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
     .width(Length::Fill)
     .padding(14)
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_BASE)),
-        border: hairline_border(HAIRLINE),
+        background: Some(Background::Color(bg_base())),
+        border: hairline_border(hairline()),
         ..Default::default()
     });
 
@@ -283,7 +283,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             container(
                 text("Update (Replace)")
                     .size(12)
-                    .color(INK_DARK)
+                    .color(on_accent())
                     .wrapping(Wrapping::None)
             )
             .center_y(Length::Fill)
@@ -294,12 +294,12 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             policy: CollisionPolicy::Overwrite,
             apply_to_all: false,
         })
-        .style(cream_btn_style()),
+        .style(accent_btn_style()),
         button(
             container(
                 text("Keep both")
                     .size(12)
-                    .color(TEXT_PRIMARY)
+                    .color(text_primary())
                     .wrapping(Wrapping::None)
             )
             .center_y(Length::Fill)
@@ -315,7 +315,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             container(
                 text("Skip")
                     .size(12)
-                    .color(TEXT_MUTED)
+                    .color(text_muted())
                     .wrapping(Wrapping::None)
             )
             .center_y(Length::Fill)
@@ -332,7 +332,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             container(
                 text("Later")
                     .size(11)
-                    .color(TEXT_MUTED)
+                    .color(text_muted())
                     .wrapping(Wrapping::None)
             )
             .center_y(Length::Fill)
@@ -349,9 +349,9 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
         header,
         text("Your library already contains a file with the same name but different contents.")
             .size(13)
-            .color(TEXT_PRIMARY),
+            .color(text_primary()),
         details,
-        text(origin_note).size(11).color(TEXT_MUTED),
+        text(origin_note).size(11).color(text_muted()),
         primary_actions,
     ]
     .spacing(14);
@@ -361,11 +361,11 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             row![
                 text(format!("Apply to all {total}:"))
                     .size(11)
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
                 button(
                     text("Update all")
                         .size(11)
-                        .color(CREAM)
+                        .color(accent())
                         .wrapping(Wrapping::None),
                 )
                 .padding([4, 10])
@@ -377,7 +377,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                 button(
                     text("Keep all")
                         .size(11)
-                        .color(TEXT_PRIMARY)
+                        .color(text_primary())
                         .wrapping(Wrapping::None),
                 )
                 .padding([4, 10])
@@ -389,7 +389,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                 button(
                     text("Skip all")
                         .size(11)
-                        .color(TEXT_MUTED)
+                        .color(text_muted())
                         .wrapping(Wrapping::None),
                 )
                 .padding([4, 10])
@@ -410,8 +410,8 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                 .width(Length::Fixed(560.0))
                 .padding(26)
                 .style(|_| container::Style {
-                    background: Some(Background::Color(BG_SURFACE)),
-                    border: hairline_border(WARN_AMBER),
+                    background: Some(Background::Color(bg_surface())),
+                    border: hairline_border(warn_amber()),
                     ..Default::default()
                 }),
         )
@@ -442,32 +442,32 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
                  collections, and their folders will be moved to the Recycle Bin."
             },
             "Move to Recycle Bin",
-            DANGER_RED,
+            danger_red(),
         ),
         ConfirmAction::Install(_) => (
             format!("Install {what}?"),
             "They are downloaded one after another. You can go on working and cancel at any time.",
             "Install",
-            HAIRLINE_HOVER,
+            hairline_hover(),
         ),
     };
 
     const MAX_LISTED: usize = 8;
-    let mut body = column![text(title).size(20).color(TEXT_PRIMARY)].spacing(16);
+    let mut body = column![text(title).size(20).color(text_primary())].spacing(16);
     if names.len() > 1 {
         let mut list = names[..names.len().min(MAX_LISTED)].join(", ");
         if names.len() > MAX_LISTED {
             list.push_str(&format!(" and {} more", names.len() - MAX_LISTED));
         }
-        body = body.push(text(list).size(13).color(TEXT_PRIMARY));
+        body = body.push(text(list).size(13).color(text_primary()));
     }
     let accept = button(
         container(
             text(button_label)
                 .size(12)
                 .color(match action {
-                    ConfirmAction::Uninstall(_) => DANGER_RED,
-                    ConfirmAction::Install(_) => INK_DARK,
+                    ConfirmAction::Uninstall(_) => danger_red(),
+                    ConfirmAction::Install(_) => on_accent(),
                 })
                 .wrapping(Wrapping::None),
         )
@@ -476,14 +476,14 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
     .height(Length::Fixed(34.0))
     .padding([0, 16])
     .on_press(Message::AcceptConfirm);
-    body = body.push(text(detail).size(13).color(TEXT_MUTED)).push(
+    body = body.push(text(detail).size(13).color(text_muted())).push(
         row![
             space::horizontal(),
             button(
                 container(
                     text("Cancel")
                         .size(12)
-                        .color(TEXT_PRIMARY)
+                        .color(text_primary())
                         .wrapping(Wrapping::None)
                 )
                 .center_y(Length::Fill)
@@ -494,7 +494,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             .style(ghost_btn_style(false)),
             match action {
                 ConfirmAction::Uninstall(_) => accept.style(danger_btn_style()),
-                ConfirmAction::Install(_) => accept.style(cream_btn_style()),
+                ConfirmAction::Install(_) => accept.style(accent_btn_style()),
             },
         ]
         .spacing(10)
@@ -507,7 +507,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
                 .width(Length::Fixed(480.0))
                 .padding(26)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(BG_SURFACE)),
+                    background: Some(Background::Color(bg_surface())),
                     border: hairline_border(accent),
                     ..Default::default()
                 }),
@@ -522,22 +522,22 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
 pub fn view_drag_drop_overlay<'a>() -> Element<'a, Message> {
     let box_content = container(
         column![
-            text("Drop fonts to import").size(26).color(CREAM),
+            text("Drop fonts to import").size(26).color(accent()),
             text("Accepts .ttf, .otf, .ttc, .zip archives, or folders.")
                 .size(13)
-                .color(TEXT_PRIMARY),
+                .color(text_primary()),
             text("Your original files stay untouched; copies are filed cleanly into library/.")
                 .size(12)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
         ]
         .spacing(10)
         .align_x(Alignment::Center),
     )
     .padding([40, 56])
     .style(|_| container::Style {
-        background: Some(Background::Color(BG_SURFACE)),
+        background: Some(Background::Color(bg_surface())),
         border: Border {
-            color: CREAM,
+            color: accent(),
             width: 2.0,
             radius: 4.0.into(),
         },
@@ -550,7 +550,7 @@ pub fn view_drag_drop_overlay<'a>() -> Element<'a, Message> {
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .style(|_| container::Style {
-            background: Some(Background::Color(Color::from_rgba8(14, 14, 14, 0.82))),
+            background: Some(Background::Color(bg_base().scale_alpha(0.82))),
             ..Default::default()
         })
         .into()

@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use tempfile::TempDir;
 use yafa_core::{
-    ActiveSelection, AppConfig, FamilyManifest, FormatPreference, LicenseKind, WindowGeometry,
-    YafaState,
+    ActiveSelection, AppConfig, AppTheme, Appearance, FamilyManifest, FormatPreference,
+    LicenseKind, WindowGeometry, YafaState,
 };
 
 #[test]
@@ -14,6 +14,7 @@ fn app_config_round_trip() {
     let cfg = AppConfig {
         library_path: tmp.path().join("YafaFonts"),
         window: None,
+        appearance: Default::default(),
     };
     cfg.save(&cfg_path).expect("save config");
 
@@ -29,6 +30,7 @@ fn app_config_round_trip() {
             x: Some(120),
             y: Some(-40),
         }),
+        appearance: Default::default(),
     };
     updated.save(&cfg_path).expect("overwrite config");
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), updated);
@@ -67,6 +69,7 @@ fn app_config_backward_compat_and_window_geometry_round_trip() {
             x: None,
             y: None,
         }),
+        appearance: Default::default(),
     };
     no_pos.save(&cfg_path).unwrap();
     let serialized_no_pos = std::fs::read_to_string(&cfg_path).unwrap();
@@ -83,6 +86,7 @@ fn app_config_backward_compat_and_window_geometry_round_trip() {
             x: Some(0),
             y: Some(64),
         }),
+        appearance: Default::default(),
     };
     with_pos.save(&cfg_path).unwrap();
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), with_pos);
@@ -383,4 +387,28 @@ fn collection_and_family_state_helpers_work_and_replay_via_apply_edit() {
     assert!(!disk.favorites.contains("gamma"));
     assert!(disk.favorites.contains("synced-font"));
     assert!(!disk.custom_tags.contains_key("gamma"));
+}
+
+#[test]
+fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.toml");
+    let mut cfg = AppConfig {
+        library_path: tmp.path().join("YafaFonts"),
+        window: None,
+        appearance: Appearance {
+            theme: AppTheme::Midnight,
+            contrast: 45,
+        },
+    };
+    cfg.save(&cfg_path).unwrap();
+    assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
+
+    // From a newer version of yafa.
+    let newer = std::fs::read_to_string(&cfg_path)
+        .unwrap()
+        .replace("midnight", "aurora");
+    std::fs::write(&cfg_path, newer).unwrap();
+    cfg.appearance.theme = AppTheme::Obsidian;
+    assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
 }

@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use bytes::Bytes;
 use iced::Size;
 use yafa_core::{
-    AxisInfo, FamilyCollision, FamilySummary, IndexedFontFile, LibraryIssue, LibraryProblem,
-    LicenseKind, PreviewAlignment, YafaPaths, YafaState,
+    AppTheme, AxisInfo, FamilyCollision, FamilySummary, IndexedFontFile, LibraryIssue,
+    LibraryProblem, LicenseKind, PreviewAlignment, YafaPaths, YafaState,
 };
 use yafa_os::SystemFontOrigin;
-use yafa_render::{FontInspection, TextAlign, TextCoverage};
+use yafa_render::{CharsetGroup, FontInspection, NamedInstanceInfo, TextAlign, TextCoverage};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,17 +120,13 @@ pub enum CanvasTheme {
 }
 
 impl CanvasTheme {
-    pub fn colors(self) -> ([u8; 4], [u8; 4]) {
-        match self {
-            Self::Dark => ([245, 244, 235, 255], [14, 14, 14, 255]),
-            Self::Light => ([17, 17, 17, 255], [246, 244, 234, 255]),
+    /// The canvas that looks like the rest of the window.
+    pub fn matching(theme: AppTheme) -> Self {
+        if theme.is_light() {
+            Self::Light
+        } else {
+            Self::Dark
         }
-    }
-
-    /// Like [`Self::colors`] for text on font cards, where the card shows through.
-    pub fn card_colors(self) -> ([u8; 4], [u8; 4]) {
-        let (foreground, [r, g, b, _]) = self.colors();
-        (foreground, [r, g, b, 0])
     }
 
     pub fn toggled(self) -> Self {
@@ -450,6 +446,46 @@ impl CompareFontItem {
     }
 }
 
+/// How the overview shows its sample text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverviewMode {
+    #[default]
+    Headline,
+    Paragraph,
+    /// One line in each of [`WATERFALL_SIZES_PX`].
+    Waterfall,
+}
+
+impl OverviewMode {
+    pub const ALL: [Self; 3] = [Self::Headline, Self::Paragraph, Self::Waterfall];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Headline => "Headline",
+            Self::Paragraph => "Paragraph",
+            Self::Waterfall => "Waterfall",
+        }
+    }
+}
+
+pub const WATERFALL_SIZES_PX: [f32; 7] = [12.0, 14.0, 18.0, 24.0, 32.0, 44.0, 60.0];
+
+/// Such as `U+00E9`.
+pub fn code_point(character: char) -> String {
+    format!("U+{:04X}", character as u32)
+}
+
+/// The glyph browser shows fonts with thousands of characters in parts of this size.
+pub const GLYPHS_PER_PAGE: usize = 72;
+
+/// A rendered character in the glyph browser.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphTile {
+    pub character: char,
+    pub glyph_id: Option<u32>,
+    pub bitmap: SpecimenBitmap,
+}
+
 /// Floating Font Overview modal state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawerState {
@@ -468,7 +504,7 @@ pub struct DrawerState {
     pub modal_size_px: f32,
     /// The size headlines are shown in at first.
     pub headline_size_px: f32,
-    pub paragraph_mode: bool,
+    pub mode: OverviewMode,
     pub letter_spacing_em: f32,
     pub line_height: f32,
     pub coverage_input: String,
@@ -488,8 +524,14 @@ pub struct DrawerState {
     pub inspection: Option<FontInspection>,
     pub feature_overrides: BTreeMap<String, bool>,
     pub selected_charset_idx: usize,
+    pub glyph_page: usize,
+    /// The character last pointed at in the glyph browser.
+    pub pointed_glyph: Option<char>,
     pub specimen_bitmap: Option<SpecimenBitmap>,
-    pub glyph_specimen_bitmap: Option<SpecimenBitmap>,
+    /// One image for each of [`WATERFALL_SIZES_PX`], or none.
+    pub waterfall: Vec<SpecimenBitmap>,
+    /// One for each of [`Self::glyphs_on_page`], or none.
+    pub glyph_tiles: Vec<GlyphTile>,
 }
 
 impl DrawerState {
@@ -499,7 +541,7 @@ impl DrawerState {
 
     /// The size a reset goes back to.
     pub fn default_size_px(&self) -> f32 {
-        if self.paragraph_mode {
+        if self.mode == OverviewMode::Paragraph {
             Self::PARAGRAPH_SIZE_PX
         } else {
             self.headline_size_px
@@ -545,11 +587,50 @@ impl DrawerState {
         self.offers.get(self.selected_source_idx)
     }
 
+    /// Turns to a page of a group of characters. The old images don't belong to it.
+    pub(super) fn show_glyphs(&mut self, group: usize, page: usize) {
+        self.selected_charset_idx = group;
+        self.glyph_page = page;
+        self.glyph_tiles.clear();
+        self.pointed_glyph = None;
+    }
+
+    /// How many characters the chosen group has.
+    pub fn glyph_count(&self) -> usize {
+        self.charset_group()
+            .map_or(0, |group| group.sample.chars().count())
+    }
+
+    pub fn glyphs_on_page(&self) -> Vec<char> {
+        let all = self
+            .charset_group()
+            .map_or("", |group| group.sample.as_str());
+        all.chars()
+            .skip(self.glyph_page * GLYPHS_PER_PAGE)
+            .take(GLYPHS_PER_PAGE)
+            .collect()
+    }
+
+    fn charset_group(&self) -> Option<&CharsetGroup> {
+        let groups = &self.inspection.as_ref()?.charset_groups;
+        groups.get(self.selected_charset_idx)
+    }
+
+    /// Whether the axes are where a named instance puts them.
+    pub fn is_at_instance(&self, instance: &NamedInstanceInfo) -> bool {
+        instance.coordinates.iter().all(|(tag, wanted)| {
+            self.axis_values
+                .get(tag)
+                .is_some_and(|value| (value - wanted).abs() < 0.01)
+        })
+    }
+
     /// Forgets everything known about the previous font after switching to another one.
     /// Axes come back with the inspection if the new font has any.
     pub(super) fn reset_for_new_font(&mut self) {
         self.inspection = None;
-        self.glyph_specimen_bitmap = None;
+        self.waterfall.clear();
+        self.show_glyphs(0, 0);
         self.coverage_result = None;
         self.feature_overrides.clear();
         self.axes.clear();
