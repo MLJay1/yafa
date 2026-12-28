@@ -1,5 +1,7 @@
 //! What happens on the cards: moving between them, and editing text in a preview.
 
+use std::collections::HashSet;
+
 use yafa_core::slugify_family;
 use yafa_os::SystemFontEntry;
 use yafa_sources::LocalStatus;
@@ -7,12 +9,13 @@ use yafa_sources::LocalStatus;
 use super::{
     AppEffect, AppState, CardPreviewState, CardSpecimen, FontCardItem, MAX_INSTALL_LIST_HEIGHT,
     NavView, PreviewFont, PreviewStyleOption, RenderedText, SamplePreset, Screen, SpecimenBitmap,
-    default_style_index, local_style_options, online_style_options, style_label,
+    WeightAxis, default_style_index, local_style_options, online_style_options, same_style_index,
+    style_label,
 };
 use crate::selection::{BatchAction, shows_selection_bar};
 
 impl AppState {
-    pub(super) fn build_style_options(&self, card: &FontCardItem) -> Vec<PreviewStyleOption> {
+    pub(crate) fn build_style_options(&self, card: &FontCardItem) -> Vec<PreviewStyleOption> {
         if card.source_view == NavView::System {
             let mut sys_entries: Vec<&SystemFontEntry> = self
                 .system_fonts
@@ -85,12 +88,19 @@ impl AppState {
             self.confirm = None;
         } else if !self.pending_collisions.is_empty() {
             // Blocking collision modal requires an explicit decision; do not leak Escape behind it.
+        } else if self.color_panel.is_some() {
+            self.color_panel = None;
         } else if self.show_settings {
             self.show_settings = false;
         } else if self.show_compare {
             self.show_compare = false;
+        } else if let Some(drawer) = &mut self.drawer
+            && let Some(editor) = &drawer.editor
+            && !editor.is_changed()
+        {
+            drawer.editor = None;
         } else if self.drawer.is_some() {
-            self.drawer = None;
+            self.close_drawer();
         } else if self.renaming_collection.is_some() {
             self.renaming_collection = None;
         } else if self.confirm_delete_collection.is_some() {
@@ -228,20 +238,6 @@ impl AppState {
             let card = FontCardItem::clone(card);
             let styles = self.build_style_options(&card);
             let default_idx = default_style_index(&styles);
-            let wght_axis = card.axes.iter().find(|a| a.tag == "wght");
-            let (weight_axis, weight_default) = if let Some(ax) = wght_axis {
-                let max = if ax.max_value <= ax.min_value {
-                    ax.min_value + 1.0
-                } else {
-                    ax.max_value
-                };
-                (
-                    Some((ax.min_value, ax.default_value, max)),
-                    ax.default_value,
-                )
-            } else {
-                (None, 400.0)
-            };
             let text = self.display_text_for_card(&card.name);
             // The image at hand is shown until there is one with cursor positions.
             let rendered = self.specimens.get(&card.id).map(|specimen| RenderedText {
@@ -257,8 +253,7 @@ impl AppState {
                 text,
                 styles,
                 style_idx: default_idx,
-                weight_axis,
-                weight_default,
+                weight_axis: WeightAxis::of(&card.axes),
                 default_local_path: card.local_preview_path,
                 default_local_face_index: card.local_face_index,
                 default_online_url: card.online_preview_url,
@@ -274,11 +269,32 @@ impl AppState {
         }
     }
 
+    /// Shows the new files of the font whose preview is being edited.
+    pub(super) fn refresh_edited_preview(
+        &mut self,
+        changed: &HashSet<String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let (Some(preview), Some(paths)) = (&mut self.active_preview, &self.paths) else {
+            return;
+        };
+        if preview.card_id.starts_with("system:") || !changed.contains(&preview.slug) {
+            return;
+        }
+        if let Some(files) = self.local_files_by_family.get(&preview.slug) {
+            let styles = local_style_options(files, paths);
+            preview.style_idx = same_style_index(preview.active_style(), &styles);
+            preview.styles = styles;
+            preview.default_local_path = self.local_preview_files.get(&preview.slug).cloned();
+            effects.extend(self.active_preview_render_effect());
+        }
+    }
+
     pub(super) fn card_preview_weight_changed(&mut self, val: f32, effects: &mut Vec<AppEffect>) {
         if let Some(preview) = &mut self.active_preview
-            && let Some((min, cur, max)) = &mut preview.weight_axis
+            && let Some(axis) = &mut preview.weight_axis
         {
-            *cur = val.clamp(*min, *max);
+            axis.set(val);
         }
         effects.extend(self.active_preview_render_effect());
     }
@@ -318,8 +334,8 @@ impl AppState {
             let default_text = preview.font_name.clone();
             preview.text = default_text;
             preview.style_idx = default_style_index(&preview.styles);
-            if let Some((_, cur, _)) = &mut preview.weight_axis {
-                *cur = preview.weight_default;
+            if let Some(axis) = &mut preview.weight_axis {
+                axis.value = axis.initial;
             }
         }
         effects.extend(self.active_preview_render_effect());

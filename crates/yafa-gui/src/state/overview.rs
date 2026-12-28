@@ -3,21 +3,51 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use yafa_core::{AxisInfo, normalize_tag, slugify_family};
+use yafa_core::{
+    AxisInfo, FamilyDetails, FamilySummary, FormatPreference, normalize_tag, slugify_family,
+};
 use yafa_render::{FontInspection, TextCoverage};
 use yafa_sources::FontSourceOffer;
 
 use super::{
-    AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DrawerState, FontCardItem,
-    GlyphTile, NavView, OverviewMode, PreviewFont, SpecimenBitmap, ToastNotice, WATERFALL_SIZES_PX,
-    default_style_index, local_style_options, online_style_options, to_render_align,
+    AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DetailsEditor, DrawerState,
+    FontCardItem, GlyphTile, LibrarySnapshot, NavView, OverviewMode, PreviewFont, SpecimenBitmap,
+    ToastNotice, WATERFALL_SIZES_PX, default_style_index, local_style_options,
+    online_style_options, same_style_index, to_render_align,
 };
+use crate::cards::source_name;
 use crate::copy::{self, CopyKind};
+use crate::installs::InstallJob;
+use crate::library::Rebuild;
 use crate::overview::known_license;
+use crate::selection::ConfirmAction;
 
 /// As much as fits beside the sizes in the smallest window. A wider image would be shrunk, and
 /// then the sizes would be wrong.
 const MAX_WATERFALL_WIDTH_PX: u32 = 672;
+
+fn is_from(offer: &FontSourceOffer, family: &FamilySummary) -> bool {
+    family.source.as_deref() == Some(offer.provider.as_str())
+}
+
+impl DrawerState {
+    /// Shows what the library knows about the font. For fonts that are opened from an online
+    /// catalog, that can be something else than what the catalog says.
+    fn describe_installed(&mut self, family: &FamilySummary) {
+        self.designer = family.designer.clone();
+        self.foundry = family.foundry.clone();
+        self.license = family.license;
+        self.notes = family.notes.clone();
+        if !self.has_chosen_source {
+            let offer = self.selected_offer();
+            if offer.is_none_or(|offer| is_from(offer, family)) {
+                self.source_name = source_name(family);
+            }
+            let homepage = self.selected_offer().and_then(|o| o.homepage_url.clone());
+            self.source_url = family.source_url.clone().or(homepage);
+        }
+    }
+}
 
 impl AppState {
     pub(super) fn drawer_render_effect(&self) -> Option<AppEffect> {
@@ -121,6 +151,9 @@ impl AppState {
         if drawer.source_view == NavView::System {
             return;
         }
+        if let Some(family) = self.local_families.iter().find(|f| f.slug == drawer.slug) {
+            drawer.describe_installed(family);
+        }
         let Some(files) = self
             .local_files_by_family
             .get(&drawer.slug)
@@ -128,11 +161,14 @@ impl AppState {
         else {
             if drawer.is_installed {
                 drawer.is_installed = false;
+                drawer.editor = None;
+                drawer.notes = None;
                 drawer.files.clear();
                 drawer.local_preview_path = None;
                 drawer.local_face_index = 0;
                 drawer.license_text = None;
                 if let Some(offer) = drawer.selected_offer().cloned() {
+                    drawer.license = offer.license;
                     drawer.styles = online_style_options(&offer);
                     drawer.selected_style_idx = default_style_index(&drawer.styles);
                     drawer.reset_for_new_font();
@@ -154,15 +190,11 @@ impl AppState {
             return;
         };
         let previous = drawer.font();
+        let chosen = drawer.styles.get(drawer.selected_style_idx).cloned();
         drawer.styles = local_style_options(files, paths);
-        drawer.selected_style_idx = drawer
-            .selected_style_idx
-            .min(drawer.styles.len().saturating_sub(1));
+        drawer.selected_style_idx = same_style_index(chosen.as_ref(), &drawer.styles);
         // Re-render/re-inspect if the preview switched from online to local or local files changed in-place.
         if drawer.font() != previous || files_changed {
-            if drawer.font() != previous {
-                drawer.selected_style_idx = default_style_index(&drawer.styles);
-            }
             drawer.reset_for_new_font();
             effects.extend(self.drawer_render_effect());
             effects.extend(self.drawer_inspect_effect());
@@ -253,6 +285,12 @@ impl AppState {
                 offers.push(primary);
             }
             offers.extend(card.alternative_sources.clone());
+            let family = self
+                .local_families
+                .iter()
+                .find(|family| family.slug == card.slug && card.source_view != NavView::System);
+            let installed_from =
+                family.and_then(|family| offers.iter().position(|offer| is_from(offer, family)));
 
             let files = if card.source_view == NavView::System {
                 Vec::new()
@@ -285,7 +323,7 @@ impl AppState {
             let headline_size_px = (self.font_size_px + 12.0).clamp(28.0, 96.0);
             let initial_bmp = self.specimens.get(&card.id).map(|s| s.bitmap.clone());
 
-            self.drawer = Some(DrawerState {
+            let mut drawer = DrawerState {
                 slug: card.slug,
                 name: card.name,
                 designer: card.designer,
@@ -295,8 +333,10 @@ impl AppState {
                 source_view: card.source_view,
                 system_origin: card.system_origin,
                 license: card.license,
+                notes: card.notes,
                 tags: card.tags,
                 is_installed,
+                editor: None,
                 modal_text,
                 modal_size_px: headline_size_px,
                 headline_size_px,
@@ -313,7 +353,8 @@ impl AppState {
                 local_preview_path: card.local_preview_path,
                 local_face_index: card.local_face_index,
                 online_preview_url: card.online_preview_url,
-                selected_source_idx: 0,
+                selected_source_idx: installed_from.unwrap_or(0),
+                has_chosen_source: false,
                 offers,
                 license_text,
                 custom_tag_input: String::new(),
@@ -325,19 +366,156 @@ impl AppState {
                 specimen_bitmap: initial_bmp,
                 waterfall: Vec::new(),
                 glyph_tiles: Vec::new(),
-            });
-            if let Some(drawer) = &mut self.drawer {
-                if !shows_variable_font {
-                    drawer.axes.clear();
-                    drawer.axis_values.clear();
-                }
-                if let Some(font) = drawer.font() {
-                    self.failed_previews.remove(&font);
-                }
+            };
+            if !shows_variable_font {
+                drawer.axes.clear();
+                drawer.axis_values.clear();
             }
+            if let Some(family) = family {
+                drawer.describe_installed(family);
+            }
+            if let Some(font) = drawer.font() {
+                self.failed_previews.remove(&font);
+            }
+            self.drawer = Some(drawer);
 
             effects.extend(self.drawer_render_effect());
             effects.extend(self.drawer_inspect_effect());
+        }
+    }
+
+    /// Closes the overview, unless that would throw away what the user has typed.
+    pub(super) fn close_drawer(&mut self) {
+        let editor = self.drawer.as_ref().and_then(|d| d.editor.as_ref());
+        if editor.is_some_and(|editor| editor.is_changed() && !editor.is_saving) {
+            self.notify(ToastNotice::warning(
+                "Save or cancel your changes to the details first.",
+            ));
+        } else {
+            self.drawer = None;
+        }
+    }
+
+    pub(super) fn edit_details(&mut self) {
+        if let Some(drawer) = &mut self.drawer
+            && drawer.is_installed
+            && let Some(family) = self.local_families.iter().find(|f| f.slug == drawer.slug)
+        {
+            drawer.editor = Some(DetailsEditor::new(FamilyDetails {
+                designer: family.designer.clone(),
+                foundry: family.foundry.clone(),
+                license: family.license,
+                source_url: family.source_url.clone(),
+                notes: family.notes.clone(),
+            }));
+        }
+    }
+
+    pub(super) fn details_editor(&mut self) -> Option<&mut DetailsEditor> {
+        let editor = self.drawer.as_mut()?.editor.as_mut()?;
+        (!editor.is_saving).then_some(editor)
+    }
+
+    pub(super) fn save_details(&mut self, effects: &mut Vec<AppEffect>) {
+        let Some(drawer) = &mut self.drawer else {
+            return;
+        };
+        let Some(editor) = drawer.editor.as_mut().filter(|editor| !editor.is_saving) else {
+            return;
+        };
+        if editor.is_changed() {
+            editor.is_saving = true;
+            effects.push(AppEffect::SaveFamilyDetails {
+                slug: drawer.slug.clone(),
+                details: editor.details(),
+            });
+        } else {
+            drawer.editor = None;
+        }
+    }
+
+    pub(super) fn details_saved(
+        &mut self,
+        slug: &str,
+        result: Result<Box<LibrarySnapshot>, String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let drawer = self.drawer.as_mut().filter(|drawer| drawer.slug == slug);
+        match result {
+            Ok(snapshot) => {
+                if let Some(drawer) = drawer {
+                    drawer.editor = None;
+                }
+                self.library_reloaded(snapshot, effects);
+            }
+            Err(problem) => {
+                // The text stays, so that the user can try again.
+                if let Some(editor) = drawer.and_then(|drawer| drawer.editor.as_mut()) {
+                    editor.is_saving = false;
+                }
+                self.notify(ToastNotice::warning(problem));
+            }
+        }
+    }
+
+    /// What can be done with the files of the installed font in the overview: get them in the
+    /// other format, or get them again. Each comes with the source that has them.
+    pub fn rebuild_choices(&self) -> Vec<(Rebuild, &FontSourceOffer)> {
+        let Some(drawer) = self.drawer.as_ref().filter(|drawer| drawer.is_installed) else {
+            return Vec::new();
+        };
+        let installed = self.local_families.iter().find(|f| f.slug == drawer.slug);
+        let online = self.online_families.iter().find(|f| f.slug == drawer.slug);
+        let (Some(installed), Some(online)) = (installed, online) else {
+            return Vec::new();
+        };
+        let mut offers: Vec<&FontSourceOffer> = std::iter::once(&online.primary_source)
+            .chain(&online.alternative_sources)
+            .filter(|offer| self.is_provider_enabled(offer.provider.as_str()))
+            .collect();
+        // First the source the user is looking at, or else the one the font comes from.
+        let chosen = drawer.selected_offer().filter(|_| drawer.has_chosen_source);
+        offers.sort_by_key(|offer| match chosen {
+            Some(chosen) => offer.provider != chosen.provider,
+            None => !is_from(offer, installed),
+        });
+        let find = |format| {
+            offers.iter().copied().find(|offer| match format {
+                FormatPreference::VariablePreferred => offer.is_variable,
+                FormatPreference::StaticPreferred => true,
+            })
+        };
+        let (now, other) = if drawer.files.iter().any(|file| file.is_variable) {
+            (
+                FormatPreference::VariablePreferred,
+                FormatPreference::StaticPreferred,
+            )
+        } else {
+            (
+                FormatPreference::StaticPreferred,
+                FormatPreference::VariablePreferred,
+            )
+        };
+        let switch = find(other).map(|offer| (Rebuild::Switch(other), offer));
+        let again = find(now).map(|offer| (Rebuild::Again(now), offer));
+        switch.into_iter().chain(again).collect()
+    }
+
+    pub(super) fn ask_rebuild(&mut self, rebuild: Rebuild) {
+        let choices = self.rebuild_choices();
+        let choice = choices.iter().find(|(choice, _)| *choice == rebuild);
+        if let Some((_, offer)) = choice
+            && let Some(drawer) = &self.drawer
+            && !self
+                .install_job(&drawer.slug)
+                .is_some_and(InstallJob::is_running)
+        {
+            self.confirm = Some(ConfirmAction::Rebuild {
+                slug: drawer.slug.clone(),
+                name: drawer.name.clone(),
+                rebuild,
+                offer: Box::new((*offer).clone()),
+            });
         }
     }
 
@@ -559,6 +737,7 @@ impl AppState {
             && let Some(offer) = drawer.offers.get(idx).cloned()
         {
             drawer.selected_source_idx = idx;
+            drawer.has_chosen_source = true;
             drawer.source_name = offer.provider.display_name().to_string();
             drawer.source_url = offer.homepage_url.clone();
             drawer.online_preview_url = offer.preview_font_url.clone();

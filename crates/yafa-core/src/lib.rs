@@ -1,6 +1,7 @@
 //! Core domain logic, TOML persistence, OpenType metadata parsing, SQLite FTS5 index,
 //! archive ingestion, and startup reconciliation for `yafa`.
 
+mod builds;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -15,9 +16,10 @@ pub mod reconcile;
 mod script;
 pub mod state_guard;
 
+pub use builds::FontBuild;
 pub use config::{
-    ActiveMode, ActiveSelection, AppConfig, AppTheme, Appearance, FamilyManifest, UserPreferences,
-    WindowGeometry, YafaState,
+    ActiveMode, ActiveSelection, AppConfig, AppIcon, AppTheme, Appearance, FamilyDetails,
+    FamilyManifest, UserPreferences, WindowGeometry, YafaState, format_hex_color, parse_hex_color,
 };
 pub use db::{
     CacheDb, CatalogCacheRow, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint,

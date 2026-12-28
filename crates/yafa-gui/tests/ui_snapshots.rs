@@ -21,15 +21,17 @@ use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
-    AppTheme, AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle, IndexedFontFile,
-    LibraryIssue, LibraryProblem, LicenseKind, NerdFontVariant, PreviewAlignment, YafaPaths,
+    AppIcon, AppTheme, AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle,
+    FormatPreference, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind, NerdFontVariant,
+    PreviewAlignment, YafaPaths,
 };
 use yafa_gui::theme::{app_theme, bg_base};
 use yafa_gui::view;
 use yafa_gui::{
-    AppEffect, AppState, BatchAction, CopyKind, GlyphTile, InstallEnd, InstallFilter, LoadStatus,
-    Message, NavView, OverviewMode, OverviewPictures, PendingCollision, Picture, PreviewFont,
-    ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction, apply_message,
+    AppEffect, AppState, BatchAction, CompareChange, CopyKind, DetailsField, GlyphTile, InstallEnd,
+    InstallFilter, LoadStatus, Message, NavView, OverviewMode, OverviewPictures, PendingCollision,
+    Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SpecimenBitmap, ToastNotice,
+    UndoAction, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -383,6 +385,7 @@ impl Lab {
             font_size_px,
             letter_spacing_em,
             line_height,
+            variations,
             wrap_width_px,
             align,
             max_width_px,
@@ -392,8 +395,11 @@ impl Lab {
         else {
             return;
         };
-        let request = request(path, text, *font_size_px)
+        let font = PreviewFont::local_face(path.clone(), *face_index);
+        let file = Self::demo_file(&font).unwrap();
+        let request = request(&file, text, *font_size_px)
             .with_face_index(*face_index)
+            .with_variations(variations.clone())
             .with_letter_spacing(*letter_spacing_em)
             .with_line_height(*line_height)
             .with_wrap_width(*wrap_width_px)
@@ -402,10 +408,10 @@ impl Lab {
             .with_colors(*foreground, *background)
             .with_padding(10)
             .scaled(self.state.scale_factor);
-        let specimen = self.fonts.render_from_path(path, &request).unwrap();
+        let specimen = self.fonts.render_from_path(&file, &request).unwrap();
         self.send(Message::CompareSpecimenRendered {
             card_id: card_id.clone(),
-            font: PreviewFont::local_face(path.clone(), *face_index),
+            font,
             bitmap: to_bitmap(&specimen, self.state.scale_factor),
         });
     }
@@ -554,6 +560,7 @@ fn build_demo_state() -> AppState {
             }],
             updated_at: 300,
             scripts: Default::default(),
+            notes: None,
         },
         FamilySummary {
             slug: "jetbrains-mono".into(),
@@ -570,6 +577,7 @@ fn build_demo_state() -> AppState {
             axes: Vec::new(),
             updated_at: 200,
             scripts: Default::default(),
+            notes: None,
         },
     ];
     state
@@ -1735,4 +1743,120 @@ async fn snapshots_of_the_type_specimen() {
     lab.move_to(450.0, 400.0);
     lab.scroll(850.0);
     lab.capture("79_glyph_browser_smallest_window.png");
+}
+
+/// The library with notes about Open Sans, which Google Fonts has in both formats.
+fn build_state_with_notes() -> AppState {
+    let mut state = build_library_state();
+    let mut online = online_family(
+        "Open Sans",
+        ProviderKind::GoogleFonts,
+        LicenseKind::Ofl,
+        &["Regular"],
+        &[],
+    );
+    online.is_variable = true;
+    online.primary_source.is_variable = true;
+    state.online_families = vec![online];
+    state.local_families[0].notes = Some(
+        "Body text of the Example rebrand. Use the condensed styles for tables only.\n\
+         Ask the client before switching to another version."
+            .into(),
+    );
+    state.rebuild_filtered_cards();
+    state
+}
+
+const NEWSPRINT: ([u8; 4], [u8; 4]) = ([0x2B, 0x2A, 0x27, 255], [0xE4, 0xDC, 0xC8, 255]);
+const PALE: ([u8; 4], [u8; 4]) = ([0xFF, 0xD2, 0x3F, 255], [255, 255, 255, 255]);
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_details_and_formats() {
+    let mut lab = Lab::new(build_state_with_notes()).await;
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.capture("80_overview_notes_and_formats.png");
+    lab.move_to(660.0, 700.0);
+    lab.scroll(2000.0);
+    lab.capture("94_overview_notes.png");
+    lab.scroll(-2000.0);
+    lab.send(Message::EditDetails);
+    let foundry = "Ascender Corporation";
+    lab.send(Message::DetailsTyped(DetailsField::Foundry, foundry.into()));
+    lab.capture("81_details_editor.png");
+    lab.send(Message::CancelDetails);
+    let switch = Rebuild::Switch(FormatPreference::StaticPreferred);
+    lab.send(Message::AskRebuild(switch));
+    lab.capture("82_format_switch_confirm.png");
+
+    lab.show(build_state_with_notes());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.send(Message::EditDetails);
+    lab.capture("83_details_editor_smallest_window.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_preview_colors() {
+    let mut lab = Lab::new(build_library_state()).await;
+    lab.send(Message::ToggleColorPanel);
+    lab.capture("84_color_panel.png");
+    lab.send(Message::ChoosePreviewColors(Some(NEWSPRINT)));
+    lab.capture("85_color_panel_newsprint.png");
+    lab.send(Message::ToggleColorPanel);
+    lab.send(Message::ActivateCardPreview("local:open-sans".into()));
+    lab.click(THIRD_NAME.0, THIRD_NAME.1);
+    lab.capture("86_cards_in_newsprint.png");
+    lab.send(Message::CloseCardPreview);
+    lab.send(Message::SetCompactList(true));
+    lab.capture("87_list_in_newsprint.png");
+
+    lab.send(Message::OpenDrawer("local:lato".into()));
+    lab.send(Message::ToggleColorPanel);
+    lab.capture("88_overview_in_newsprint.png");
+
+    lab.show(build_library_state());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::ChoosePreviewColors(Some(PALE)));
+    lab.send(Message::ToggleColorPanel);
+    lab.capture("89_color_panel_smallest_window.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_compared_styles() {
+    let mut lab = Lab::new(build_library_state()).await;
+    for slug in ["open-sans", "lato", "source-sans-3"] {
+        lab.send(Message::ToggleCompareFont(format!("local:{slug}")));
+    }
+    lab.send(Message::DismissToast);
+    lab.send(Message::OpenCompareModal);
+    let change = |slug: &str, change| Message::ChangeCompared {
+        card_id: format!("local:{slug}"),
+        change,
+    };
+    lab.send(change("open-sans", CompareChange::Weight(760.0)));
+    lab.send(change("lato", CompareChange::LetterSpacing(0.12)));
+    lab.send(change("source-sans-3", CompareChange::Size(48.0)));
+    lab.capture("90_compare_styles.png");
+    lab.send(Message::ChoosePreviewColors(Some(NEWSPRINT)));
+    lab.send(Message::SetComparePairingMode(true));
+    lab.send(change("open-sans", CompareChange::LetterSpacing(-0.03)));
+    lab.send(change("lato", CompareChange::LineHeight(1.9)));
+    lab.capture("91_compare_pair_in_newsprint.png");
+    lab.send(Message::SetComparePairingMode(false));
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.capture("92_compare_smallest_window.png");
+
+    lab.show(build_library_state());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::SetIcon(AppIcon::Tile));
+    lab.send(Message::ToggleSettings);
+    lab.move_to(450.0, 300.0);
+    lab.scroll(200.0);
+    lab.capture("93_icon_setting_smallest_window.png");
 }

@@ -66,6 +66,32 @@ impl AppTheme {
     }
 }
 
+/// The picture in the title bar and the taskbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppIcon {
+    /// The letter on a cream tile.
+    Tile,
+    /// The letter on a black tile.
+    DarkTile,
+    /// Only the letter, outlined so that it can be seen on any background.
+    #[default]
+    #[serde(other)]
+    Letter,
+}
+
+impl AppIcon {
+    pub const ALL: [Self; 3] = [Self::Letter, Self::Tile, Self::DarkTile];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Letter => "Letter",
+            Self::Tile => "Tile",
+            Self::DarkTile => "Dark tile",
+        }
+    }
+}
+
 /// How the window looks. Stored per computer, because it depends on the display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -73,6 +99,7 @@ pub struct Appearance {
     pub theme: AppTheme,
     /// How much the contrast of a theme is raised, from 0 to [`Self::MAX_CONTRAST`].
     pub contrast: u8,
+    pub icon: AppIcon,
 }
 
 impl Appearance {
@@ -175,11 +202,63 @@ pub struct UserPreferences {
     pub preview_cache_max_mb: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_text: Option<String>,
+    /// Text color of previews, instead of the one of the theme.
+    #[serde(default, with = "hex_color", skip_serializing_if = "Option::is_none")]
+    pub preview_fg: Option<[u8; 4]>,
+    /// Background of previews, instead of the one of the theme.
+    #[serde(default, with = "hex_color", skip_serializing_if = "Option::is_none")]
+    pub preview_bg: Option<[u8; 4]>,
     #[serde(default)]
     pub disabled_providers: BTreeSet<String>,
     /// Nerd Fonts builds to install in addition to the standard one.
     #[serde(default)]
     pub nerd_font_extras: BTreeSet<NerdFontVariant>,
+}
+
+/// Reads `#RRGGBB`, with or without the `#`, and the short form `#RGB`.
+pub fn parse_hex_color(text: &str) -> Option<[u8; 4]> {
+    let digits = text.trim();
+    let digits = digits.strip_prefix('#').unwrap_or(digits);
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    let [_, r, g, b] = value.to_be_bytes();
+    match digits.len() {
+        6 => Some([r, g, b, 255]),
+        3 => {
+            let double = |shift: u32| ((value >> shift) & 0xF) as u8 * 0x11;
+            Some([double(8), double(4), double(0), 255])
+        }
+        _ => None,
+    }
+}
+
+/// Such as `#1A2B3C`.
+pub fn format_hex_color([r, g, b, _]: [u8; 4]) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+mod hex_color {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(
+        color: &Option<[u8; 4]>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match color {
+            Some(color) => serializer.serialize_str(&super::format_hex_color(*color)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    /// A color that makes no sense is ignored, or the whole file couldn't be read.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<[u8; 4]>, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        Ok(value.as_str().and_then(super::parse_hex_color))
+    }
 }
 
 fn default_true() -> bool {
@@ -205,6 +284,8 @@ impl Default for UserPreferences {
             preview_alignment: PreviewAlignment::default(),
             preview_cache_max_mb: default_preview_cache_max_mb(),
             sample_text: None,
+            preview_fg: None,
+            preview_bg: None,
             disabled_providers: BTreeSet::new(),
             nerd_font_extras: BTreeSet::new(),
         }
@@ -356,6 +437,8 @@ impl YafaState {
             preview_alignment,
             preview_cache_max_mb,
             sample_text,
+            preview_fg,
+            preview_bg,
             disabled_providers,
             nerd_font_extras,
         } = preferences;
@@ -392,6 +475,8 @@ impl YafaState {
             preview_cache_max_mb,
         );
         merge_value(&mut to.sample_text, &from.sample_text, sample_text);
+        merge_value(&mut to.preview_fg, &from.preview_fg, preview_fg);
+        merge_value(&mut to.preview_bg, &from.preview_bg, preview_bg);
         merge_set(
             &mut to.disabled_providers,
             &from.disabled_providers,
@@ -615,8 +700,28 @@ pub struct FamilyManifest {
     pub license: LicenseKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_text_file: Option<String>,
+    /// What the user wants to remember about the font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    /// The user has decided on the details. What is empty was left empty on purpose.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub details_edited: bool,
     #[serde(default)]
     pub tags: BTreeSet<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// The part of a [`FamilyManifest`] that the user can edit in yafa.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FamilyDetails {
+    pub designer: Option<String>,
+    pub foundry: Option<String>,
+    pub license: LicenseKind,
+    pub source_url: Option<String>,
+    pub notes: Option<String>,
 }
 
 impl FamilyManifest {
@@ -634,6 +739,23 @@ impl FamilyManifest {
 
     pub fn save(&self, path: &Path) -> Result<()> {
         write_toml_atomic(path, self)
+    }
+
+    /// Takes over what the user entered.
+    pub fn set_details(&mut self, details: FamilyDetails) {
+        let FamilyDetails {
+            designer,
+            foundry,
+            license,
+            source_url,
+            notes,
+        } = details;
+        self.designer = designer;
+        self.foundry = foundry;
+        self.license = license;
+        self.source_url = source_url;
+        self.notes = notes;
+        self.details_edited = true;
     }
 
     /// Creates a new manifest from parsed font metadata.
@@ -663,6 +785,8 @@ impl FamilyManifest {
             foundry: meta.manufacturer.clone(),
             license,
             license_text_file,
+            notes: None,
+            details_edited: false,
             tags: BTreeSet::new(),
         }
     }
@@ -686,6 +810,15 @@ impl FamilyManifest {
         {
             self.source = Some(src.to_string());
             changed = true;
+        }
+        if self.license_text_file.is_none()
+            && let Some(lic_file) = license_text_file
+        {
+            self.license_text_file = Some(lic_file.to_string());
+            changed = true;
+        }
+        if self.details_edited {
+            return changed;
         }
         if self.source_url.is_none()
             && let Some(url) = &meta.license_url
@@ -718,12 +851,6 @@ impl FamilyManifest {
                 self.license = inferred;
                 changed = true;
             }
-        }
-        if self.license_text_file.is_none()
-            && let Some(lic_file) = license_text_file
-        {
-            self.license_text_file = Some(lic_file.to_string());
-            changed = true;
         }
 
         changed

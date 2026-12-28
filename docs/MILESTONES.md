@@ -151,6 +151,14 @@
 
 ## Milestone 4: Local Metadata Editor, Format Switch, Custom Preview Colors & Compare Controls
 
+**Status: complete.** Decisions that later milestones should know about:
+- `Edit Details` is a button at the top of the overview, and the fields open right below it. The overview does not close while there are unsaved changes; `Escape` says so.
+- `family.toml` remembers that details were edited (`details_edited`). From then on, installs and reloads never fill in or replace them, not even fields that were emptied. The search finds notes.
+- The buttons for the other format are next to `FAMILY STYLES`. `Rebuild::{Switch, Again}` is an install with `InstallOffer.rebuild` set; the file work is in `library::rebuild_family`. An old file only goes to the Recycle Bin if a new one covers its style (`yafa_core::FontBuild`), so a heavier weight or an italic that the new build lacks stays.
+- Preview colors belong to the library (`preview_fg` / `preview_bg` in `yafa.toml`, as `#RRGGBB`). While they are in use, the `◐` button swaps the two. Everything drawn on a preview takes its colors from `AppState::canvas_palette()`.
+- `Message::ChangeCompared { card_id, change }` is the only way to change a compared font. Compare renders text for the space it really has (`compare_text_width`) and never scales it, so equal sizes look equal.
+- Added together with this milestone: **Settings → Appearance → App icon** with three icons (`AppConfig.appearance.icon`). It changes the window and the taskbar while yafa runs. The icon inside the program file is fixed.
+
 **Goal:** Let designers edit local font metadata/notes, switch installed online fonts between Static & Variable builds, test fonts on custom brand colors with WCAG contrast feedback, and fine-tune styles/weights inside the Compare modal.
 
 ### Scope

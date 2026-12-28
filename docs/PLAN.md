@@ -26,10 +26,10 @@
 | **Phase 3 (`yafa-render`, `yafa-gui`)** | Off-thread `rustybuzz` + `skrifa` + `zeno` renderer with variable axes, OpenType `Feature` shaping, unicase fallback, font/glyph inspection, LRU caches; Fontshare-styled 2-pane `iced` desktop UI with inline card live preview, floating Font Overview & Settings modals, fuzzy/exact/quoted search, dynamic tag bar, and bounded concurrency. | **Complete** |
 | **Phase 4 (Everyday Workflow & Live Watcher)** | Handle-free debounced live inbox/library watcher, interactive collision/update dialog (`Update` / `Keep both` / `Skip`), window drag-and-drop import, Recycle Bin / Trash uninstall with confirmation, 1-click collection activation, collection rename + safe delete with Undo, Reveal-in-Folder file selection, warm-cream sliders, aligned toggle switches, keyboard navigation, and remembered window geometry. | **Complete** |
 | **Phase 5 (Extras, CI & Packaging)** | Paragraph preview with tracking & line-height, live character coverage & Cyrillic/Greek detection, Side-by-Side / Heading+Body comparison modal, collection `.zip` bundle export, opt-in `.woff2` import conversion, library folder switching, preview cache management & provider sync timestamps in Settings, GitHub Actions CI, and Windows/Linux release packaging scripts. | **Complete** |
-| **Milestones 1–3** | See [MILESTONES.md](MILESTONES.md): import picker and copy actions, filter panel and tagging, waterfall, named instances and glyph browser. Also six themes and a contrast slider. | **Complete** |
+| **Milestones 1–4** | See [MILESTONES.md](MILESTONES.md): import picker and copy actions, filter panel and tagging, waterfall, named instances and glyph browser, details editor with notes, format switch, preview colors and styles in Compare. Also six themes, a contrast slider and a choice of app icons. | **Complete** |
 | **Final check** | Multi-selection with batch actions, text editing inside the preview (can be turned off), style dropdown, preview alignment, and the fixes listed in section 15 of the improvement report. Afterwards: previews in display resolution, line breaks for all scripts, a watcher that sees changes inside font folders, and `state.rs` split by area (section 16). | **Complete** |
 
-**Automated Test Coverage (Current):** `208` offline workspace tests (`yafa-core`: 59, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 15 + 1 ignored contact-sheet test, `yafa-gui`: 88 + 12 ignored snapshot runs with 79 scenes, `yafa-os`: 23), zero Clippy warnings (`-D warnings`).
+**Automated Test Coverage (Current):** `230` offline workspace tests (`yafa-core`: 63, `yafa-sources`: 23 + 3 ignored live tests, `yafa-render`: 15 + 1 ignored contact-sheet test, `yafa-gui`: 105 + 15 ignored snapshot runs with 94 scenes, `yafa-os`: 24), zero Clippy warnings (`-D warnings`).
 
 ---
 
@@ -71,7 +71,7 @@ YafaFonts/
 │   └── _skipped/               # Items yafa could not fully import (never deleted)
 ├── library/
 │   └── <family-slug>/          # e.g., clash-display/, inter/, syne/
-│       ├── family.toml         # Source origin, direct source_url, license, normalized tags
+│       ├── family.toml         # Source origin, direct source_url, license, normalized tags, notes
 │       ├── LICENSE.txt         # Preserved license file(s)
 │       └── *.ttf / *.otf       # Clean desktop font files only
 └── yafa.toml                   # Declarative state: collections, tags, favorites, active fonts, disabled providers, prefs
@@ -85,7 +85,7 @@ YafaFonts/
 
 ### Disposable Cache (OS Cache Directory)
 Stored in `%LOCALAPPDATA%\yafa\` (Windows) / `~/.cache/yafa/` (Linux). Can be deleted without losing library data (only the `yafa.toml` backups are not rebuilt):
-- **`cache.db` (SQLite WAL + FTS5):** Fast local file index (`path`, `size`, `mtime`, `sha256`, parsed OpenType metadata), cached online provider catalogs, unified tag index, sync state (`ETag`/`Last-Modified`), and `pending_cleanup` queue. Also remembers size and time of each `family.toml` and system font file, so unchanged ones are not read again. Schema version 5; updating from 2 or 3 clears only the online catalog, updating from 4 clears nothing.
+- **`cache.db` (SQLite WAL + FTS5):** Fast local file index (`path`, `size`, `mtime`, `sha256`, parsed OpenType metadata), cached online provider catalogs, unified tag index, sync state (`ETag`/`Last-Modified`), and `pending_cleanup` queue. Also remembers size and time of each `family.toml` and system font file, so unchanged ones are not read again. Schema version 8; updating from 2 or 3 clears only the online catalog, updating from later versions clears nothing.
 - **`preview-cache/`:** Bounded LRU disk cache (default 200 MB, cache keys versioned `v3:{url}`) storing full Latin `.ttf`/`.otf` preview binaries fetched lazily as cards scroll into view. Validates desktop font magic bytes before writing, writes atomically via temp file + rename, and self-heals by evicting any corrupted entry if parsing fails.
 - **`state-backups/`:** The last 20 distinct versions of `yafa.toml` per library folder.
 

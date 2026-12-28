@@ -2,7 +2,10 @@
 
 use std::collections::BTreeSet;
 
+use yafa_core::FormatPreference;
 use yafa_sources::{DownloadProgress, FontSourceOffer};
+
+use crate::library::{Rebuild, RebuildReport};
 
 /// One font the user asked to install. Failed ones stay listed until retried or dismissed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +13,8 @@ pub struct InstallJob {
     pub slug: String,
     pub name: String,
     pub offer: FontSourceOffer,
+    /// Set if the font is installed already and gets other files.
+    pub rebuild: Option<Rebuild>,
     pub status: InstallStatus,
 }
 
@@ -40,6 +45,8 @@ pub struct InstallOutcome {
     pub conflicts: usize,
     pub activated: bool,
     pub activation_problem: Option<String>,
+    /// What happened to the files the font had before.
+    pub rebuilt: Option<(Rebuild, RebuildReport)>,
 }
 
 impl InstallJob {
@@ -98,9 +105,20 @@ impl InstallJob {
 }
 
 impl InstallOutcome {
+    /// Whether the user should not miss the [`Self::summary`].
+    pub fn needs_attention(&self) -> bool {
+        self.conflicts > 0
+            || self.activation_problem.is_some()
+            || self.rebuilt.as_ref().is_some_and(|(_, report)| {
+                report.not_removed.is_some() || !report.has_wanted_format
+            })
+    }
+
     /// One sentence for the status line. `family_name` looks up a library family by its slug.
     pub fn summary(&self, name: &str, slug: &str, family_name: impl Fn(&str) -> String) -> String {
-        let mut text = if self.installed_files > 0 {
+        let mut text = if let Some((rebuild, report)) = &self.rebuilt {
+            rebuild_summary(name, *rebuild, report)
+        } else if self.installed_files > 0 {
             let files = plural(self.installed_files, "file");
             if self.activated {
                 format!("Installed and activated {name} ({files}).")
@@ -129,6 +147,31 @@ impl InstallOutcome {
         }
         text
     }
+}
+
+fn rebuild_summary(name: &str, rebuild: Rebuild, report: &RebuildReport) -> String {
+    let kind = |format| match format {
+        FormatPreference::VariablePreferred => "a variable font",
+        FormatPreference::StaticPreferred => "static fonts",
+    };
+    let mut text = match rebuild {
+        _ if !report.has_wanted_format => format!(
+            "This source does not offer {name} as {}.",
+            kind(rebuild.format())
+        ),
+        Rebuild::Switch(format) => format!("{name} is installed as {} now.", kind(format)),
+        Rebuild::Again(_) if report.written == 0 => format!("{name} was up to date already."),
+        Rebuild::Again(_) => {
+            let files = plural(report.written, "file");
+            format!("Downloaded {name} again ({files}).")
+        }
+    };
+    if let Some((file, reason)) = &report.not_removed {
+        text.push_str(&format!(
+            " The old file {file} could not be moved to the Recycle Bin: {reason}"
+        ));
+    }
+    text
 }
 
 pub(crate) fn plural(count: usize, noun: &str) -> String {

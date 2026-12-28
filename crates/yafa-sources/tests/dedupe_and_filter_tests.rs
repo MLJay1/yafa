@@ -170,6 +170,7 @@ fn sets_local_status_badges_and_filters_commercial_safe_by_default() {
             axes: Vec::new(),
             updated_at: 0,
             scripts: Default::default(),
+            notes: None,
         },
         FamilySummary {
             slug: "library-font".to_string(),
@@ -186,6 +187,7 @@ fn sets_local_status_badges_and_filters_commercial_safe_by_default() {
             axes: Vec::new(),
             updated_at: 0,
             scripts: Default::default(),
+            notes: None,
         },
     ];
 

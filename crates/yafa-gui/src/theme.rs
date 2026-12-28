@@ -7,7 +7,7 @@
 use std::cell::Cell;
 
 use iced::overlay::menu;
-use iced::widget::{button, container, pick_list, scrollable, slider, text_input};
+use iced::widget::{button, container, pick_list, scrollable, slider, text_editor, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
 use yafa_core::{AppTheme, Appearance};
 
@@ -160,6 +160,32 @@ impl Palette {
         }
     }
 
+    /// The colors for previews with a text and a background of the user's choice.
+    pub fn of_two(text: Color, background: Color, contrast: f32) -> Self {
+        let between = |amount| mix(background, text, amount);
+        let signals = if background.relative_luminance() > 0.18 {
+            PAPER
+        } else {
+            OBSIDIAN
+        };
+        // How much of the text is needed for a readable result depends on the two colors.
+        let muted = (0..5)
+            .map(|step| between(0.65 + 0.23 * contrast + 0.05 * step as f32))
+            .find(|color| color.relative_contrast(background) >= 4.5);
+        Self {
+            bg_base: background,
+            bg_surface: between(0.03),
+            bg_elevated: between(0.1),
+            hairline: between(0.18 + 0.3 * contrast),
+            hairline_hover: between(0.85),
+            accent: text,
+            on_accent: background,
+            text_primary: text,
+            text_muted: muted.unwrap_or_else(|| between(0.9)),
+            ..signals
+        }
+    }
+
     /// The colors for previews. They can be as dark or light as the theme, or the opposite.
     pub fn of_canvas(appearance: Appearance, canvas: CanvasTheme) -> Self {
         let theme = match (canvas, appearance.theme.is_light()) {
@@ -172,6 +198,62 @@ impl Palette {
             ..appearance
         })
     }
+}
+
+/// How well text can be read, by the Web Content Accessibility Guidelines 2.1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Legibility {
+    Aaa,
+    Aa,
+    /// Only large text has enough contrast.
+    AaLarge,
+    Fail,
+}
+
+impl Legibility {
+    pub fn of(ratio: f32) -> Self {
+        match ratio {
+            7.0.. => Self::Aaa,
+            4.5.. => Self::Aa,
+            3.0.. => Self::AaLarge,
+            _ => Self::Fail,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aaa => "AAA",
+            Self::Aa => "AA",
+            Self::AaLarge => "AA Large",
+            Self::Fail => "Fail",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Aaa => "Easy to read in any size.",
+            Self::Aa => "Good to read in any size.",
+            Self::AaLarge => "Only good to read in large sizes.",
+            Self::Fail => "Hard to read.",
+        }
+    }
+
+    pub fn color(self) -> Color {
+        match self {
+            Self::Aaa | Self::Aa => active_green(),
+            Self::AaLarge => warn_amber(),
+            Self::Fail => danger_red(),
+        }
+    }
+}
+
+/// The contrast between two colors, such as `14.2:1 · AAA`.
+pub fn contrast_label(text: Color, background: Color) -> (String, Legibility) {
+    let ratio = text.relative_contrast(background);
+    let level = Legibility::of(ratio);
+    // Rounded down, so that 4.49 does not look like the 4.5 it falls short of.
+    let shown = (ratio * 10.0 + 0.001).floor() / 10.0;
+    (format!("{shown:.1}:1 · {}", level.label()), level)
 }
 
 thread_local! {
@@ -383,6 +465,24 @@ pub fn minimal_input_style(_: &Theme, status: text_input::Status) -> text_input:
     }
 }
 
+/// For text with several lines, like [`minimal_input_style`].
+pub fn minimal_editor_style(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let status = match status {
+        text_editor::Status::Active => text_input::Status::Active,
+        text_editor::Status::Hovered => text_input::Status::Hovered,
+        text_editor::Status::Focused { is_hovered } => text_input::Status::Focused { is_hovered },
+        text_editor::Status::Disabled => text_input::Status::Disabled,
+    };
+    let style = minimal_input_style(theme, status);
+    text_editor::Style {
+        background: style.background,
+        border: style.border,
+        placeholder: style.placeholder,
+        value: style.value,
+        selection: style.selection,
+    }
+}
+
 pub fn danger_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
     |_, status| button::Style {
         background: Some(Background::Color(
@@ -447,10 +547,18 @@ pub fn menu_style(_: &Theme) -> menu::Style {
 mod tests {
     use super::*;
 
+    fn look(theme: AppTheme, contrast: u8) -> Appearance {
+        Appearance {
+            theme,
+            contrast,
+            ..Appearance::default()
+        }
+    }
+
     fn palettes(contrast: u8) -> impl Iterator<Item = (AppTheme, Palette)> {
         AppTheme::ALL
             .into_iter()
-            .map(move |theme| (theme, Palette::of(Appearance { theme, contrast })))
+            .map(move |theme| (theme, Palette::of(look(theme, contrast))))
     }
 
     #[test]
@@ -492,10 +600,44 @@ mod tests {
         }
     }
 
+    /// Compared with the results of the contrast checker of WebAIM.
+    #[test]
+    fn contrast_is_measured_like_in_the_guidelines() {
+        let label = |text: u32, background: u32| {
+            let color = |rgb: u32| {
+                let [_, r, g, b] = rgb.to_be_bytes();
+                Color::from_rgb8(r, g, b)
+            };
+            contrast_label(color(text), color(background)).0
+        };
+        assert_eq!(label(0x000000, 0xFFFFFF), "21.0:1 · AAA");
+        assert_eq!(label(0xFFFFFF, 0x000000), "21.0:1 · AAA");
+        assert_eq!(label(0x595959, 0xFFFFFF), "7.0:1 · AAA");
+        assert_eq!(label(0x767676, 0xFFFFFF), "4.5:1 · AA");
+        // 4.48, which is not enough
+        assert_eq!(label(0x777777, 0xFFFFFF), "4.4:1 · AA Large");
+        assert_eq!(label(0x949494, 0xFFFFFF), "3.0:1 · AA Large");
+        assert_eq!(label(0xFF0000, 0x0000FF), "2.1:1 · Fail");
+        assert_eq!(label(0x123456, 0x123456), "1.0:1 · Fail");
+    }
+
+    #[test]
+    fn the_colors_of_the_user_are_used_as_they_are() {
+        let (text, background) = (color!(0x5A1327), color!(0xF6E7D8));
+        for contrast in [0.0, 1.0] {
+            let colors = Palette::of_two(text, background, contrast);
+            assert_eq!((colors.text_primary, colors.bg_base), (text, background));
+            let ratio = |color: Color| color.relative_contrast(background);
+            assert!(ratio(colors.text_muted) >= 4.5);
+            assert!(ratio(colors.text_muted) < ratio(text));
+            assert!(ratio(colors.warn_amber) >= 4.5);
+        }
+    }
+
     #[test]
     fn a_canvas_is_as_dark_as_its_name_in_every_theme() {
         for theme in AppTheme::ALL {
-            let appearance = Appearance { theme, contrast: 0 };
+            let appearance = look(theme, 0);
             let brightness = |canvas| {
                 Palette::of_canvas(appearance, canvas)
                     .bg_base

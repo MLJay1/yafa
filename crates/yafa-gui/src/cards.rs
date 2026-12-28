@@ -44,6 +44,16 @@ impl CardPool {
     }
 }
 
+/// Where an installed font comes from.
+pub(crate) fn source_name(family: &FamilySummary) -> String {
+    match family.source.as_deref() {
+        Some("system") => "System Fonts".to_string(),
+        Some("local-drop" | "inbox") => "Local Import".to_string(),
+        Some(id) => ProviderKind::from_id(id).display_name().to_string(),
+        None => "Local Library".to_string(),
+    }
+}
+
 impl AppState {
     fn with_custom_tags(&self, slug: &str, tags: &BTreeSet<String>) -> BTreeSet<String> {
         let custom = self.yafa_state.custom_tags.get(slug);
@@ -98,6 +108,7 @@ impl AppState {
             online_preview_url,
             source_name: active_offer.provider.display_name().to_string(),
             source_url: active_offer.homepage_url.clone(),
+            notes: None,
             primary_offer: Some(active_offer.clone()),
             alternative_sources: alts,
             source_view: NavView::BrowseOnline,
@@ -110,15 +121,6 @@ impl AppState {
 
     fn build_local_card(&self, fam: &FamilySummary, source_view: NavView) -> FontCardItem {
         let is_active = self.yafa_state.active.contains_key(&fam.slug);
-        let src_name = fam
-            .source
-            .as_deref()
-            .map(|id| match id {
-                "system" => "System Fonts".to_string(),
-                "local-drop" | "inbox" => "Local Import".to_string(),
-                id => ProviderKind::from_id(id).display_name().to_string(),
-            })
-            .unwrap_or_else(|| "Local Library".to_string());
         FontCardItem {
             id: format!("local:{}", fam.slug),
             slug: fam.slug.clone(),
@@ -142,8 +144,9 @@ impl AppState {
             online_preview_url: None,
             primary_offer: None,
             alternative_sources: Vec::new(),
-            source_name: src_name,
+            source_name: source_name(fam),
             source_url: fam.source_url.clone(),
+            notes: fam.notes.clone(),
             source_view,
             system_origin: None,
             popularity_score: None,
@@ -225,6 +228,7 @@ impl AppState {
                     alternative_sources: Vec::new(),
                     source_name: origin.label().to_string(),
                     source_url: None,
+                    notes: None,
                     source_view: NavView::System,
                     system_origin: Some(origin),
                     popularity_score: None,

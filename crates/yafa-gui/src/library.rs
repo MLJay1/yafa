@@ -7,12 +7,15 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yafa_core::{
-    CacheDb, CollisionPolicy, FamilyCollision, FontStyle, IndexedFontFile, IngestOptions,
+    ActiveSelection, CacheDb, CollisionPolicy, FamilyCollision, FamilyDetails, FamilyManifest,
+    FontBuild, FontStyle, FormatPreference, IndexedFontFile, IngestOptions, IngestReport,
     InstallFamily, LibraryIssue, LibraryProblem, ReconcileOptions, ReconcileReport, YafaPaths,
     YafaState, ingest_and_settle_source_with_woff2, ingest_with_options, latest_state_backup,
-    open_library_state, reconcile_library, record_state_backup, replace_library_state,
+    open_library_state, parse_font_file, reconcile_library, record_state_backup,
+    replace_library_state,
 };
 use yafa_os::{OsFontManager, sync_active_fonts};
+use yafa_sources::FontSourceOffer;
 
 use crate::edits::StateEdit;
 use crate::installs::plural;
@@ -351,6 +354,181 @@ pub fn import_dropped_paths(
     Ok(snap)
 }
 
+/// Saves what the user entered about a font in its `family.toml`.
+pub fn save_family_details(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    slug: &str,
+    details: FamilyDetails,
+) -> Result<LibrarySnapshot, String> {
+    let file = paths.family_manifest(slug);
+    let mut manifest =
+        FamilyManifest::load(&file).map_err(|err| format!("Not saved, because {err}"))?;
+    manifest.set_details(details);
+    manifest
+        .save(&file)
+        .map_err(|err| format!("The details could not be saved: {err}"))?;
+    let mut snap = load_library(paths, os, LoadOptions::again());
+    snap.notice = Some(format!("Saved the details of '{}'.", manifest.name));
+    Ok(snap)
+}
+
+/// Which files an installed font gets instead of its current ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rebuild {
+    /// The same styles in the other format.
+    Switch(FormatPreference),
+    /// The same files again, as the source has them now.
+    Again(FormatPreference),
+}
+
+impl Rebuild {
+    pub fn format(self) -> FormatPreference {
+        match self {
+            Self::Switch(format) | Self::Again(format) => format,
+        }
+    }
+}
+
+/// What a newly downloaded build of an installed font has changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RebuildReport {
+    /// Files that are new or have been overwritten.
+    pub written: usize,
+    /// Files of the old build that are in the recycle bin now.
+    pub removed: usize,
+    /// The first file of the old build that could not be removed, and why.
+    pub not_removed: Option<(String, String)>,
+    /// Whether there are fonts in the wanted format. Not every source has both.
+    pub has_wanted_format: bool,
+}
+
+/// Puts another build of an installed font in the place of its files: static ones instead of a
+/// variable font, the other way round, or the same again. Favorites, collections and tags stay,
+/// and so does a choice of single active files as far as the new build has them.
+///
+/// `add` files the new build in the library and overwrites files of the same name. After that,
+/// `trash` receives the old files that the new ones have a replacement for.
+pub fn rebuild_family(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    slug: &str,
+    rebuild: Rebuild,
+    add: impl FnOnce(&CacheDb) -> Result<IngestReport, String>,
+    mut trash: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(RebuildReport, LibrarySnapshot), String> {
+    let mut state =
+        open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+    let db = CacheDb::open(&paths.cache_db)
+        .map_err(|err| format!("The font index could not be opened: {err}"))?;
+    // The OS keeps the files of active fonts open, and open files can't be replaced.
+    if state.active.contains_key(slug)
+        && let Some(os) = os
+    {
+        let mut deactivated = state.clone();
+        deactivated.active.remove(slug);
+        let _ = sync_active_fonts(os, &paths, &db, &deactivated);
+    }
+
+    let added = match add(&db) {
+        Ok(added) => added,
+        Err(problem) => {
+            drop(db);
+            // Activates the font again.
+            load_library(paths, os, LoadOptions::again());
+            return Err(problem);
+        }
+    };
+    drop(db);
+
+    let mut report = RebuildReport {
+        written: added.installed_files.len(),
+        ..RebuildReport::default()
+    };
+    let is_new = |path: &Path| added.installed_files.iter().any(|new| new == path);
+    let files = font_builds(&paths.family_dir(slug));
+    let wants_variable = rebuild.format() == FormatPreference::VariablePreferred;
+    let is_switch = matches!(rebuild, Rebuild::Switch(_));
+    let is_wanted = |build: &FontBuild| build.is_variable() == wants_variable;
+    report.has_wanted_format = files.iter().any(|(_, build)| is_wanted(build));
+
+    let mut selection_changed = false;
+    for (old, old_build) in files.iter().filter(|(path, _)| !is_new(path)) {
+        let replacements: Vec<&Path> = files
+            .iter()
+            .filter(|(path, build)| {
+                path != old
+                    && (is_new(path) && build.is_same_style(old_build)
+                        || is_switch && is_wanted(build) && build.covers(old_build))
+            })
+            .map(|(path, _)| path.as_path())
+            .collect();
+        if replacements.is_empty() {
+            continue;
+        }
+        let name = file_name(old);
+        if let Err(reason) = trash(old) {
+            report.not_removed.get_or_insert((name, reason));
+            continue;
+        }
+        report.removed += 1;
+        if let Some(ActiveSelection::Files(active)) = state.active.get_mut(slug)
+            && active.remove(&name)
+        {
+            active.extend(replacements.into_iter().map(file_name));
+            selection_changed = true;
+        }
+    }
+    let saved = if selection_changed {
+        state.save(&paths.state_file)
+    } else {
+        Ok(())
+    };
+
+    let mut snap = load_library(paths, os, LoadOptions::again());
+    if let Err(err) = saved {
+        snap.issues.push(LibraryIssue::warning(
+            "yafa.toml",
+            format!("The active files of '{slug}' could not be updated: {err}"),
+        ));
+    }
+    Ok((report, snap))
+}
+
+/// Remembers that the files of a font come from another source now.
+pub(crate) fn set_family_source(paths: &YafaPaths, slug: &str, offer: &FontSourceOffer) {
+    let file = paths.family_manifest(slug);
+    if let Ok(mut manifest) = FamilyManifest::load(&file)
+        && manifest.source.as_deref() != Some(offer.provider.as_str())
+    {
+        manifest.source = Some(offer.provider.as_str().to_string());
+        if !manifest.details_edited && offer.homepage_url.is_some() {
+            manifest.source_url = offer.homepage_url.clone();
+        }
+        // Only the name of the source would be outdated.
+        let _ = manifest.save(&file);
+    }
+}
+
+/// The fonts in a folder that hold a single style or are variable.
+fn font_builds(folder: &Path) -> Vec<(PathBuf, FontBuild)> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| {
+            let path = entry.path();
+            match &parse_font_file(&path).ok()?[..] {
+                [font] => Some((path, FontBuild::of(font))),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
 /// Adds the files of a system font to the library. The originals stay as they are.
 ///
 /// The copy is not activated: the system font already works, and apps would list it twice.
@@ -587,15 +765,18 @@ fn reconcile_notice(report: &ReconcileReport) -> Option<String> {
 /// Fills the snapshot from the local index.
 fn read_index(snap: &mut LibrarySnapshot, db: &CacheDb) {
     let families = db.list_all_families().unwrap_or_default();
+    let slugs: Vec<&str> = families.iter().map(|family| family.slug.as_str()).collect();
+    snap.local_files_by_family = db.list_files_for_families(&slugs).unwrap_or_default();
     let mut previews = HashMap::new();
     for fam in &families {
-        if let Ok(files) = db.list_family_files(&fam.slug) {
-            if let Some(best) = preview_file(&files) {
-                previews.insert(fam.slug.clone(), snap.paths.library.join(&best.rel_path));
-            }
-            snap.local_files_by_family.insert(fam.slug.clone(), files);
+        if let Some(files) = snap.local_files_by_family.get(&fam.slug)
+            && let Some(best) = preview_file(files)
+        {
+            previews.insert(fam.slug.clone(), snap.paths.library.join(&best.rel_path));
         }
-        if let Some(name) = &fam.license_text_file
+        // It has to be in the folder of the font, whatever `family.toml` says.
+        if let Some(name) = fam.license_text_file.as_deref().map(Path::new)
+            && let Some(name) = name.file_name()
             && let Ok(text) = fs::read_to_string(snap.paths.family_dir(&fam.slug).join(name))
         {
             snap.license_texts.insert(fam.slug.clone(), text);
@@ -634,7 +815,7 @@ pub(crate) fn describe_age(saved_at_secs: i64) -> String {
 }
 
 impl LibrarySnapshot {
-    fn empty(paths: YafaPaths) -> Self {
+    pub fn empty(paths: YafaPaths) -> Self {
         Self {
             paths,
             state: YafaState::default(),

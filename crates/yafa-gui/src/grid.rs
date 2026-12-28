@@ -613,9 +613,10 @@ fn weight_slider<'a>(
     look: CardLook,
     width: f32,
 ) -> Option<Element<'a, Message>> {
-    let (min, current, max) = preview.weight_slider()?;
+    let axis = preview.weight_slider()?;
+    let range = axis.min..=axis.max;
     Some(
-        slider(min..=max, current, Message::CardPreviewWeightChanged)
+        slider(range, axis.value, Message::CardPreviewWeightChanged)
             .step(1.0_f32)
             .width(width)
             .style(slider_style_on(look.colors))

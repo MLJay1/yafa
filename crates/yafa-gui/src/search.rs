@@ -108,6 +108,7 @@ pub struct SearchTerms {
     slug: String,
     foundry: String,
     designer: String,
+    notes: String,
     /// Name, slug and the single words of all texts above.
     words: Vec<String>,
     tags: Vec<String>,
@@ -129,6 +130,8 @@ impl SearchTerms {
                     .map(str::to_owned),
             );
         }
+        // The user's notes: words of them are found, but without the typos of long texts.
+        let notes = normalize(&card.notes);
         words.sort_unstable();
         words.dedup();
 
@@ -142,6 +145,7 @@ impl SearchTerms {
             slug,
             foundry,
             designer,
+            notes,
             words,
             tags,
         }
@@ -169,6 +173,8 @@ impl SearchTerms {
             85
         } else if has_tag(phrase) || tag_alias(phrase).is_some_and(has_tag) {
             90
+        } else if self.notes.contains(phrase) {
+            40
         } else {
             0
         }
@@ -188,6 +194,9 @@ impl SearchTerms {
                     .map(move |tag| score_token_against_term(wanted, tag, false, fuzzy))
             });
         let best = by_word.chain(by_tag).max().unwrap_or(0);
+        if best < 40 && word.chars().count() >= 3 && self.notes.contains(word) {
+            return 40;
+        }
         if best == 0
             && fuzzy
             && word.chars().count() >= 3
@@ -337,6 +346,7 @@ mod tests {
             alternative_sources: Vec::new(),
             source_name: "Google Fonts".into(),
             source_url: None,
+            notes: None,
             source_view: NavView::BrowseOnline,
             system_origin: None,
             popularity_score: None,

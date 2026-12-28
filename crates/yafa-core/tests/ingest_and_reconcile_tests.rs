@@ -5,8 +5,8 @@ use std::fs;
 use common::{TestFontSpec, build_test_font, build_zip};
 use tempfile::TempDir;
 use yafa_core::{
-    CacheDb, CollisionPolicy, FamilyManifest, FontFormat, IngestNotice, IssueSeverity, LicenseKind,
-    YafaPaths, YafaState, ingest_and_settle_source, reconcile_startup,
+    CacheDb, CollisionPolicy, FamilyDetails, FamilyManifest, FontFormat, IngestNotice,
+    IssueSeverity, LicenseKind, YafaPaths, YafaState, ingest_and_settle_source, reconcile_startup,
 };
 
 fn test_paths(tmp: &TempDir) -> YafaPaths {
@@ -728,6 +728,7 @@ fn scripts_are_added_to_an_index_of_an_older_version() {
         .execute_batch(
             "ALTER TABLE local_families DROP COLUMN scripts_json;
              ALTER TABLE local_files DROP COLUMN scripts_json;
+             ALTER TABLE local_families DROP COLUMN notes;
              UPDATE local_families SET updated_at = 5;
              PRAGMA user_version = 6;",
         )
@@ -740,4 +741,43 @@ fn scripts_are_added_to_an_index_of_an_older_version() {
     // It is no new font, so its place in a list sorted by date stays the same.
     assert_eq!(upgraded.updated_at, 5);
     assert!(db.files_without_scripts().unwrap().is_empty());
+}
+
+#[test]
+fn edited_details_and_notes_survive_further_styles() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    let mut state = YafaState::default();
+    let mut add = |style: &str| {
+        let font = TestFontSpec::default()
+            .with_family("Kept Sans")
+            .with_subfamily(style)
+            .with_designer("From The File")
+            .with_license("SIL Open Font License, Version 1.1");
+        let file = paths.inbox.join(format!("KeptSans-{style}.ttf"));
+        common::write_settled(&file, &build_test_font(&font));
+        reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
+        db.list_all_families().unwrap().remove(0)
+    };
+    assert_eq!(add("Regular").designer.as_deref(), Some("From The File"));
+
+    let file = paths.family_manifest("kept-sans");
+    let mut manifest = FamilyManifest::load(&file).unwrap();
+    manifest.set_details(FamilyDetails {
+        foundry: Some("Studio".into()),
+        license: LicenseKind::PersonalOnly,
+        notes: Some("For the posters.".into()),
+        ..FamilyDetails::default()
+    });
+    manifest.save(&file).unwrap();
+
+    let family = add("Bold");
+    assert_eq!(family.style_count, 2);
+    assert_eq!(family.designer, None);
+    assert_eq!(family.foundry.as_deref(), Some("Studio"));
+    assert_eq!(family.license, LicenseKind::PersonalOnly);
+    assert_eq!(family.notes.as_deref(), Some("For the posters."));
+    assert_eq!(FamilyManifest::load(&file).unwrap(), manifest);
 }

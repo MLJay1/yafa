@@ -9,6 +9,7 @@ use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{IssueSeverity, LibraryProblem};
 use yafa_sources::ProviderKind;
 
+use crate::colors::{color_button, view_color_panel};
 use crate::compare::view_compare_modal;
 use crate::dialogs::{
     view_collection_bar, view_collision_modal, view_confirm_modal, view_drag_drop_overlay,
@@ -204,6 +205,10 @@ fn view_workspace<'a>(
 
     if state.show_settings {
         root_layers = root_layers.push(view_settings_modal(state));
+    }
+
+    if let Some(color_panel) = view_color_panel(state) {
+        root_layers = root_layers.push(color_panel);
     }
 
     if let Some(collision_modal) = view_collision_modal(state) {
@@ -513,9 +518,17 @@ fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
         return line
             .push(
                 column![
-                    text(format!("{} was not installed", job.name))
-                        .size(12)
-                        .color(warn_amber()),
+                    text(format!(
+                        "{} was not {}",
+                        job.name,
+                        if job.rebuild.is_some() {
+                            "changed"
+                        } else {
+                            "installed"
+                        }
+                    ))
+                    .size(12)
+                    .color(warn_amber()),
                     text(job.detail()).size(12).color(text_muted()),
                 ]
                 .spacing(2)
@@ -1129,9 +1142,17 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         .style(choice_btn_style(active))
     };
 
-    let canvas_label = match state.canvas_theme {
-        CanvasTheme::Dark => "◐ Dark",
-        CanvasTheme::Light => "◑ Light",
+    let (canvas_icon, canvas_name) = match state.canvas_theme {
+        _ if state.has_preview_colors() => ("⇄", "Swap"),
+        CanvasTheme::Dark => ("◐", "Dark"),
+        CanvasTheme::Light => ("◑", "Light"),
+    };
+    // Small windows need the space for the sample text.
+    let is_narrow = state.window_geometry.is_some_and(|w| w.width < 1040);
+    let (canvas_label, canvas_width) = if is_narrow {
+        (canvas_icon.to_string(), 30.0)
+    } else {
+        (format!("{canvas_icon} {canvas_name}"), 72.0)
     };
     let canvas_btn = button(
         container(
@@ -1145,7 +1166,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         .center_x(Length::Fill)
         .center_y(Length::Fill),
     )
-    .width(Length::Fixed(78.0))
+    .width(Length::Fixed(canvas_width))
     .height(Length::Fixed(28.0))
     .padding(0)
     .on_press(Message::ToggleCanvasTheme)
@@ -1153,7 +1174,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
 
     let reset_btn = button(
         container(
-            text("Reset All")
+            text("Reset")
                 .size(12)
                 .color(text_muted())
                 .wrapping(Wrapping::None),
@@ -1175,7 +1196,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             ]
             .spacing(4),
             row![compact_btn, col_btn(1), col_btn(2), col_btn(3)].spacing(4),
-            canvas_btn,
+            row![canvas_btn, color_button(state)].spacing(4),
             reset_btn,
         ]
         .spacing(8)

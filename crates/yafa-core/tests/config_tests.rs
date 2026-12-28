@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 
 use tempfile::TempDir;
 use yafa_core::{
-    ActiveSelection, AppConfig, AppTheme, Appearance, FamilyManifest, FormatPreference,
-    LicenseKind, WindowGeometry, YafaState,
+    ActiveSelection, AppConfig, AppIcon, AppTheme, Appearance, FamilyManifest, FormatPreference,
+    LicenseKind, WindowGeometry, YafaState, parse_hex_color,
 };
 
 #[test]
@@ -185,6 +185,10 @@ fn family_manifest_round_trip() {
         license: LicenseKind::ItfFree,
         license_text_file: Some("LICENSE.txt".to_string()),
         tags: BTreeSet::from(["display".to_string(), "modern".to_string()]),
+        notes: Some(
+            "Used for the \"Aurora\" posters.\nAsk before printing: 50 % black?".to_string(),
+        ),
+        details_edited: true,
     };
 
     manifest.save(&path).expect("save manifest");
@@ -399,6 +403,7 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
         appearance: Appearance {
             theme: AppTheme::Midnight,
             contrast: 45,
+            icon: AppIcon::Tile,
         },
     };
     cfg.save(&cfg_path).unwrap();
@@ -407,8 +412,32 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
     // From a newer version of yafa.
     let newer = std::fs::read_to_string(&cfg_path)
         .unwrap()
-        .replace("midnight", "aurora");
+        .replace("midnight", "aurora")
+        .replace("tile", "hologram");
     std::fs::write(&cfg_path, newer).unwrap();
     cfg.appearance.theme = AppTheme::Obsidian;
+    cfg.appearance.icon = AppIcon::Letter;
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
+}
+
+#[test]
+fn preview_colors_are_saved_as_text_and_an_invalid_one_is_left_out() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("yafa.toml");
+    let mut state = YafaState::default();
+    state.preferences.preview_fg = Some([0x1B, 0x2C, 0x3D, 255]);
+    state.save(&path).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(written.contains("#1B2C3D"), "{written}");
+    assert_eq!(
+        YafaState::load(&path).unwrap().preferences,
+        state.preferences
+    );
+
+    std::fs::write(&path, written.replace("#1B2C3D", "blue-ish")).unwrap();
+    assert_eq!(YafaState::load(&path).unwrap().preferences.preview_fg, None);
+
+    assert_eq!(parse_hex_color(" fa0 "), Some([0xFF, 0xAA, 0, 255]));
+    assert_eq!(parse_hex_color("#12345"), None);
+    assert_eq!(parse_hex_color("#ä2345"), None);
 }

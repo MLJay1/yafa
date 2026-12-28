@@ -5,19 +5,26 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use common::{TestFontSpec, build_test_font};
 use tempfile::TempDir;
 use yafa_core::{
-    CollisionPolicy, InstallFamily, LibraryProblem, LicenseKind, YafaPaths, YafaState,
+    ActiveSelection, CacheDb, CollisionPolicy, FamilyDetails, FormatPreference, IngestOptions,
+    IngestReport, InstallFamily, LibraryProblem, LicenseKind, YafaPaths, YafaState,
+    ingest_with_options,
 };
 use yafa_gui::{
-    AppEffect, AppState, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView, Recovery,
-    SyncScope, apply_message, copy_system_family, import_dropped_paths, load_library, read_library,
-    recover_library, resolve_collision, save_edits, uninstall_families,
+    AppEffect, AppState, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView, Rebuild,
+    Recovery, SyncScope, apply_message, copy_system_family, import_dropped_paths, load_library,
+    read_library, rebuild_family, recover_library, resolve_collision, save_edits,
+    save_family_details, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    Result, SystemFontOrigin,
+    SystemFontOrigin,
 };
+
+#[path = "../../yafa-core/tests/common/mod.rs"]
+mod common;
 
 #[derive(Default)]
 struct FakeOs(Mutex<BTreeSet<(String, String)>>);
@@ -34,7 +41,7 @@ impl FakeOs {
 }
 
 impl OsFontManager for FakeOs {
-    fn activate_fonts(&self, targets: &[ActivationTarget]) -> Result<ActivationReport> {
+    fn activate_fonts(&self, targets: &[ActivationTarget]) -> yafa_os::Result<ActivationReport> {
         let mut report = ActivationReport::default();
         for t in targets {
             let key = (t.family_slug.clone(), t.filename.clone());
@@ -43,13 +50,16 @@ impl OsFontManager for FakeOs {
         }
         Ok(report)
     }
-    fn deactivate_fonts(&self, targets: &[(String, String)]) -> Result<DeactivationReport> {
+    fn deactivate_fonts(
+        &self,
+        targets: &[(String, String)],
+    ) -> yafa_os::Result<DeactivationReport> {
         for key in targets {
             self.0.lock().unwrap().remove(key);
         }
         Ok(DeactivationReport::default())
     }
-    fn list_active_managed(&self) -> Result<Vec<ManagedActiveFont>> {
+    fn list_active_managed(&self) -> yafa_os::Result<Vec<ManagedActiveFont>> {
         let active = self.0.lock().unwrap();
         Ok(active
             .iter()
@@ -64,10 +74,10 @@ impl OsFontManager for FakeOs {
     fn is_up_to_date(&self, _: &ActivationTarget, _: &ManagedActiveFont) -> bool {
         true
     }
-    fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {
+    fn system_font_files(&self) -> yafa_os::Result<Vec<(PathBuf, SystemFontOrigin)>> {
         Ok(Vec::new())
     }
-    fn flush_os_cache(&self) -> Result<()> {
+    fn flush_os_cache(&self) -> yafa_os::Result<()> {
         Ok(())
     }
 }
@@ -678,4 +688,224 @@ fn importing_a_folder_finds_nested_fonts_and_says_when_there_are_none() {
     fs::create_dir_all(picked.path().join("a/b")).unwrap();
     fs::copy(fixture, picked.path().join("a/b/Source.otf")).unwrap();
     assert_eq!(import(), "Imported 1 font file.");
+}
+
+/// Installs Kept Sans in the wanted format, like a download would.
+fn add_kept_sans(
+    lab: &Lab,
+    db: &CacheDb,
+    files: &[(&str, TestFontSpec)],
+) -> Result<IngestReport, String> {
+    let download = TempDir::new().unwrap();
+    for (name, font) in files {
+        fs::write(download.path().join(name), build_test_font(font)).unwrap();
+    }
+    let known_fonts = db.known_font_paths(&lab.paths.library).unwrap();
+    let options = IngestOptions {
+        policy: CollisionPolicy::Overwrite,
+        source_label: Some("google_fonts"),
+        family: Some(InstallFamily {
+            slug: "kept-sans",
+            name: "Kept Sans",
+        }),
+        ..IngestOptions::default()
+    };
+    ingest_with_options(download.path(), &lab.paths, &known_fonts, &options)
+        .map_err(|err| err.to_string())
+}
+
+fn static_font(style: &str, weight: u16) -> TestFontSpec {
+    let font = TestFontSpec::default().with_family("Kept Sans");
+    font.with_subfamily(style).with_weight(weight)
+}
+
+fn variable_font() -> TestFontSpec {
+    static_font("Regular", 400).with_axis(b"wght", "Weight", 100.0, 400.0, 700.0)
+}
+
+fn font_files(lab: &Lab) -> Vec<String> {
+    let folder = fs::read_dir(lab.paths.family_dir("kept-sans")).unwrap();
+    let mut names: Vec<String> = folder
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".ttf"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn delete(file: &Path) -> Result<(), String> {
+    fs::remove_file(file).map_err(|err| err.to_string())
+}
+
+/// A library with a static Kept Sans, about which `yafa.toml` knows a lot.
+fn lab_with_kept_sans() -> Lab {
+    let lab = Lab::used();
+    let db = CacheDb::open(&lab.paths.cache_db).unwrap();
+    let fonts = [
+        ("Kept-Regular.ttf", static_font("Regular", 400)),
+        ("Kept-Bold.ttf", static_font("Bold", 700)),
+        ("Kept-Black.ttf", static_font("Black", 900)),
+    ];
+    add_kept_sans(&lab, &db, &fonts).unwrap();
+    drop(db);
+    let mut state = lab.saved_state();
+    state.set_favorite("kept-sans", true);
+    state.add_to_collection("Work", "kept-sans");
+    state.add_custom_tag("kept-sans", "client-a");
+    let active = ["Kept-Bold.ttf", "Kept-Black.ttf"].map(String::from);
+    let active = ActiveSelection::files(active);
+    state.active.insert("kept-sans".into(), active);
+    state.save(&lab.paths.state_file).unwrap();
+    let details = FamilyDetails {
+        designer: Some("Me".into()),
+        notes: Some("For the poster".into()),
+        ..FamilyDetails::default()
+    };
+    save_family_details(lab.paths.clone(), Some(&lab.os), "kept-sans", details).unwrap();
+    lab
+}
+
+#[test]
+fn switching_the_format_keeps_everything_known_about_a_font() {
+    let lab = lab_with_kept_sans();
+    let check = |snap: &LibrarySnapshot, active: &[&str]| {
+        let state = lab.saved_state();
+        assert_eq!(state, snap.state);
+        assert!(state.favorites.contains("kept-sans"));
+        assert!(state.collections["Work"].contains("kept-sans"));
+        assert!(state.custom_tags["kept-sans"].contains("client-a"));
+        let files = active.iter().map(|name| name.to_string());
+        assert_eq!(state.active["kept-sans"], ActiveSelection::files(files));
+        let family = snap.local_families.iter().find(|f| f.slug == "kept-sans");
+        let family = family.unwrap();
+        assert_eq!(family.notes.as_deref(), Some("For the poster"));
+        assert_eq!(family.designer.as_deref(), Some("Me"));
+        let is_active = |name: &&str| {
+            let key = ("kept-sans".to_string(), name.to_string());
+            lab.os.0.lock().unwrap().contains(&key)
+        };
+        assert!(active.iter().all(is_active));
+        let count = lab.os.active().iter().filter(|s| *s == "kept-sans").count();
+        assert_eq!(count, active.len());
+    };
+
+    // The variable font ends at 700, so Black is not included and stays.
+    let to_variable = Rebuild::Switch(FormatPreference::VariablePreferred);
+    let (report, snap) = rebuild_family(
+        lab.paths.clone(),
+        Some(&lab.os),
+        "kept-sans",
+        to_variable,
+        |db| {
+            // Files the OS has open could not be replaced.
+            assert!(!lab.os.active().contains(&"kept-sans".to_string()));
+            add_kept_sans(&lab, db, &[("Kept-VF.ttf", variable_font())])
+        },
+        delete,
+    )
+    .unwrap();
+    assert_eq!((report.written, report.removed), (1, 2));
+    assert!(report.has_wanted_format && report.not_removed.is_none());
+    assert_eq!(font_files(&lab), ["Kept-Black.ttf", "Kept-VF.ttf"]);
+    check(&snap, &["Kept-Black.ttf", "Kept-VF.ttf"]);
+
+    // And back again.
+    let to_static = Rebuild::Switch(FormatPreference::StaticPreferred);
+    let (report, snap) = rebuild_family(
+        lab.paths.clone(),
+        Some(&lab.os),
+        "kept-sans",
+        to_static,
+        |db| {
+            let fonts = [
+                ("Kept-Regular.ttf", static_font("Regular", 400)),
+                ("Kept-Bold.ttf", static_font("Bold", 700)),
+            ];
+            add_kept_sans(&lab, db, &fonts)
+        },
+        delete,
+    )
+    .unwrap();
+    assert_eq!((report.written, report.removed), (2, 1));
+    let all = ["Kept-Black.ttf", "Kept-Bold.ttf", "Kept-Regular.ttf"];
+    assert_eq!(font_files(&lab), all);
+    check(&snap, &all);
+}
+
+#[test]
+fn a_failed_format_switch_loses_no_file() {
+    let lab = lab_with_kept_sans();
+    let before = font_files(&lab);
+    let state = lab.saved_state();
+    let was_active = lab.os.active();
+    let switch = |add: &dyn Fn(&CacheDb) -> Result<IngestReport, String>, trash| {
+        let to_variable = Rebuild::Switch(FormatPreference::VariablePreferred);
+        let paths = lab.paths.clone();
+        rebuild_family(paths, Some(&lab.os), "kept-sans", to_variable, add, trash)
+    };
+    let in_use: fn(&Path) -> Result<(), String> = |_| Err("file is in use".into());
+
+    let problem = switch(&|_| Err("disk full".into()), in_use).unwrap_err();
+    assert_eq!(problem, "disk full");
+    assert_eq!(font_files(&lab), before);
+    assert_eq!(lab.saved_state(), state);
+    assert_eq!(lab.os.active(), was_active, "active again");
+
+    // The source only has static files, whatever its catalog says.
+    let regular = [("Kept-Regular.ttf", static_font("Regular", 400))];
+    let (report, _) = switch(&|db| add_kept_sans(&lab, db, &regular), in_use).unwrap();
+    assert!(!report.has_wanted_format);
+    assert_eq!((report.removed, report.not_removed), (0, None));
+    assert_eq!(font_files(&lab), before);
+
+    // Old files that can't be removed stay, and stay active.
+    let variable = [("Kept-VF.ttf", variable_font())];
+    let (report, snap) = switch(&|db| add_kept_sans(&lab, db, &variable), in_use).unwrap();
+    assert_eq!(report.removed, 0);
+    assert_eq!(report.not_removed.unwrap().1, "file is in use");
+    assert_eq!(font_files(&lab).len(), 4);
+    assert_eq!(snap.state, state);
+    assert_eq!(lab.os.active(), was_active);
+}
+
+#[test]
+fn details_are_saved_in_the_folder_of_the_font_and_survive_a_reload() {
+    let lab = Lab::used();
+    let details = FamilyDetails {
+        designer: Some("Łukasz Dziedzic".into()),
+        foundry: Some("tyPoland".into()),
+        license: LicenseKind::Ofl,
+        source_url: Some("https://www.latofonts.com".into()),
+        notes: Some("Two lines\nabout \"Lato\"".into()),
+    };
+    let save = |details| save_family_details(lab.paths.clone(), Some(&lab.os), "lato", details);
+    let saved = save(details.clone()).unwrap();
+    assert_eq!(
+        saved.notice.as_deref(),
+        Some("Saved the details of 'Lato'.")
+    );
+    let of_lato = |snap: &LibrarySnapshot| {
+        let lato = snap.local_families.iter().find(|f| f.slug == "lato");
+        let lato = lato.unwrap().clone();
+        FamilyDetails {
+            designer: lato.designer,
+            foundry: lato.foundry,
+            license: lato.license,
+            source_url: lato.source_url,
+            notes: lato.notes,
+        }
+    };
+    assert_eq!(of_lato(&saved), details);
+    // Even if the index is lost, everything is in `family.toml`.
+    fs::remove_file(&lab.paths.cache_db).unwrap();
+    assert_eq!(of_lato(&lab.load()), details);
+    // What was emptied stays empty.
+    save(FamilyDetails::default()).unwrap();
+    assert_eq!(of_lato(&lab.load()), FamilyDetails::default());
+
+    let manifest = lab.paths.family_manifest("lato");
+    fs::write(&manifest, "not = [valid").unwrap();
+    let problem = save(details).unwrap_err();
+    assert!(problem.starts_with("Not saved, because"), "{problem}");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), "not = [valid");
 }

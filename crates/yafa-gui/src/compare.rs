@@ -1,20 +1,26 @@
 //! Floating Side-by-Side Comparison and Heading/Body Pairing modal.
 
+use std::ops::RangeInclusive;
+
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, mouse_area, opaque, row, scrollable, slider, space, text, text_input,
 };
-use iced::{Alignment, Background, Element, Length};
+use iced::{Alignment, Background, Element, Length, Size};
 
 use yafa_core::PreviewAlignment;
 
-use crate::state::{AppState, CompareFontItem, Message};
+use crate::colors::wide_color_button;
+use crate::state::{AppState, CompareChange, CompareFontItem, Message};
 use crate::theme::{
     Palette, accent, accent_slider_style, bg_base, bg_surface, choice_btn_style, ghost_btn_style,
     hairline, hairline_border, hairline_hover, minimal_input_style, on_accent,
     slim_scrollbar_style, text_muted, text_primary,
 };
-use crate::widgets::{Picture, horizontal, modal, preview_note, specimen_image, truncate_label};
+use crate::widgets::{
+    Picture, horizontal, modal, preview_note, slider_reset, specimen_image, style_dropdown,
+    truncate_label,
+};
 
 pub fn view_compare_modal<'a>(
     state: &'a AppState,
@@ -140,7 +146,7 @@ pub fn view_compare_modal<'a>(
     )
     .padding(2)
     .width(Length::Fill)
-    .max_width(960.0)
+    .max_width(state.compare_panel_width() as f32)
     .max_height(740.0)
     .style(|_| container::Style {
         background: Some(Background::Color(bg_surface())),
@@ -165,6 +171,12 @@ fn view_side_by_side_layout<'a>(
         .width(Length::Fill)
         .style(minimal_input_style);
 
+    // Every preview has the height of the tallest one.
+    let heights = state.compare_items.iter().filter_map(|item| {
+        let picture = compare_handle(&item.card_id)?;
+        Some(picture.size.height)
+    });
+    let height = heights.fold(248.0, f32::max);
     let mut columns = row![].spacing(12).width(Length::Fill);
     for item in &state.compare_items {
         columns = columns.push(view_compare_column(
@@ -172,12 +184,129 @@ fn view_side_by_side_layout<'a>(
             item,
             compare_handle(&item.card_id),
             state.yafa_state.preferences.preview_alignment,
-            &state.compare_heading_text,
+            height,
             canvas,
         ));
     }
 
+    let text_row = row![text_row, wide_color_button(state)]
+        .spacing(10)
+        .align_y(Alignment::Center);
     column![text_row, columns].spacing(16).into()
+}
+
+fn change(
+    item: &CompareFontItem,
+    change: fn(f32) -> CompareChange,
+) -> impl Fn(f32) -> Message + Clone + use<> {
+    let card_id = item.card_id.clone();
+    move |value| Message::ChangeCompared {
+        card_id: card_id.clone(),
+        change: change(value),
+    }
+}
+
+const ROW_HEIGHT: f32 = 22.0;
+
+/// A slider with its value in front of it, and a button that brings back the initial one.
+fn view_slider<'a>(
+    label: String,
+    range: RangeInclusive<f32>,
+    step: f32,
+    value: f32,
+    initial: f32,
+    on_change: impl Fn(f32) -> Message + Clone + 'a,
+) -> Element<'a, Message> {
+    row![
+        text(label)
+            .size(11)
+            .color(text_muted())
+            .wrapping(Wrapping::None)
+            .width(Length::Fixed(70.0)),
+        slider(range, value, on_change.clone())
+            .step(step)
+            .width(Length::Fill)
+            .style(accent_slider_style),
+        slider_reset(value, initial, on_change),
+    ]
+    .spacing(6)
+    .height(Length::Fixed(ROW_HEIGHT))
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn view_size_slider<'a>(
+    item: &CompareFontItem,
+    range: RangeInclusive<f32>,
+    initial: f32,
+) -> Element<'a, Message> {
+    let label = format!("Size {:.0}px", item.size_px);
+    let on_change = change(item, CompareChange::Size);
+    view_slider(label, range, 1.0, item.size_px, initial, on_change)
+}
+
+fn view_spacing_slider<'a>(item: &CompareFontItem) -> Element<'a, Message> {
+    let spacing = item.letter_spacing_em;
+    let label = format!("Track {spacing:+.2}");
+    let on_change = change(item, CompareChange::LetterSpacing);
+    view_slider(label, -0.08..=0.25, 0.01, spacing, 0.0, on_change)
+}
+
+fn view_line_slider<'a>(item: &CompareFontItem) -> Element<'a, Message> {
+    let label = format!("Line {:.2}×", item.line_height);
+    let on_change = change(item, CompareChange::LineHeight);
+    let initial = CompareFontItem::DEFAULT_LINE_HEIGHT;
+    view_slider(label, 1.0..=2.2, 0.05, item.line_height, initial, on_change)
+}
+
+/// Only variable fonts have a weight to choose. If another font beside it is one, this leaves
+/// the same space.
+fn view_weight_slider<'a>(
+    item: &CompareFontItem,
+    keep_space: bool,
+) -> Option<Element<'a, Message>> {
+    let Some(axis) = item.weight_slider() else {
+        return keep_space.then(|| space().height(ROW_HEIGHT).into());
+    };
+    let label = format!("Weight {:.0}", axis.value);
+    let on_change = change(item, CompareChange::Weight);
+    let range = axis.min..=axis.max;
+    Some(view_slider(
+        label,
+        range,
+        1.0,
+        axis.value,
+        axis.initial,
+        on_change,
+    ))
+}
+
+fn view_style_choice<'a>(item: &CompareFontItem, width: f32) -> Element<'a, Message> {
+    const HEIGHT: f32 = 24.0;
+    match &item.styles[..] {
+        [] => space().height(HEIGHT).into(),
+        [only] => container(
+            text(truncate_label(&only.label, 28))
+                .size(11)
+                .color(text_muted())
+                .wrapping(Wrapping::None),
+        )
+        .center_y(Length::Fixed(HEIGHT))
+        .into(),
+        styles => {
+            let card_id = item.card_id.clone();
+            style_dropdown(
+                styles,
+                item.style_idx,
+                Size::new(width, HEIGHT),
+                text_primary(),
+                move |idx| Message::ChangeCompared {
+                    card_id: card_id.clone(),
+                    change: CompareChange::Style(idx),
+                },
+            )
+        }
+    }
 }
 
 fn view_compare_column<'a>(
@@ -185,15 +314,20 @@ fn view_compare_column<'a>(
     item: &'a CompareFontItem,
     handle: Option<&'a Picture>,
     alignment: PreviewAlignment,
-    sample: &'a str,
+    height: f32,
     canvas: Palette,
 ) -> Element<'a, Message> {
-    let card_id = item.card_id.clone();
+    let count = state.compare_items.len();
+    let sample = &state.compare_heading_text;
+    // Then the previews start at the same height in every column.
+    let mut items = state.compare_items.iter();
+    let has_weights = items.any(|item| item.weight_slider().is_some());
+    let initial_size = CompareFontItem::initial_size(false, 0);
     let specimen: Element<'a, Message> = if let Some(note) = preview_note(state, Some(&item.font)) {
         text(note).size(12).color(canvas.text_muted).into()
     } else if let Some(h) = handle {
         specimen_image(h, alignment)
-            .height(Length::Fixed(240.0))
+            .height(Length::Fixed(h.size.height))
             .into()
     } else {
         text(if sample.trim().is_empty() {
@@ -232,32 +366,23 @@ fn view_compare_column<'a>(
     ]
     .align_y(Alignment::Center);
 
-    let size_row = row![
-        text(format!("{:.0}px", item.size_px))
-            .size(11)
-            .color(text_muted())
-            .width(38),
-        slider(14.0_f32..=96.0_f32, item.size_px, move |v| {
-            Message::CompareItemSizeChanged {
-                card_id: card_id.clone(),
-                size_px: v,
-            }
-        })
-        .step(1.0_f32)
-        .width(Length::Fill)
-        .style(accent_slider_style),
+    let controls = column![
+        // As wide as the smallest window allows next to two others.
+        view_style_choice(item, if count > 2 { 214.0 } else { 300.0 }),
+        view_weight_slider(item, has_weights),
+        view_size_slider(item, 14.0..=96.0, initial_size),
+        view_spacing_slider(item),
     ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    .spacing(6);
 
     container(
         column![
             col_header,
-            size_row,
+            controls,
             container(specimen)
                 .width(Length::Fill)
-                .height(Length::Fixed(260.0))
-                .padding(16)
+                .height(Length::Fixed(height + 12.0))
+                .padding(6)
                 .align_x(horizontal(alignment))
                 .align_y(Alignment::Center)
                 .style(move |_| container::Style {
@@ -325,83 +450,58 @@ fn view_pairing_layout<'a>(
             .padding([8, 12])
             .width(Length::FillPortion(3))
             .style(minimal_input_style),
+        wide_color_button(state),
     ]
-    .spacing(10);
-
-    let h_id = heading_item.card_id.clone();
-    let b_id_size = body_item.card_id.clone();
-    let b_id_lh = body_item.card_id.clone();
-
-    let controls = row![
-        row![
-            text(format!(
-                "HEADING · {}",
-                truncate_label(&heading_item.name, 18)
-            ))
-            .size(10)
-            .color(accent())
-            .wrapping(Wrapping::None),
-            text(format!("{:.0}px", heading_item.size_px))
-                .size(11)
-                .color(text_muted())
-                .width(34),
-            slider(18.0_f32..=96.0_f32, heading_item.size_px, move |v| {
-                Message::CompareItemSizeChanged {
-                    card_id: h_id.clone(),
-                    size_px: v,
-                }
-            })
-            .step(1.0_f32)
-            .width(100)
-            .style(accent_slider_style),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        space::horizontal(),
-        row![
-            text(format!("BODY · {}", truncate_label(&body_item.name, 18)))
-                .size(10)
-                .color(text_primary())
-                .wrapping(Wrapping::None),
-            text(format!("{:.0}px", body_item.size_px))
-                .size(11)
-                .color(text_muted())
-                .width(34),
-            slider(12.0_f32..=40.0_f32, body_item.size_px, move |v| {
-                Message::CompareItemSizeChanged {
-                    card_id: b_id_size.clone(),
-                    size_px: v,
-                }
-            })
-            .step(1.0_f32)
-            .width(96)
-            .style(accent_slider_style),
-            text(format!("{:.2}×", body_item.line_height))
-                .size(11)
-                .color(text_muted())
-                .width(36),
-            slider(1.0_f32..=2.2_f32, body_item.line_height, move |v| {
-                Message::CompareItemLineHeightChanged {
-                    card_id: b_id_lh.clone(),
-                    line_height: v,
-                }
-            })
-            .step(0.05_f32)
-            .width(86)
-            .style(accent_slider_style),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(12)
+    .spacing(10)
     .align_y(Alignment::Center);
+
+    let has_weights = heading_item.weight_slider().is_some() || body_item.weight_slider().is_some();
+    let block = |role: &'static str, item: &'a CompareFontItem, idx: usize| {
+        let sizes = if idx == 0 { 18.0..=96.0 } else { 12.0..=40.0 };
+        let title = row![
+            text(role)
+                .size(10)
+                .color(text_muted())
+                .wrapping(Wrapping::None),
+            text(truncate_label(&item.name, 20))
+                .size(12)
+                .color(accent())
+                .wrapping(Wrapping::None),
+            space::horizontal(),
+            view_style_choice(item, 150.0),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let sliders = row![
+            column![
+                view_size_slider(item, sizes, CompareFontItem::initial_size(true, idx)),
+                view_weight_slider(item, has_weights),
+            ]
+            .spacing(4),
+            column![view_spacing_slider(item), view_line_slider(item)].spacing(4),
+        ]
+        .spacing(14);
+        container(column![title, sliders].spacing(8))
+            .width(Length::Fill)
+            .padding([10, 12])
+            .style(|_| container::Style {
+                background: Some(Background::Color(bg_base())),
+                border: hairline_border(hairline()),
+                ..Default::default()
+            })
+    };
+    let controls = row![
+        block("HEADING", heading_item, 0),
+        block("BODY", body_item, 1),
+    ]
+    .spacing(12);
 
     let heading_preview: Element<'a, Message> =
         if let Some(note) = preview_note(state, Some(&heading_item.font)) {
             text(note).size(12).color(canvas.text_muted).into()
         } else if let Some(h) = compare_handle(&heading_item.card_id) {
             specimen_image(h, alignment)
-                .height(Length::Fixed(108.0))
+                .height(Length::Fixed(h.size.height))
                 .into()
         } else {
             text(&state.compare_heading_text)
@@ -416,7 +516,7 @@ fn view_pairing_layout<'a>(
             text(note).size(12).color(canvas.text_muted).into()
         } else if let Some(h) = compare_handle(&body_item.card_id) {
             specimen_image(h, alignment)
-                .height(Length::Fixed(210.0))
+                .height(Length::Fixed(h.size.height))
                 .into()
         } else {
             text(&state.compare_body_text)
@@ -426,12 +526,18 @@ fn view_pairing_layout<'a>(
                 .into()
         };
 
+    // It only grows for texts that need more space.
+    let texts = [heading_item, body_item].map(|item| {
+        let picture = compare_handle(&item.card_id);
+        picture.map_or(0.0, |picture| picture.size.height)
+    });
     let artboard = container(
         column![heading_preview, body_preview]
             .spacing(18)
             .width(Length::Fill),
     )
     .width(Length::Fill)
+    .height(Length::Fixed(texts.iter().sum::<f32>().max(318.0) + 74.0))
     .padding(28)
     .style(move |_| container::Style {
         background: Some(Background::Color(canvas.bg_base)),

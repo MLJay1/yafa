@@ -1,15 +1,19 @@
 //! The settings window.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, opaque, row, slider, space, text};
+use iced::widget::{
+    button, column, container, image, mouse_area, opaque, row, slider, space, text,
+};
 use iced::{Alignment, Background, Element, Length};
-use yafa_core::{AppTheme, Appearance, FormatPreference, NerdFontVariant, PreviewAlignment};
+use yafa_core::{
+    AppIcon, AppTheme, Appearance, FormatPreference, NerdFontVariant, PreviewAlignment,
+};
 use yafa_sources::{ALL_PROVIDERS, ProviderTagSupport};
 
 use crate::library::describe_age;
 use crate::state::{AppState, Message};
 use crate::theme::{
-    Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base,
+    Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_elevated,
     choice_btn_style, ghost_btn_style, hairline, hairline_border, on_accent, text_muted,
     text_primary, warn_amber,
 };
@@ -67,6 +71,7 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         text("APPEARANCE").size(11).color(text_muted()),
         view_theme_setting(state.appearance),
         view_contrast_setting(state.appearance),
+        view_icon_setting(state.appearance.icon),
         space::vertical().height(4),
         text("PREVIEWS").size(11).color(text_muted()),
         setting_box(
@@ -407,6 +412,57 @@ fn view_theme_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
             row(tiles).spacing(6),
         ]
         .spacing(10),
+    )
+}
+
+/// The icons side by side, in the size a taskbar shows them on a sharp display.
+fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
+    const SIZE: f32 = 48.0;
+    let tiles = AppIcon::ALL.map(|icon| {
+        let is_chosen = icon == chosen;
+        let picture =
+            crate::icon::picture(icon).map(|picture| image(picture).width(SIZE).height(SIZE));
+        let label = text(icon.label())
+            .size(11)
+            .color(if is_chosen {
+                on_accent()
+            } else {
+                text_primary()
+            })
+            .wrapping(Wrapping::None);
+        let sample = container(column![].push(picture))
+            .center_x(Length::Fill)
+            .center_y(Length::Fixed(SIZE + 16.0))
+            .style(|_| container::Style {
+                background: Some(Background::Color(bg_elevated())),
+                border: hairline_border(hairline()),
+                ..Default::default()
+            });
+        button(
+            column![sample, label]
+                .spacing(6)
+                .align_x(Alignment::Center)
+                .width(Length::Fill),
+        )
+        .width(Length::Fixed(110.0))
+        .padding([5, 5])
+        .on_press(Message::SetIcon(icon))
+        .style(choice_btn_style(is_chosen))
+        .into()
+    });
+    outlined(
+        row![
+            column![
+                text("App icon").size(14).color(text_primary()),
+                text("For the title bar and the taskbar while yafa is open. The program file and pinned shortcuts keep their icon.")
+                    .size(11)
+                    .color(text_muted()),
+            ]
+            .spacing(6)
+            .width(Length::Fill),
+            row(tiles).spacing(6),
+        ]
+        .spacing(16),
     )
 }
 

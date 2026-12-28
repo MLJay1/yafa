@@ -8,13 +8,12 @@ use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 use zip::ZipArchive;
 
+use crate::builds::FontBuild;
 use crate::config::FamilyManifest;
 use crate::error::{Result, YafaError};
 use crate::fsutil::write_atomic;
 use crate::metadata::parse_font_bytes;
-use crate::model::{
-    FontFormat, FontStyle, FormatPreference, LicenseKind, ParsedFontMetadata, StyleDedupeKey,
-};
+use crate::model::{FontFormat, FormatPreference, LicenseKind, ParsedFontMetadata, StyleDedupeKey};
 use crate::paths::YafaPaths;
 
 /// Maximum uncompressed size allowed for a single font entry read from a ZIP (64 MiB).
@@ -534,10 +533,11 @@ pub fn ingest_with_options(
             };
             if let Some(url) = source_url
                 && !url.trim().is_empty()
+                && !manifest.details_edited
             {
                 manifest.source_url = Some(url.to_string());
             }
-            if manifest.license == LicenseKind::Unknown {
+            if manifest.license == LicenseKind::Unknown && !manifest.details_edited {
                 manifest.license = options.fallback_license;
             }
             // Ensure slug matches directory name even if an existing manifest was edited.
@@ -1057,54 +1057,20 @@ fn drop_web_builds(fonts: &mut Vec<CandidateFont>) {
     }
 }
 
-/// Drops static files covered by a variable build, or the other way round. Files only count as
-/// covered by the same family in the same slope (and weight range for variable fonts), so nothing
-/// disappears without a replacement.
+/// Drops static files covered by a variable build, or the other way round. See
+/// [`FontBuild::covers`]: nothing disappears without a replacement.
 fn keep_preferred_builds(fonts: &mut Vec<CandidateFont>, preference: FormatPreference) {
-    let style_group = |font: &CandidateFont| {
-        // Foundries often name the variable build "Clash Display Variable" or "Inter VF".
-        let family = font
-            .dedupe_key
-            .family_slug
-            .split('-')
-            .filter(|word| !matches!(*word, "variable" | "vf" | "var"))
-            .collect::<Vec<_>>()
-            .join("-");
-        (family, font.metadata.style != FontStyle::Normal)
-    };
-    let prefer_variable = preference == FormatPreference::VariablePreferred;
-    if prefer_variable {
-        let mut var_coverage: HashMap<(String, bool), Vec<(f32, f32)>> = HashMap::new();
-        for font in fonts.iter().filter(|f| f.metadata.is_variable) {
-            let range = font
-                .metadata
-                .axes
-                .iter()
-                .find(|a| a.tag == "wght")
-                .map(|a| (a.min_value, a.max_value))
-                .unwrap_or((font.metadata.weight as f32, font.metadata.weight as f32));
-            var_coverage
-                .entry(style_group(font))
-                .or_default()
-                .push(range);
-        }
-        fonts.retain(|font| {
-            if font.metadata.is_variable {
-                return true;
-            }
-            let w = font.metadata.weight as f32;
-            !var_coverage
-                .get(&style_group(font))
-                .is_some_and(|ranges| ranges.iter().any(|&(min, max)| w >= min && w <= max))
-        });
-    } else {
-        let covered: HashSet<_> = fonts
-            .iter()
-            .filter(|font| !font.metadata.is_variable)
-            .map(style_group)
-            .collect();
-        fonts.retain(|font| !font.metadata.is_variable || !covered.contains(&style_group(font)));
-    }
+    let wants_variable = preference == FormatPreference::VariablePreferred;
+    let preferred: Vec<FontBuild> = fonts
+        .iter()
+        .filter(|font| font.metadata.is_variable == wants_variable)
+        .map(|font| FontBuild::of(&font.metadata))
+        .collect();
+    fonts.retain(|font| {
+        let build = FontBuild::of(&font.metadata);
+        font.metadata.is_variable == wants_variable
+            || !preferred.iter().any(|better| better.covers(&build))
+    });
 }
 
 fn select_best_license(licenses: &[CandidateLicense]) -> Option<&CandidateLicense> {

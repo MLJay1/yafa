@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use bytes::Bytes;
 use iced::Size;
+use iced::widget::text_editor;
 use yafa_core::{
-    AppTheme, AxisInfo, FamilyCollision, FamilySummary, IndexedFontFile, LibraryIssue,
-    LibraryProblem, LicenseKind, PreviewAlignment, YafaPaths, YafaState,
+    AppTheme, AxisInfo, FamilyCollision, FamilyDetails, FamilySummary, IndexedFontFile,
+    LibraryIssue, LibraryProblem, LicenseKind, PreviewAlignment, YafaPaths, YafaState,
 };
 use yafa_os::SystemFontOrigin;
 use yafa_render::{CharsetGroup, FontInspection, NamedInstanceInfo, TextAlign, TextCoverage};
@@ -239,6 +240,56 @@ pub(super) fn default_style_index(styles: &[PreviewStyleOption]) -> usize {
         .map_or(0, |(idx, _)| idx)
 }
 
+/// Where the style that was chosen in `old` is in `new`, after the files of a font have changed.
+/// A style that is gone is replaced by the most similar one.
+pub(super) fn same_style_index(
+    old: Option<&PreviewStyleOption>,
+    new: &[PreviewStyleOption],
+) -> usize {
+    let Some(old) = old else {
+        return default_style_index(new);
+    };
+    let difference = |style: &PreviewStyleOption| {
+        (
+            style.is_italic != old.is_italic,
+            style.label != old.label,
+            !style.is_variable,
+            style.weight.abs_diff(old.weight),
+        )
+    };
+    let by_difference = new.iter().enumerate().min_by_key(|(_, s)| difference(s));
+    by_difference.map_or(0, |(idx, _)| idx)
+}
+
+/// The weights of a variable font, for a slider.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeightAxis {
+    pub min: f32,
+    pub max: f32,
+    pub initial: f32,
+    pub value: f32,
+}
+
+impl WeightAxis {
+    pub(super) fn of(axes: &[AxisInfo]) -> Option<Self> {
+        let axis = axes.iter().find(|axis| axis.tag == "wght")?;
+        Some(Self {
+            min: axis.min_value,
+            max: if axis.max_value <= axis.min_value {
+                axis.min_value + 1.0
+            } else {
+                axis.max_value
+            },
+            initial: axis.default_value,
+            value: axis.default_value,
+        })
+    }
+
+    pub(super) fn set(&mut self, value: f32) {
+        self.value = value.clamp(self.min, self.max);
+    }
+}
+
 /// Styles of an installed family, one per file.
 pub(super) fn local_style_options(
     files: &[IndexedFontFile],
@@ -299,9 +350,7 @@ pub struct CardPreviewState {
     pub text: String,
     pub styles: Vec<PreviewStyleOption>,
     pub style_idx: usize,
-    /// `(min, current, max)` for the primary `wght` variable axis when present.
-    pub weight_axis: Option<(f32, f32, f32)>,
-    pub weight_default: f32,
+    pub weight_axis: Option<WeightAxis>,
     pub default_local_path: Option<PathBuf>,
     pub default_local_face_index: u32,
     pub default_online_url: Option<String>,
@@ -341,18 +390,18 @@ impl CardPreviewState {
             })
     }
 
-    /// `(min, current, max)` for the weight slider; only a variable font reacts to it.
-    pub fn weight_slider(&self) -> Option<(f32, f32, f32)> {
+    /// Only a variable font reacts to it.
+    pub fn weight_slider(&self) -> Option<WeightAxis> {
         self.weight_axis
             .filter(|_| self.active_style().is_some_and(|s| s.is_variable))
     }
 
     pub fn variations(&self) -> Vec<(String, f32)> {
-        if let Some((_, cur, _)) = self.weight_slider() {
-            vec![("wght".to_string(), cur)]
-        } else {
-            Vec::new()
-        }
+        let weight = self.weight_slider();
+        weight
+            .map(|w| ("wght".to_string(), w.value))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -381,6 +430,8 @@ pub struct FontCardItem {
     pub alternative_sources: Vec<FontSourceOffer>,
     pub source_name: String,
     pub source_url: Option<String>,
+    /// What the user wrote about an installed font.
+    pub notes: Option<String>,
     pub source_view: NavView,
     pub system_origin: Option<SystemFontOrigin>,
     pub popularity_score: Option<f64>,
@@ -406,6 +457,9 @@ pub struct CompareFontItem {
     pub name: String,
     pub source_name: String,
     pub font: PreviewFont,
+    pub styles: Vec<PreviewStyleOption>,
+    pub style_idx: usize,
+    pub weight_axis: Option<WeightAxis>,
     pub size_px: f32,
     pub letter_spacing_em: f32,
     pub line_height: f32,
@@ -421,19 +475,92 @@ pub(super) fn style_label(name: &str, is_variable: bool) -> String {
 }
 
 impl CompareFontItem {
+    pub const DEFAULT_LINE_HEIGHT: f32 = 1.45;
+
     /// `None` if there is nothing to preview the font with.
-    pub(crate) fn of(card: &FontCardItem, size_px: f32) -> Option<Self> {
-        card.font().map(|font| Self {
+    pub(crate) fn of(
+        card: &FontCardItem,
+        styles: Vec<PreviewStyleOption>,
+        size_px: f32,
+    ) -> Option<Self> {
+        let style_idx = default_style_index(&styles);
+        let font = styles.get(style_idx).and_then(PreviewStyleOption::font);
+        Some(Self {
             card_id: card.id.clone(),
             slug: card.slug.clone(),
             name: card.name.clone(),
             source_name: card.source_name.clone(),
-            font,
+            font: font.or_else(|| card.font())?,
+            styles,
+            style_idx,
+            weight_axis: WeightAxis::of(&card.axes),
             size_px,
             letter_spacing_em: 0.0,
-            line_height: 1.45,
+            line_height: Self::DEFAULT_LINE_HEIGHT,
             bitmap: None,
         })
+    }
+
+    /// Pins a font the way it is shown in the overview.
+    pub(super) fn of_overview(drawer: &DrawerState, size_px: f32) -> Option<Self> {
+        let mut weight_axis = WeightAxis::of(&drawer.axes);
+        if let (Some(axis), Some(value)) = (&mut weight_axis, drawer.axis_values.get("wght")) {
+            axis.set(*value);
+        }
+        Some(Self {
+            card_id: format!("drawer:{}", drawer.slug),
+            slug: drawer.slug.clone(),
+            name: drawer.name.clone(),
+            source_name: drawer.source_name.clone(),
+            font: drawer.font()?,
+            styles: drawer.styles.clone(),
+            style_idx: drawer.selected_style_idx,
+            weight_axis,
+            size_px,
+            letter_spacing_em: 0.0,
+            line_height: Self::DEFAULT_LINE_HEIGHT,
+            bitmap: None,
+        })
+    }
+
+    /// The old image stays until there is one of the new style.
+    pub(super) fn select_style(&mut self, idx: usize) {
+        if let Some(font) = self.styles.get(idx).and_then(PreviewStyleOption::font) {
+            self.style_idx = idx;
+            self.font = font;
+        }
+    }
+
+    /// Takes over the new files of a font, and stays with the chosen style if there still is one.
+    pub(super) fn replace_styles(&mut self, styles: Vec<PreviewStyleOption>, axes: &[AxisInfo]) {
+        let mut chosen = self.styles.get(self.style_idx).cloned();
+        // Between a variable font and static ones, the weight is what stays the same.
+        if let (Some(chosen), Some(axis)) = (&mut chosen, self.weight_slider()) {
+            chosen.weight = axis.value as u16;
+        }
+        let idx = same_style_index(chosen.as_ref(), &styles);
+        self.weight_axis = WeightAxis::of(axes);
+        if let (Some(axis), Some(chosen)) = (&mut self.weight_axis, chosen) {
+            axis.set(f32::from(chosen.weight));
+        }
+        self.styles = styles;
+        self.bitmap = None;
+        self.select_style(idx);
+    }
+
+    /// Only a variable font reacts to it.
+    pub fn weight_slider(&self) -> Option<WeightAxis> {
+        let style = self.styles.get(self.style_idx);
+        self.weight_axis
+            .filter(|_| style.is_some_and(|style| style.is_variable))
+    }
+
+    pub fn variations(&self) -> Vec<(String, f32)> {
+        let weight = self.weight_slider();
+        weight
+            .map(|w| ("wght".to_string(), w.value))
+            .into_iter()
+            .collect()
     }
 
     /// Side by side, all fonts have the same size. As a pair, the first is for headings.
@@ -486,6 +613,96 @@ pub struct GlyphTile {
     pub bitmap: SpecimenBitmap,
 }
 
+/// The details of an installed font while the user edits them.
+#[derive(Debug, Clone)]
+pub struct DetailsEditor {
+    pub designer: String,
+    pub foundry: String,
+    pub license: LicenseKind,
+    pub source_url: String,
+    pub notes: text_editor::Content,
+    /// They are being written to `family.toml`.
+    pub is_saving: bool,
+    before: FamilyDetails,
+}
+
+/// A field of the [`DetailsEditor`] with a single line of text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailsField {
+    Designer,
+    Foundry,
+    SourceUrl,
+}
+
+impl DetailsEditor {
+    pub(super) fn new(details: FamilyDetails) -> Self {
+        let notes = details.notes.unwrap_or_default();
+        let mut editor = Self {
+            designer: details.designer.unwrap_or_default(),
+            foundry: details.foundry.unwrap_or_default(),
+            license: details.license,
+            source_url: details.source_url.unwrap_or_default(),
+            notes: text_editor::Content::with_text(&notes),
+            is_saving: false,
+            before: FamilyDetails::default(),
+        };
+        editor.before = editor.details();
+        editor
+    }
+
+    pub(super) fn field(&mut self, field: DetailsField) -> &mut String {
+        match field {
+            DetailsField::Designer => &mut self.designer,
+            DetailsField::Foundry => &mut self.foundry,
+            DetailsField::SourceUrl => &mut self.source_url,
+        }
+    }
+
+    /// What was entered. Empty fields are left out.
+    pub fn details(&self) -> FamilyDetails {
+        let filled = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
+        FamilyDetails {
+            designer: filled(&self.designer),
+            foundry: filled(&self.foundry),
+            license: self.license,
+            source_url: filled(&self.source_url).map(|url| {
+                if url.contains("://") {
+                    url
+                } else {
+                    format!("https://{url}")
+                }
+            }),
+            notes: filled(&self.notes.text().replace("\r\n", "\n")),
+        }
+    }
+
+    pub fn is_changed(&self) -> bool {
+        self.details() != self.before
+    }
+}
+
+impl PartialEq for DetailsEditor {
+    fn eq(&self, other: &Self) -> bool {
+        self.details() == other.details()
+            && self.before == other.before
+            && self.is_saving == other.is_saving
+    }
+}
+
+/// The text fields of the panel with the preview colors.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ColorPanel {
+    pub text: String,
+    pub background: String,
+}
+
+/// One of the two colors of a preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewInk {
+    Text,
+    Background,
+}
+
 /// Floating Font Overview modal state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawerState {
@@ -498,8 +715,11 @@ pub struct DrawerState {
     pub source_view: NavView,
     pub system_origin: Option<SystemFontOrigin>,
     pub license: LicenseKind,
+    pub notes: Option<String>,
     pub tags: BTreeSet<String>,
     pub is_installed: bool,
+    /// Open while the user edits the details above.
+    pub editor: Option<DetailsEditor>,
     pub modal_text: String,
     pub modal_size_px: f32,
     /// The size headlines are shown in at first.
@@ -518,6 +738,8 @@ pub struct DrawerState {
     pub local_face_index: u32,
     pub online_preview_url: Option<String>,
     pub selected_source_idx: usize,
+    /// The user wants to see another source than the one the font was installed from.
+    pub has_chosen_source: bool,
     pub offers: Vec<FontSourceOffer>,
     pub license_text: Option<String>,
     pub custom_tag_input: String,

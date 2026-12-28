@@ -5134,6 +5134,7 @@ dependencies = [
  "yafa-os",
  "yafa-render",
  "yafa-sources",
+ "zip",
 ]
 
 [[package]]

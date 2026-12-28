@@ -962,6 +962,7 @@ fn placeholder_record(file: &IndexedFontFile, face: &ParsedFontMetadata) -> Fami
         source_url: face.license_url.clone(),
         license: LicenseKind::Unknown,
         license_text_file: None,
+        notes: None,
         is_variable: face.is_variable,
         style_count: 1,
         tags: BTreeSet::new(),
@@ -1005,6 +1006,8 @@ fn refresh_family_record(
                 foundry: detail.family.foundry,
                 license: detail.family.license,
                 license_text_file: detail.family.license_text_file,
+                notes: detail.family.notes,
+                details_edited: false,
                 tags: detail.family.tags,
             })
         }
@@ -1048,6 +1051,7 @@ fn refresh_family_record(
             .map(|m| m.license)
             .unwrap_or(LicenseKind::Unknown),
         license_text_file: manifest.as_ref().and_then(|m| m.license_text_file.clone()),
+        notes: manifest.as_ref().and_then(|m| m.notes.clone()),
         is_variable,
         style_count: files.len(),
         tags,

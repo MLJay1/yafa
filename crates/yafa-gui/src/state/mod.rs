@@ -29,16 +29,19 @@ use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
 use crate::selection::{ConfirmAction, SelectionSummary};
 use model::{
-    default_style_index, local_style_options, online_style_options, style_label, to_render_align,
+    default_style_index, local_style_options, online_style_options, same_style_index, style_label,
+    to_render_align,
 };
 
+pub use compare::CompareChange;
 pub use message::{AppEffect, Message};
 pub use model::{
-    CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult, CompareFontItem, DrawerState,
-    FontCardItem, GLYPHS_PER_PAGE, GlyphTile, LibrarySnapshot, LoadStatus, NavView, OverviewMode,
-    PendingCollision, PreviewFont, PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset,
-    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction,
-    WATERFALL_SIZES_PX, code_point, default_sort_for_view,
+    CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult, ColorPanel, CompareFontItem,
+    DetailsEditor, DetailsField, DrawerState, FontCardItem, GLYPHS_PER_PAGE, GlyphTile,
+    LibrarySnapshot, LoadStatus, NavView, OverviewMode, PendingCollision, PreviewFont, PreviewInk,
+    PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset, Screen, SortOrder,
+    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction, WATERFALL_SIZES_PX,
+    WeightAxis, code_point, default_sort_for_view,
 };
 pub use reducer::apply_message;
 
@@ -102,6 +105,8 @@ pub struct AppState {
     /// The look of the window on this computer.
     pub appearance: Appearance,
     pub canvas_theme: CanvasTheme,
+    /// Open while the user chooses colors for previews.
+    pub color_panel: Option<ColorPanel>,
     pub sort_order: SortOrder,
     /// Whether the user manually selected a sort order (otherwise local/system default to A–Z
     /// and Browse Online defaults to Popular).
@@ -228,6 +233,7 @@ impl AppState {
             font_size_px: DEFAULT_FONT_SIZE_PX,
             appearance: Appearance::default(),
             canvas_theme: CanvasTheme::Dark,
+            color_panel: None,
             sort_order: SortOrder::Alphabetical,
             sort_order_custom: false,
             random_seed: 0x9E37_79B9_7F4A_7C15,

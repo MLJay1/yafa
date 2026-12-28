@@ -27,6 +27,7 @@ fn local(slug: &str) -> FamilySummary {
         axes: Vec::new(),
         updated_at: 0,
         scripts: Default::default(),
+        notes: None,
     }
 }
 

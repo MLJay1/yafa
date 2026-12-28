@@ -3,24 +3,12 @@
 
 use iced::{Point, Size, window};
 use yafa_core::{AppConfig, default_config_file};
-use yafa_gui::YafaApp;
-
-/// For the title bar and the taskbar. The file itself gets its icon in `build.rs`.
-fn window_icon() -> Option<window::Icon> {
-    let image = include_bytes!("../../../assets/icon/window.png");
-    let mut reader = png::Decoder::new(std::io::Cursor::new(image))
-        .read_info()
-        .ok()?;
-    let mut rgba = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut rgba).ok()?;
-    window::icon::from_rgba(rgba, info.width, info.height).ok()
-}
+use yafa_gui::{YafaApp, window_icon};
 
 fn main() -> iced::Result {
     let mut settings = window::Settings {
         size: Size::new(1320.0, 860.0),
         min_size: Some(Size::new(900.0, 600.0)),
-        icon: window_icon(),
         ..window::Settings::default()
     };
 
@@ -30,10 +18,12 @@ fn main() -> iced::Result {
         settings.platform_specific.application_id = "yafa".to_string();
     }
 
-    if let Ok(cfg_path) = default_config_file()
-        && let Ok(cfg) = AppConfig::load(&cfg_path)
-        && let Some(geom) = cfg.window
-    {
+    let config = default_config_file()
+        .ok()
+        .and_then(|path| AppConfig::load(&path).ok());
+    let appearance = config.as_ref().map(|cfg| cfg.appearance);
+    settings.icon = window_icon(appearance.unwrap_or_default().icon);
+    if let Some(geom) = config.and_then(|cfg| cfg.window) {
         let w = (geom.width as f32).clamp(900.0, 3840.0);
         let h = (geom.height as f32).clamp(600.0, 2160.0);
         settings.size = Size::new(w, h);

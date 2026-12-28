@@ -42,6 +42,7 @@ fn sample_workspace() -> AppState {
             }],
             updated_at: 200,
             scripts: Default::default(),
+            notes: None,
         },
         FamilySummary {
             slug: "demo-only".into(),
@@ -58,6 +59,7 @@ fn sample_workspace() -> AppState {
             axes: Vec::new(),
             updated_at: 100,
             scripts: Default::default(),
+            notes: None,
         },
     ];
     state.local_preview_files.insert(
@@ -1809,7 +1811,7 @@ fn glyphs_are_browsed_in_pages_and_copied() {
 
 #[test]
 fn the_look_is_saved_and_previews_follow_the_theme() {
-    use yafa_core::{AppTheme, Appearance};
+    use yafa_core::{AppIcon, AppTheme, Appearance};
 
     let mut state = sample_workspace();
     // Contrast only concerns the window, so no preview is rendered again.
@@ -1817,6 +1819,7 @@ fn the_look_is_saved_and_previews_follow_the_theme() {
     let mut appearance = Appearance {
         theme: AppTheme::Obsidian,
         contrast: 100,
+        icon: AppIcon::Letter,
     };
     assert_eq!(effects, [AppEffect::SaveAppearance(appearance)]);
 
@@ -1827,6 +1830,20 @@ fn the_look_is_saved_and_previews_follow_the_theme() {
     assert_eq!(state.canvas_theme, CanvasTheme::Light);
     assert!(state.render_epoch > epoch);
     assert!(apply_message(&mut state, Message::SetTheme(AppTheme::Paper)).is_empty());
+
+    // The icon is saved and shown right away, and nothing has to be rendered again.
+    let epoch = state.render_epoch;
+    let effects = apply_message(&mut state, Message::SetIcon(AppIcon::DarkTile));
+    appearance.icon = AppIcon::DarkTile;
+    assert_eq!(
+        effects,
+        [
+            AppEffect::ShowIcon(AppIcon::DarkTile),
+            AppEffect::SaveAppearance(appearance)
+        ]
+    );
+    assert_eq!(state.render_epoch, epoch);
+    assert!(apply_message(&mut state, Message::SetIcon(AppIcon::DarkTile)).is_empty());
 
     // Previews can still be switched on their own. The library doesn't have to be available.
     apply_message(&mut state, Message::ToggleCanvasTheme);

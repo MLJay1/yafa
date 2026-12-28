@@ -193,6 +193,8 @@ fn export_collection_zip_bundles_fonts_licenses_readme_and_tracks_missing() {
         license: LicenseKind::Ofl,
         license_text_file: Some("LICENSE.txt".to_string()),
         tags: BTreeSet::new(),
+        notes: None,
+        details_edited: false,
     };
     alpha_manifest
         .save(&paths.family_manifest("alpha-sans"))

@@ -3,11 +3,13 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use yafa_core::{Appearance, NerdFontVariant, WindowGeometry};
+use iced::Color;
+use yafa_core::{Appearance, NerdFontVariant, WindowGeometry, format_hex_color, parse_hex_color};
 use yafa_sources::CacheStats;
 
 use super::{
-    AppEffect, AppState, CanvasTheme, LoadStatus, MAX_SCALE_FACTOR, SyncScope, ToastNotice,
+    AppEffect, AppState, CanvasTheme, ColorPanel, LoadStatus, MAX_SCALE_FACTOR, PreviewInk,
+    SyncScope, ToastNotice,
 };
 use crate::installs::InstallJob;
 use crate::theme::Palette;
@@ -23,6 +25,9 @@ impl AppState {
         if self.appearance.theme != appearance.theme {
             self.canvas_theme = CanvasTheme::matching(appearance.theme);
         }
+        if self.appearance.icon != appearance.icon {
+            effects.push(AppEffect::ShowIcon(appearance.icon));
+        }
         self.appearance = appearance;
         effects.push(AppEffect::SaveAppearance(appearance));
         if self.canvas_colors() != colors {
@@ -30,9 +35,131 @@ impl AppState {
         }
     }
 
-    /// The colors around previews.
+    /// The colors around previews: those of the theme, or what the user has chosen instead.
     pub fn canvas_palette(&self) -> Palette {
-        Palette::of_canvas(self.appearance, self.canvas_theme)
+        self.canvas_palette_with(self.appearance)
+    }
+
+    fn canvas_palette_with(&self, appearance: Appearance) -> Palette {
+        let theme = Palette::of_canvas(appearance, self.canvas_theme);
+        let preferences = &self.yafa_state.preferences;
+        match (preferences.preview_fg, preferences.preview_bg) {
+            (None, None) => theme,
+            (text, background) => {
+                let color = |[r, g, b, _]: [u8; 4]| Color::from_rgb8(r, g, b);
+                Palette::of_two(
+                    text.map_or(theme.text_primary, color),
+                    background.map_or(theme.bg_base, color),
+                    appearance.contrast_amount(),
+                )
+            }
+        }
+    }
+
+    pub fn has_preview_colors(&self) -> bool {
+        let preferences = &self.yafa_state.preferences;
+        preferences.preview_fg.is_some() || preferences.preview_bg.is_some()
+    }
+
+    /// Text and background of previews as the user has chosen them, `None` for the theme's.
+    pub(super) fn set_preview_colors(
+        &mut self,
+        text: Option<[u8; 4]>,
+        background: Option<[u8; 4]>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let preferences = &mut self.yafa_state.preferences;
+        if (preferences.preview_fg, preferences.preview_bg) != (text, background) {
+            preferences.preview_fg = text;
+            preferences.preview_bg = background;
+            effects.push(AppEffect::SaveStateOnly);
+            effects.extend(self.render_everything_again());
+        }
+    }
+
+    pub(super) fn toggle_color_panel(&mut self) {
+        self.color_panel = match self.color_panel {
+            Some(_) => None,
+            None => Some(self.colors_as_text()),
+        };
+    }
+
+    fn colors_as_text(&self) -> ColorPanel {
+        let (text, background) = self.canvas_colors();
+        ColorPanel {
+            text: format_hex_color(text),
+            background: format_hex_color(background),
+        }
+    }
+
+    /// After a choice in the panel, its text fields say which colors these are.
+    pub(super) fn choose_preview_colors(
+        &mut self,
+        colors: Option<([u8; 4], [u8; 4])>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let (text, background) = colors.unzip();
+        self.set_preview_colors(text, background, effects);
+        if self.color_panel.is_some() {
+            self.color_panel = Some(self.colors_as_text());
+        }
+    }
+
+    pub(super) fn preview_color_typed(
+        &mut self,
+        ink: PreviewInk,
+        input: String,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let Some(panel) = &mut self.color_panel else {
+            return;
+        };
+        // On the way to six digits there are three of them, which would be a color as well.
+        let digits = input.trim().trim_start_matches('#').len();
+        let color = parse_hex_color(&input).filter(|_| digits == 6);
+        match ink {
+            PreviewInk::Text => panel.text = input,
+            PreviewInk::Background => panel.background = input,
+        }
+        if let Some(color) = color {
+            self.set_preview_color(ink, color, effects);
+        }
+    }
+
+    /// Enter in one of the text fields, where `#RGB` is enough.
+    pub(super) fn preview_color_entered(&mut self, ink: PreviewInk, effects: &mut Vec<AppEffect>) {
+        let Some(panel) = &self.color_panel else {
+            return;
+        };
+        let input = match ink {
+            PreviewInk::Text => &panel.text,
+            PreviewInk::Background => &panel.background,
+        };
+        if let Some(color) = parse_hex_color(input) {
+            self.set_preview_color(ink, color, effects);
+            self.color_panel = Some(self.colors_as_text());
+        }
+    }
+
+    fn set_preview_color(&mut self, ink: PreviewInk, color: [u8; 4], effects: &mut Vec<AppEffect>) {
+        let preferences = &self.yafa_state.preferences;
+        let (text, background) = (preferences.preview_fg, preferences.preview_bg);
+        match ink {
+            PreviewInk::Text => self.set_preview_colors(Some(color), background, effects),
+            PreviewInk::Background => self.set_preview_colors(text, Some(color), effects),
+        }
+    }
+
+    /// Dark previews instead of light ones or the other way round. The user's own colors are
+    /// swapped for that.
+    pub(super) fn toggle_canvas_theme(&mut self, effects: &mut Vec<AppEffect>) {
+        if self.has_preview_colors() {
+            let (text, background) = self.canvas_colors();
+            self.choose_preview_colors(Some((background, text)), effects);
+        } else {
+            self.canvas_theme = self.canvas_theme.toggled();
+            effects.extend(self.render_everything_again());
+        }
     }
 
     /// Text and background of rendered previews. The contrast is left out, or every movement of
@@ -42,7 +169,7 @@ impl AppState {
             contrast: 0,
             ..self.appearance
         };
-        let colors = Palette::of_canvas(appearance, self.canvas_theme);
+        let colors = self.canvas_palette_with(appearance);
         (
             colors.text_primary.into_rgba8(),
             colors.bg_base.into_rgba8(),
@@ -111,6 +238,7 @@ impl AppState {
                 effects.extend(self.schedule_visible_renders());
             }
 
+            let compare_width = self.compare_text_width();
             let mut geom = self.window_geometry.unwrap_or(WindowGeometry {
                 width,
                 height,
@@ -122,6 +250,9 @@ impl AppState {
             if self.window_geometry != Some(geom) {
                 self.window_geometry = Some(geom);
                 effects.push(AppEffect::SaveWindowGeometry(geom));
+            }
+            if self.compare_text_width() != compare_width {
+                effects.extend(self.compare_render_effects());
             }
         }
     }

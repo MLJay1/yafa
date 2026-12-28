@@ -1,13 +1,54 @@
 //! Comparing fonts.
 
+use std::collections::HashSet;
+
 use super::{
     AppEffect, AppState, CompareFontItem, DEFAULT_PARAGRAPH_TEXT, MAX_COMPARE_FONTS, PreviewFont,
-    SpecimenBitmap, ToastNotice, to_render_align,
+    SpecimenBitmap, ToastNotice, local_style_options, to_render_align,
 };
+
+/// What can be chosen for each of the compared fonts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CompareChange {
+    /// By its place in [`CompareFontItem::styles`].
+    Style(usize),
+    Weight(f32),
+    Size(f32),
+    LetterSpacing(f32),
+    LineHeight(f32),
+}
 
 impl AppState {
     pub fn is_in_compare(&self, slug: &str) -> bool {
         self.compare_items.iter().any(|item| item.slug == slug)
+    }
+
+    /// Three columns need more space than the rest.
+    pub(crate) fn compare_panel_width(&self) -> u32 {
+        if !self.compare_pairing_mode && self.compare_items.len() > 2 {
+            1240
+        } else {
+            960
+        }
+    }
+
+    /// How wide the text can be in each of the previews. Images that are wider would be made
+    /// smaller, and the fonts would not have the size they are compared in.
+    pub(super) fn compare_text_width(&self) -> u32 {
+        /// Around the image of the text, see [`AppEffect::RenderCompareSpecimen`].
+        const IMAGE_MARGINS: u32 = 20;
+        let window = self.window_geometry.map_or(u32::MAX, |window| window.width);
+        let panel = window
+            .saturating_sub(48)
+            .clamp(400, self.compare_panel_width());
+        let inside = panel - 60;
+        let preview = if self.compare_pairing_mode {
+            inside - 56
+        } else {
+            let columns = self.compare_items.len().clamp(1, MAX_COMPARE_FONTS) as u32;
+            (inside - 12 * (columns - 1)) / columns - 40
+        };
+        preview - IMAGE_MARGINS
     }
 
     pub(super) fn compare_render_effects(&self) -> Vec<AppEffect> {
@@ -29,40 +70,34 @@ impl AppState {
             return None;
         }
         let (fg, bg) = self.canvas_colors();
-        let count = self.compare_items.len();
+        let width = self.compare_text_width();
         self.compare_items
             .get(idx)
             .filter(|item| !self.failed_previews.contains(&item.font))
             .map(|item| {
-                let (text, font_size_px, wrap_width_px, max_width_px) = if self.compare_pairing_mode
-                {
+                let (text, font_size_px) = if self.compare_pairing_mode {
                     if idx == 0 {
                         let txt = if self.compare_heading_text.trim().is_empty() {
                             item.name.clone()
                         } else {
                             self.compare_heading_text.clone()
                         };
-                        (txt, item.size_px.clamp(14.0, 96.0), Some(820), 840)
+                        (txt, item.size_px.clamp(14.0, 96.0))
                     } else {
                         let txt = if self.compare_body_text.trim().is_empty() {
                             DEFAULT_PARAGRAPH_TEXT.to_string()
                         } else {
                             self.compare_body_text.clone()
                         };
-                        (txt, item.size_px.clamp(12.0, 48.0), Some(820), 840)
+                        (txt, item.size_px.clamp(12.0, 48.0))
                     }
                 } else {
-                    let col_w = match count {
-                        1 => 820,
-                        2 => 410,
-                        _ => 270,
-                    };
                     let txt = if self.compare_heading_text.trim().is_empty() {
                         item.name.clone()
                     } else {
                         self.compare_heading_text.clone()
                     };
-                    (txt, item.size_px.clamp(14.0, 96.0), Some(col_w), col_w + 20)
+                    (txt, item.size_px.clamp(14.0, 96.0))
                 };
                 AppEffect::RenderCompareSpecimen {
                     card_id: item.card_id.clone(),
@@ -71,9 +106,10 @@ impl AppState {
                     font_size_px,
                     letter_spacing_em: item.letter_spacing_em,
                     line_height: item.line_height,
-                    wrap_width_px,
+                    variations: item.variations(),
+                    wrap_width_px: Some(width),
                     align: to_render_align(self.yafa_state.preferences.preview_alignment),
-                    max_width_px,
+                    max_width_px: width + 20,
                     foreground: fg,
                     background: bg,
                 }
@@ -99,24 +135,19 @@ impl AppState {
                 .cached_cards
                 .iter()
                 .find(|c| c.id == id_or_slug || c.slug == id_or_slug);
-            let item = if let Some(card) = found {
-                CompareFontItem::of(card, size_px)
-            } else if let Some(drawer) = &self.drawer
-                && drawer.slug == id_or_slug
-            {
-                drawer.font().map(|font| CompareFontItem {
-                    card_id: format!("drawer:{}", drawer.slug),
-                    slug: drawer.slug.clone(),
-                    name: drawer.name.clone(),
-                    source_name: drawer.source_name.clone(),
-                    font,
-                    size_px,
-                    letter_spacing_em: 0.0,
-                    line_height: 1.45,
-                    bitmap: None,
+            let overview = self.drawer.as_ref().filter(|d| d.slug == id_or_slug);
+            let item = if let Some(drawer) = overview {
+                // In the style that is chosen there.
+                CompareFontItem::of_overview(drawer, size_px).map(|mut item| {
+                    if let Some(card) = found {
+                        item.card_id = card.id.clone();
+                    }
+                    item
                 })
             } else {
-                None
+                found.and_then(|card| {
+                    CompareFontItem::of(card, self.build_style_options(card), size_px)
+                })
             };
 
             if let Some(item) = item {
@@ -169,35 +200,87 @@ impl AppState {
         }
     }
 
-    pub(super) fn compare_item_size_changed(
+    /// Changes one of the compared fonts and renders it again.
+    pub(super) fn change_compared(
         &mut self,
-        card_id: String,
-        size_px: f32,
+        card_id: &str,
+        change: CompareChange,
         effects: &mut Vec<AppEffect>,
     ) {
-        if let Some(idx) = self
-            .compare_items
-            .iter()
-            .position(|item| item.card_id == card_id)
-        {
-            self.compare_items[idx].size_px = size_px.clamp(12.0, 96.0);
-            effects.extend(self.compare_render_effect(idx));
+        let mut items = self.compare_items.iter_mut();
+        let Some(idx) = items.position(|item| item.card_id == card_id) else {
+            return;
+        };
+        let item = &mut self.compare_items[idx];
+        match change {
+            CompareChange::Style(style) => {
+                item.select_style(style);
+                // A click is also a request to try again.
+                self.failed_previews.remove(&item.font);
+            }
+            CompareChange::Weight(weight) => {
+                if let Some(axis) = &mut item.weight_axis {
+                    axis.set(weight);
+                }
+            }
+            CompareChange::Size(size) => item.size_px = size.clamp(12.0, 96.0),
+            CompareChange::LetterSpacing(em) => item.letter_spacing_em = em.clamp(-0.08, 0.25),
+            CompareChange::LineHeight(height) => item.line_height = height.clamp(1.0, 2.2),
+        }
+        effects.extend(self.compare_render_effect(idx));
+    }
+
+    pub(super) fn compare_heading_changed(&mut self, text: String, effects: &mut Vec<AppEffect>) {
+        self.compare_heading_text = text;
+        if self.compare_pairing_mode {
+            effects.extend(self.compare_render_effect(0));
+        } else {
+            effects.extend(self.compare_render_effects());
         }
     }
 
-    pub(super) fn compare_item_line_height_changed(
+    pub(super) fn compare_body_changed(&mut self, text: String, effects: &mut Vec<AppEffect>) {
+        self.compare_body_text = text;
+        if self.compare_pairing_mode {
+            effects.extend(self.compare_render_effect(1));
+        }
+    }
+
+    /// Shows the new files of compared fonts after the library has changed.
+    pub(super) fn refresh_compared_files(
         &mut self,
-        card_id: String,
-        line_height: f32,
+        changed: &HashSet<String>,
         effects: &mut Vec<AppEffect>,
     ) {
-        if let Some(idx) = self
-            .compare_items
-            .iter()
-            .position(|item| item.card_id == card_id)
-        {
-            self.compare_items[idx].line_height = line_height.clamp(1.0, 2.2);
-            effects.extend(self.compare_render_effect(idx));
+        let files = &self.local_files_by_family;
+        let count = self.compare_items.len();
+        self.compare_items.retain(|item| {
+            item.card_id.starts_with("system:")
+                || matches!(item.font, PreviewFont::Online(_))
+                || files.contains_key(&item.slug)
+        });
+        // The others get more space if one is gone.
+        let mut needs_render = self.compare_items.len() != count;
+        for item in &mut self.compare_items {
+            let is_system = item.card_id.starts_with("system:");
+            let Some(files) = files.get(&item.slug).filter(|_| !is_system) else {
+                continue;
+            };
+            let was_online = matches!(item.font, PreviewFont::Online(_));
+            if let Some(paths) = &self.paths
+                && !files.is_empty()
+                && (was_online || changed.contains(&item.slug))
+            {
+                let family = self.local_families.iter().find(|f| f.slug == item.slug);
+                let axes = family.map_or(&[][..], |family| &family.axes);
+                item.replace_styles(local_style_options(files, paths), axes);
+                needs_render = true;
+            }
+        }
+        if self.compare_items.is_empty() {
+            self.show_compare = false;
+        } else if needs_render {
+            effects.extend(self.compare_render_effects());
         }
     }
 

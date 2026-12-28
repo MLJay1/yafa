@@ -11,7 +11,7 @@ use iced::widget::{Id, operation};
 use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
-    AppConfig, Appearance, CacheDb, CollisionPolicy, FormatPreference, InstallFamily,
+    AppConfig, AppIcon, Appearance, CacheDb, CollisionPolicy, FormatPreference, InstallFamily,
     NerdFontVariant, YafaPaths, YafaState, default_config_file, default_library_root,
     export_families_zip, open_library_state,
 };
@@ -30,10 +30,14 @@ use yafa_sources::{
 
 use crate::dialogs::RENAME_INPUT_ID;
 use crate::edits::StateEdit;
+use crate::icon::window_icon;
+#[cfg(target_os = "windows")]
+use crate::icon::window_pixels;
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
-    LoadOptions, copy_system_family, describe_problem, import_dropped_paths, load_library,
-    read_library, recover_library, resolve_collisions, save_edits, uninstall_families,
+    LoadOptions, Rebuild, copy_system_family, describe_problem, import_dropped_paths, load_library,
+    read_library, rebuild_family, recover_library, resolve_collisions, save_edits,
+    save_family_details, set_family_source, uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::state::{
@@ -67,6 +71,7 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 pub struct YafaApp {
     state: AppState,
+    window: Option<window::Id>,
     renderer: Arc<FontRenderer>,
     http: Arc<ReqwestHttpClient>,
     preview_semaphore: Arc<Semaphore>,
@@ -150,6 +155,7 @@ impl YafaApp {
 
         let mut app = Self {
             state,
+            window: None,
             renderer,
             http,
             preview_semaphore,
@@ -317,7 +323,9 @@ impl YafaApp {
 
         let mut tasks = vec![self.dispatch_effects(effects)];
         if let Some(id) = opened_window {
+            self.window = Some(id);
             tasks.push(window::scale_factor(id).map(Message::ScaleFactorChanged));
+            tasks.push(show_icon(id, self.state.appearance.icon));
         }
         if is_own_change {
             tasks.push(self.accept_own_changes(|watch| {
@@ -544,6 +552,7 @@ impl YafaApp {
                 slug,
                 name,
                 offer,
+                rebuild,
                 activate_on_install,
             } => {
                 let Some(paths) = self.state.paths.clone() else {
@@ -557,8 +566,11 @@ impl YafaApp {
                     slug,
                     name,
                     offer,
-                    activate: activate_on_install,
-                    format_preference: preferences.format_preference,
+                    rebuild,
+                    // A font that is installed already stays as active as it is.
+                    activate: activate_on_install && rebuild.is_none(),
+                    format_preference: rebuild
+                        .map_or(preferences.format_preference, Rebuild::format),
                     nerd_font_extras: preferences.nerd_font_extras.clone(),
                     paths,
                     http: Arc::clone(&self.http),
@@ -761,6 +773,7 @@ impl YafaApp {
                 font_size_px,
                 letter_spacing_em,
                 line_height,
+                variations,
                 wrap_width_px,
                 align,
                 max_width_px,
@@ -779,6 +792,7 @@ impl YafaApp {
                             .with_line_height(line_height)
                             .with_wrap_width(wrap_width_px)
                             .with_align(align)
+                            .with_variations(variations)
                             .with_max_width(Some(max_width_px))
                             .with_colors(foreground, background)
                             .with_padding(10)
@@ -1105,6 +1119,25 @@ impl YafaApp {
                     Message::SystemFontCopied { slug, result }
                 })
             }
+            AppEffect::SaveFamilyDetails { slug, details } => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let family = slug.clone();
+                    let result = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let snap = save_family_details(paths, os, &family, details)?;
+                            Ok(Box::new(access.number(snap)))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    Message::DetailsSaved { slug, result }
+                })
+            }
             AppEffect::CopyToClipboard(text) => iced::clipboard::write(text),
             AppEffect::ResolveCollisions { items, policy } => {
                 let Some(paths) = self.state.paths.clone() else {
@@ -1136,6 +1169,10 @@ impl YafaApp {
                     cfg.appearance = appearance;
                 })
             }
+            AppEffect::ShowIcon(icon) => match self.window {
+                Some(id) => show_icon(id, icon),
+                None => Task::none(),
+            },
             AppEffect::ScrollToTop => operation::scroll_to(
                 self.scrollable_id.clone(),
                 AbsoluteOffset {
@@ -1267,6 +1304,37 @@ impl YafaApp {
         })
         .then(|msg| msg.map_or_else(Task::none, Task::done))
     }
+}
+
+/// Changes the icon in the title bar and the taskbar.
+fn show_icon(id: window::Id, icon: AppIcon) -> Task<Message> {
+    let Some(small) = window_icon(icon) else {
+        return Task::none();
+    };
+    let title_bar = window::set_icon(id, small);
+    // iced leaves out the icon that Windows shows in the taskbar.
+    #[cfg(target_os = "windows")]
+    let title_bar = title_bar.chain(
+        window::run(id, move |window| {
+            use iced::window::raw_window_handle::RawWindowHandle;
+            if let Some(pixels) = window_pixels(icon)
+                && let Ok(handle) = window.window_handle()
+                && let RawWindowHandle::Win32(handle) = handle.as_raw()
+            {
+                // SAFETY: iced lends the window for the time of this call.
+                unsafe {
+                    yafa_os::set_taskbar_icon(
+                        handle.hwnd.get(),
+                        &pixels.rgba,
+                        pixels.width,
+                        pixels.height,
+                    );
+                }
+            }
+        })
+        .discard(),
+    );
+    title_bar
 }
 
 /// Runs `work` in the background. Messages arrive in the order it sends them.
@@ -1791,6 +1859,7 @@ struct InstallTask {
     slug: String,
     name: String,
     offer: FontSourceOffer,
+    rebuild: Option<Rebuild>,
     activate: bool,
     format_preference: FormatPreference,
     nerd_font_extras: BTreeSet<NerdFontVariant>,
@@ -1799,7 +1868,8 @@ struct InstallTask {
     /// Limits how many downloads run at once.
     turn: Arc<Semaphore>,
     library: Arc<LibraryAccess>,
-    /// Off in tests, which must not change the fonts of the machine they run on.
+    /// Off in tests, which must not change the fonts or the recycle bin of the machine they
+    /// run on.
     touch_os_fonts: bool,
     cancel: Arc<Notify>,
 }
@@ -1879,6 +1949,9 @@ impl InstallTask {
     /// Adds the files to the library, activates them if wanted and reads the library again.
     fn save(&self, bundle: &DownloadedBundle) -> Result<(InstallOutcome, LibrarySnapshot), String> {
         let paths = &self.paths;
+        if let Some(rebuild) = self.rebuild {
+            return self.replace_files(rebuild, bundle);
+        }
         // Never install on top of a state that can't be read and saved.
         let mut state =
             open_library_state(paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
@@ -1928,6 +2001,50 @@ impl InstallTask {
         if outcome.activated {
             outcome.activation_problem = snapshot.activation_problem.clone();
         }
+        Ok((outcome, snapshot))
+    }
+
+    /// Puts the files in the place of those the installed font has.
+    fn replace_files(
+        &self,
+        rebuild: Rebuild,
+        bundle: &DownloadedBundle,
+    ) -> Result<(InstallOutcome, LibrarySnapshot), String> {
+        let paths = &self.paths;
+        let manager = self
+            .touch_os_fonts
+            .then(|| PlatformFontManager::new().ok())
+            .flatten();
+        let add = |db: &CacheDb| {
+            let policy = CollisionPolicy::Overwrite;
+            let report = ingest_downloaded_bundle(bundle, &self.request(), paths, db, policy)
+                .map_err(|e| e.to_string())?;
+            if !report.installed_files.is_empty() {
+                set_family_source(paths, &self.slug, &self.offer);
+            }
+            Ok(report)
+        };
+        let (report, snapshot) = rebuild_family(
+            paths.clone(),
+            manager.as_ref().map(|m| m as &dyn OsFontManager),
+            &self.slug,
+            rebuild,
+            add,
+            |file| {
+                if self.touch_os_fonts {
+                    move_to_trash(file).map_err(|e| e.to_string())
+                } else {
+                    std::fs::remove_file(file).map_err(|e| e.to_string())
+                }
+            },
+        )?;
+        let outcome = InstallOutcome {
+            installed_files: report.written,
+            families: BTreeSet::from([self.slug.clone()]),
+            activation_problem: snapshot.activation_problem.clone(),
+            rebuilt: Some((rebuild, report)),
+            ..Default::default()
+        };
         Ok((outcome, snapshot))
     }
 }
@@ -2090,6 +2207,7 @@ mod tests {
                 styles: Vec::new(),
                 missing_charsets: Vec::new(),
             },
+            rebuild: None,
             // Must stay off: activating changes the fonts of the machine running the test.
             activate: false,
             format_preference: FormatPreference::default(),
@@ -2139,6 +2257,56 @@ mod tests {
         assert_eq!(outcome.installed_files, 1);
         assert_eq!(outcome.families, BTreeSet::from(["test-font".to_string()]));
         assert!(!outcome.activated);
+    }
+
+    #[tokio::test]
+    async fn an_installed_font_is_downloaded_again() {
+        let root = tempfile::tempdir().unwrap();
+        let run = async |rebuild| {
+            let mut task = task(root.path(), serve_font(false));
+            task.rebuild = rebuild;
+            let (messages, mut inbox) = mpsc::unbounded_channel();
+            task.run(messages).await;
+            let mut last = None;
+            while let Some(message) = inbox.recv().await {
+                last = Some(message);
+            }
+            let Some(Message::InstallFinished {
+                end: InstallEnd::Done(outcome),
+                ..
+            }) = last
+            else {
+                panic!("{last:?}");
+            };
+            outcome.summary("Test Font", "test-font", str::to_string)
+        };
+        run(None).await;
+        let paths = task(root.path(), String::new()).paths;
+        let fonts = || {
+            let folder = std::fs::read_dir(paths.family_dir("test-font")).unwrap();
+            let files = folder.map(|entry| entry.unwrap().path());
+            let fonts = files.filter(|path| path.extension().is_some_and(|ext| ext == "ttf"));
+            fonts.collect::<Vec<_>>()
+        };
+        let installed = fonts();
+        assert_eq!(installed.len(), 1);
+
+        let again = Rebuild::Again(FormatPreference::StaticPreferred);
+        let summary = run(Some(again)).await;
+        assert_eq!(summary, "Test Font was up to date already.");
+        // The file of an older version is replaced.
+        let current = std::fs::read(&installed[0]).unwrap();
+        std::fs::write(&installed[0], b"damaged").unwrap();
+        let summary = run(Some(again)).await;
+        assert_eq!(summary, "Downloaded Test Font again (1 file).");
+        assert_eq!(fonts(), installed);
+        assert_eq!(std::fs::read(&installed[0]).unwrap(), current);
+
+        let switch = Rebuild::Switch(FormatPreference::VariablePreferred);
+        let summary = run(Some(switch)).await;
+        let expected = "This source does not offer Test Font as a variable font.";
+        assert_eq!(summary, expected);
+        assert_eq!(fonts(), installed, "nothing is lost");
     }
 
     #[tokio::test]

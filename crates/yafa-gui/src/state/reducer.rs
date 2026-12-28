@@ -33,6 +33,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     | AppEffect::UninstallFamilies(_)
                     | AppEffect::ImportDroppedPaths(_)
                     | AppEffect::CopySystemFamily { .. }
+                    | AppEffect::SaveFamilyDetails { .. }
                     | AppEffect::ResolveCollisions { .. }
             )
         });
@@ -136,10 +137,13 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::SampleTextChanged(text) => state.sample_text_changed(text, &mut effects),
         Message::ClearSampleText => state.clear_sample_text(&mut effects),
         Message::FontSizeChanged(size) => state.font_size_changed(size, &mut effects),
-        Message::ToggleCanvasTheme => {
-            state.canvas_theme = state.canvas_theme.toggled();
-            effects.extend(state.render_everything_again());
+        Message::ToggleCanvasTheme => state.toggle_canvas_theme(&mut effects),
+        Message::ToggleColorPanel => state.toggle_color_panel(),
+        Message::ChoosePreviewColors(colors) => state.choose_preview_colors(colors, &mut effects),
+        Message::PreviewColorTyped(ink, input) => {
+            state.preview_color_typed(ink, input, &mut effects)
         }
+        Message::PreviewColorEntered(ink) => state.preview_color_entered(ink, &mut effects),
         Message::SetTheme(theme) => {
             let appearance = Appearance {
                 theme,
@@ -150,6 +154,13 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::SetContrast(contrast) => {
             let appearance = Appearance {
                 contrast: contrast.min(Appearance::MAX_CONTRAST),
+                ..state.appearance
+            };
+            state.set_appearance(appearance, &mut effects);
+        }
+        Message::SetIcon(icon) => {
+            let appearance = Appearance {
+                icon,
                 ..state.appearance
             };
             state.set_appearance(appearance, &mut effects);
@@ -350,7 +361,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::InstallOnlineFamily(slug) => state.install_online_family(slug, &mut effects),
         Message::RetryInstall(slug) => {
             if let Some(job) = state.install_job(&slug).cloned() {
-                effects.extend(state.start_install(slug, job.name, job.offer));
+                effects.extend(state.start_install(slug, job.name, job.offer, job.rebuild));
             }
         }
         Message::InstallProgress { slug, progress } => state.install_progress(slug, progress),
@@ -441,9 +452,33 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
 
         // --- Floating Font Overview Modal ---
         Message::OpenDrawer(id_or_slug) => state.open_drawer(id_or_slug, &mut effects),
-        Message::CloseDrawer => {
-            state.drawer = None;
+        Message::CloseDrawer => state.close_drawer(),
+        Message::EditDetails => state.edit_details(),
+        Message::CancelDetails => {
+            if state.details_editor().is_some()
+                && let Some(drawer) = &mut state.drawer
+            {
+                drawer.editor = None;
+            }
         }
+        Message::DetailsTyped(field, input) => {
+            if let Some(editor) = state.details_editor() {
+                *editor.field(field) = input;
+            }
+        }
+        Message::NotesEdited(action) => {
+            if let Some(editor) = state.details_editor() {
+                editor.notes.perform(action);
+            }
+        }
+        Message::SetDetailsLicense(license) => {
+            if let Some(editor) = state.details_editor() {
+                editor.license = license;
+            }
+        }
+        Message::SaveDetails => state.save_details(&mut effects),
+        Message::DetailsSaved { slug, result } => state.details_saved(&slug, result, &mut effects),
+        Message::AskRebuild(rebuild) => state.ask_rebuild(rebuild),
         Message::ModalTextChanged(text) => {
             if let Some(drawer) = &mut state.drawer {
                 drawer.modal_text = text;
@@ -551,20 +586,12 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SwapCompareOrder => state.swap_compare_order(&mut effects),
         Message::CompareHeadingTextChanged(text) => {
-            state.compare_heading_text = text;
-            effects.extend(state.compare_render_effects());
+            state.compare_heading_changed(text, &mut effects)
         }
-        Message::CompareBodyTextChanged(text) => {
-            state.compare_body_text = text;
-            effects.extend(state.compare_render_effects());
+        Message::CompareBodyTextChanged(text) => state.compare_body_changed(text, &mut effects),
+        Message::ChangeCompared { card_id, change } => {
+            state.change_compared(&card_id, change, &mut effects)
         }
-        Message::CompareItemSizeChanged { card_id, size_px } => {
-            state.compare_item_size_changed(card_id, size_px, &mut effects)
-        }
-        Message::CompareItemLineHeightChanged {
-            card_id,
-            line_height,
-        } => state.compare_item_line_height_changed(card_id, line_height, &mut effects),
         Message::CompareSpecimenRendered {
             card_id,
             font,

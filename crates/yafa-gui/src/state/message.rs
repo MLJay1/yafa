@@ -3,24 +3,25 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
+use iced::widget::text_editor;
 use iced::{keyboard, window};
 use yafa_core::{
-    AppTheme, Appearance, CollisionPolicy, ExportReport, FormatPreference, NerdFontVariant,
-    PreviewAlignment, WindowGeometry,
+    AppIcon, AppTheme, Appearance, CollisionPolicy, ExportReport, FamilyDetails, FormatPreference,
+    LicenseKind, NerdFontVariant, PreviewAlignment, WindowGeometry,
 };
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
 use yafa_sources::{CacheStats, DownloadProgress, FontSourceOffer, MergedCatalogFamily};
 
 use super::{
-    CatalogSyncResult, GlyphTile, LibrarySnapshot, NavView, OverviewMode, PendingCollision,
-    PreviewFont, RenderedText, SamplePreset, SortOrder, SpecimenBitmap, SyncScope,
-    SystemOriginFilter, ToastNotice,
+    CatalogSyncResult, CompareChange, DetailsField, GlyphTile, LibrarySnapshot, NavView,
+    OverviewMode, PendingCollision, PreviewFont, PreviewInk, RenderedText, SamplePreset, SortOrder,
+    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
 };
 use crate::copy::CopyKind;
 use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
-use crate::library::{Recovery, UninstallReport};
+use crate::library::{Rebuild, Recovery, UninstallReport};
 use crate::selection::BatchAction;
 
 /// Messages processed by the pure `apply_message` reducer.
@@ -70,8 +71,14 @@ pub enum Message {
     ClearSampleText,
     FontSizeChanged(f32),
     ToggleCanvasTheme,
+    ToggleColorPanel,
+    /// Text and background of all previews, or `None` for the colors of the theme.
+    ChoosePreviewColors(Option<([u8; 4], [u8; 4])>),
+    PreviewColorTyped(PreviewInk, String),
+    PreviewColorEntered(PreviewInk),
     SetTheme(AppTheme),
     SetContrast(u8),
+    SetIcon(AppIcon),
     SetSortOrder(SortOrder),
     SetGridColumns(u8),
     SetCompactList(bool),
@@ -248,6 +255,19 @@ pub enum Message {
     // Floating Font Overview modal
     OpenDrawer(String),
     CloseDrawer,
+    /// The details of the installed font in the overview.
+    EditDetails,
+    DetailsTyped(DetailsField, String),
+    NotesEdited(text_editor::Action),
+    SetDetailsLicense(LicenseKind),
+    CancelDetails,
+    SaveDetails,
+    DetailsSaved {
+        slug: String,
+        result: Result<Box<LibrarySnapshot>, String>,
+    },
+    /// Asks before the font in the overview gets other files.
+    AskRebuild(Rebuild),
     ModalTextChanged(String),
     ModalFontSizeChanged(f32),
     SetModalMode(OverviewMode),
@@ -296,13 +316,9 @@ pub enum Message {
     SwapCompareOrder,
     CompareHeadingTextChanged(String),
     CompareBodyTextChanged(String),
-    CompareItemSizeChanged {
+    ChangeCompared {
         card_id: String,
-        size_px: f32,
-    },
-    CompareItemLineHeightChanged {
-        card_id: String,
-        line_height: f32,
+        change: CompareChange,
     },
     CompareSpecimenRendered {
         card_id: String,
@@ -356,6 +372,12 @@ impl Message {
                 | Self::ToggleConvertWoff2
                 | Self::ToggleEditPreviews
                 | Self::SetPreviewAlignment(_)
+                | Self::ChoosePreviewColors(_)
+                | Self::PreviewColorTyped(..)
+                | Self::PreviewColorEntered(_)
+                | Self::EditDetails
+                | Self::SaveDetails
+                | Self::AskRebuild(_)
                 | Self::SetPreviewCacheCapMb(_)
                 | Self::ForgetMissingFonts
                 | Self::AcceptConfirm
@@ -385,6 +407,8 @@ pub enum AppEffect {
         slug: String,
         name: String,
         offer: FontSourceOffer,
+        /// Set if the font is installed already and gets other files.
+        rebuild: Option<Rebuild>,
         activate_on_install: bool,
     },
     CancelInstall(String),
@@ -440,6 +464,7 @@ pub enum AppEffect {
         font_size_px: f32,
         letter_spacing_em: f32,
         line_height: f32,
+        variations: Vec<(String, f32)>,
         wrap_width_px: Option<u32>,
         align: TextAlign,
         max_width_px: u32,
@@ -494,6 +519,10 @@ pub enum AppEffect {
         name: String,
         files: Vec<PathBuf>,
     },
+    SaveFamilyDetails {
+        slug: String,
+        details: FamilyDetails,
+    },
     CopyToClipboard(String),
     ResolveCollisions {
         items: Vec<PendingCollision>,
@@ -501,6 +530,8 @@ pub enum AppEffect {
     },
     SaveWindowGeometry(WindowGeometry),
     SaveAppearance(Appearance),
+    /// In the title bar and the taskbar.
+    ShowIcon(AppIcon),
     ScrollToTop,
     ScrollToY(f32),
     FocusSearchInput,

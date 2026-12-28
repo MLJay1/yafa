@@ -11,6 +11,7 @@ use yafa_sources::{FontSourceOffer, LocalStatus};
 
 use crate::filter_panel::chip;
 use crate::installs::{InstallJob, plural};
+use crate::library::Rebuild;
 use crate::state::{
     AppEffect, AppState, CompareFontItem, FontCardItem, MAX_COMPARE_FONTS, Message, NavView,
     ToastNotice,
@@ -57,6 +58,13 @@ pub enum ConfirmAction {
     Uninstall(Vec<(String, String)>),
     /// Slugs, names and where to get them.
     Install(Vec<(String, String, FontSourceOffer)>),
+    /// Other files for an installed font.
+    Rebuild {
+        slug: String,
+        name: String,
+        rebuild: Rebuild,
+        offer: Box<FontSourceOffer>,
+    },
 }
 
 /// How many of the selected fonts are in which state.
@@ -245,7 +253,7 @@ impl AppState {
                     self.confirm = Some(ConfirmAction::Install(fonts));
                 } else {
                     for (slug, name, offer) in fonts {
-                        effects.extend(self.start_install(slug, name, offer));
+                        effects.extend(self.start_install(slug, name, offer, None));
                     }
                 }
             }
@@ -325,8 +333,9 @@ impl AppState {
                 for card in selected.iter().take(MAX_COMPARE_FONTS) {
                     let idx = self.compare_items.len();
                     let size_px = CompareFontItem::initial_size(self.compare_pairing_mode, idx);
+                    let styles = self.build_style_options(card);
                     self.compare_items
-                        .extend(CompareFontItem::of(card, size_px));
+                        .extend(CompareFontItem::of(card, styles, size_px));
                 }
                 self.open_compare_modal(&mut effects);
             }

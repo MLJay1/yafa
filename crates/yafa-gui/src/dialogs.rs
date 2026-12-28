@@ -6,8 +6,9 @@ use iced::widget::{
     Id, button, column, container, mouse_area, opaque, row, space, text, text_input,
 };
 use iced::{Alignment, Background, Border, Element, Length};
-use yafa_core::CollisionPolicy;
+use yafa_core::{CollisionPolicy, FormatPreference};
 
+use crate::library::Rebuild;
 use crate::selection::ConfirmAction;
 use crate::state::{AppState, Message};
 use crate::theme::{
@@ -421,11 +422,12 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
     Some(modal(card, Message::Noop))
 }
 
-/// Asks before fonts are uninstalled, or before a lot of them are installed.
+/// Asks before fonts are uninstalled or get other files, or before a lot of them are installed.
 pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
     let names: Vec<&str> = match action {
         ConfirmAction::Uninstall(fonts) => fonts.iter().map(|(_, name)| name.as_str()).collect(),
         ConfirmAction::Install(fonts) => fonts.iter().map(|(_, name, _)| name.as_str()).collect(),
+        ConfirmAction::Rebuild { name, .. } => vec![name],
     };
     let what = match &names[..] {
         [name] => name.to_string(),
@@ -437,19 +439,53 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             if names.len() == 1 {
                 "This font family will be deactivated in your OS, removed from favorites and \
                  collections, and its folder will be moved to the Recycle Bin."
+                    .to_string()
             } else {
                 "These font families will be deactivated in your OS, removed from favorites and \
                  collections, and their folders will be moved to the Recycle Bin."
+                    .to_string()
             },
             "Move to Recycle Bin",
             danger_red(),
         ),
         ConfirmAction::Install(_) => (
             format!("Install {what}?"),
-            "They are downloaded one after another. You can go on working and cancel at any time.",
+            "They are downloaded one after another. You can go on working and cancel at any time."
+                .to_string(),
             "Install",
             hairline_hover(),
         ),
+        ConfirmAction::Rebuild { rebuild, offer, .. } => {
+            let source = offer.provider.display_name();
+            let kept = "Favorites, collections, tags and your notes stay as they are.";
+            match rebuild {
+                Rebuild::Switch(format) => {
+                    let (title, files) = match format {
+                        FormatPreference::VariablePreferred => (
+                            format!("Switch {what} to a variable font?"),
+                            "variable font",
+                        ),
+                        FormatPreference::StaticPreferred => {
+                            (format!("Switch {what} to static fonts?"), "static fonts")
+                        }
+                    };
+                    let detail = format!(
+                        "The {files} will be downloaded from {source}. The files they replace \
+                         go to the Recycle Bin. {kept}"
+                    );
+                    (title, detail, "Switch", hairline_hover())
+                }
+                Rebuild::Again(_) => (
+                    format!("Download {what} again?"),
+                    format!(
+                        "The files of this font will be replaced by the current ones from \
+                         {source}. {kept}"
+                    ),
+                    "Download",
+                    hairline_hover(),
+                ),
+            }
+        }
     };
 
     const MAX_LISTED: usize = 8;
@@ -467,7 +503,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
                 .size(12)
                 .color(match action {
                     ConfirmAction::Uninstall(_) => danger_red(),
-                    ConfirmAction::Install(_) => on_accent(),
+                    _ => on_accent(),
                 })
                 .wrapping(Wrapping::None),
         )
@@ -494,7 +530,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             .style(ghost_btn_style(false)),
             match action {
                 ConfirmAction::Uninstall(_) => accept.style(danger_btn_style()),
-                ConfirmAction::Install(_) => accept.style(accent_btn_style()),
+                _ => accept.style(accent_btn_style()),
             },
         ]
         .spacing(10)

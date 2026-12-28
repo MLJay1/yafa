@@ -188,6 +188,7 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
             tags: Default::default(),
             axes: Vec::new(),
             scripts: Default::default(),
+            notes: None,
         };
         db.upsert_family(&family, "Regular").unwrap();
         db.upsert_provider_sync_state(&ProviderSyncState {
@@ -214,7 +215,8 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
 
 const OLDER_THAN_5: &str = "DROP TABLE family_manifests; DROP TABLE system_font_files;";
 const OLDER_THAN_7: &str = "ALTER TABLE local_families DROP COLUMN scripts_json;
-                            ALTER TABLE local_files DROP COLUMN scripts_json;";
+                            ALTER TABLE local_files DROP COLUMN scripts_json;
+                            ALTER TABLE local_families DROP COLUMN notes;";
 
 #[test]
 fn upgrade_from_version_4_keeps_the_catalogs() {
@@ -261,6 +263,29 @@ fn upgrade_from_version_4_keeps_the_catalogs() {
     assert!(db.get_provider_sync_state("fontshare").unwrap().is_none());
     assert!(db.manifest_stamps().unwrap().is_empty());
     assert!(db.system_font_files().unwrap().is_empty());
+}
+
+#[test]
+fn upgrade_from_version_7_keeps_everything_but_reads_family_files_again() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("cache.db");
+    let state = yafa_core::ProviderSyncState {
+        provider: "fontshare".into(),
+        etag: None,
+        last_modified: None,
+        last_synced_at: 1,
+    };
+    let mut db = CacheDb::open(&path).unwrap();
+    db.upsert_provider_sync_state(&state).unwrap();
+    drop(db);
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch("ALTER TABLE local_families DROP COLUMN notes; PRAGMA user_version = 7;")
+        .unwrap();
+    drop(old);
+
+    let db = CacheDb::open(&path).unwrap();
+    assert!(db.get_provider_sync_state("fontshare").unwrap().is_some());
+    assert!(db.manifest_stamps().unwrap().is_empty());
 }
 
 #[test]

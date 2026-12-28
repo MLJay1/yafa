@@ -17,7 +17,8 @@ use crate::model::{
 /// 6 aligned `families_fts.rowid` with `local_families.rowid`, indexed `catalog_entries(provider, slug)`,
 /// and tracked indexed custom tags in `family_custom_tags`.
 /// 7 added the scripts of fonts.
-const SCHEMA_VERSION: i32 = 7;
+/// 8 added the notes from `family.toml`.
+const SCHEMA_VERSION: i32 = 8;
 
 /// Remember which files were read last, so unchanged ones are not read again.
 /// An older yafa version leaves these tables behind when it resets a newer database.
@@ -110,6 +111,7 @@ pub struct FamilyRecord {
     pub source_url: Option<String>,
     pub license: LicenseKind,
     pub license_text_file: Option<String>,
+    pub notes: Option<String>,
     pub is_variable: bool,
     pub style_count: usize,
     pub tags: BTreeSet<String>,
@@ -152,6 +154,7 @@ pub struct FamilySummary {
     pub source_url: Option<String>,
     pub license: LicenseKind,
     pub license_text_file: Option<String>,
+    pub notes: Option<String>,
     pub is_variable: bool,
     pub style_count: usize,
     pub tags: BTreeSet<String>,
@@ -251,6 +254,17 @@ impl CacheDb {
             return Ok(());
         }
 
+        if version == 7 {
+            // Without its stamp, a `family.toml` is read again, and it may already have notes.
+            tx.execute_batch(
+                "ALTER TABLE local_families ADD COLUMN notes TEXT;
+                 DELETE FROM family_manifests;",
+            )?;
+            tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+            tx.commit()?;
+            return Ok(());
+        }
+
         if matches!(version, 2..=6) {
             // Keep the local index: it is how a missing library folder is recognized.
             if version < 4 {
@@ -261,6 +275,7 @@ impl CacheDb {
             tx.execute_batch(
                 "DELETE FROM provider_sync_state;
                  ALTER TABLE local_families ADD COLUMN scripts_json TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE local_families ADD COLUMN notes TEXT;
                  ALTER TABLE local_files ADD COLUMN scripts_json TEXT;",
             )?;
             tx.execute_batch(
@@ -329,6 +344,7 @@ impl CacheDb {
                 source_url TEXT,
                 license TEXT NOT NULL,
                 license_text_file TEXT,
+                notes TEXT,
                 is_variable INTEGER NOT NULL DEFAULT 0,
                 style_count INTEGER NOT NULL DEFAULT 0,
                 tags_json TEXT NOT NULL DEFAULT '[]',
@@ -620,8 +636,9 @@ impl CacheDb {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO local_families (
                     slug, name, designer, foundry, source, source_url, license, license_text_file,
-                    is_variable, style_count, tags_json, axes_json, updated_at, scripts_json
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                    is_variable, style_count, tags_json, axes_json, updated_at, scripts_json,
+                    notes
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(slug) DO UPDATE SET
                     name = excluded.name,
                     designer = excluded.designer,
@@ -630,6 +647,7 @@ impl CacheDb {
                     source_url = excluded.source_url,
                     license = excluded.license,
                     license_text_file = excluded.license_text_file,
+                    notes = excluded.notes,
                     is_variable = excluded.is_variable,
                     style_count = excluded.style_count,
                     tags_json = excluded.tags_json,
@@ -651,6 +669,7 @@ impl CacheDb {
                 axes_json,
                 now,
                 scripts_json,
+                family.notes,
             ])?;
 
             let mut rowid_stmt =
@@ -862,7 +881,8 @@ impl CacheDb {
             .conn
             .query_row(
                 "SELECT slug, name, designer, foundry, source, source_url, license, license_text_file,
-                        is_variable, style_count, tags_json, axes_json, updated_at, scripts_json
+                        is_variable, style_count, tags_json, axes_json, updated_at, scripts_json,
+                        notes
                  FROM local_families WHERE slug = ?1",
                 [slug],
                 row_to_family_summary,
@@ -889,7 +909,7 @@ impl CacheDb {
             let mut stmt = self.conn.prepare(
                 "SELECT f.slug, f.name, f.designer, f.foundry, f.source, f.source_url, f.license,
                         f.license_text_file, f.is_variable, f.style_count, f.tags_json, f.axes_json,
-                        f.updated_at, f.scripts_json
+                        f.updated_at, f.scripts_json, f.notes
                  FROM families_fts
                  JOIN local_families f ON f.slug = families_fts.slug
                  WHERE families_fts MATCH ?1
@@ -908,7 +928,7 @@ impl CacheDb {
             let mut stmt = self.conn.prepare(
                 "SELECT slug, name, designer, foundry, source, source_url, license,
                         license_text_file, is_variable, style_count, tags_json, axes_json, updated_at,
-                        scripts_json
+                        scripts_json, notes
                  FROM local_families
                  ORDER BY name COLLATE NOCASE ASC",
             )?;
@@ -1141,6 +1161,7 @@ fn row_to_family_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<FamilySumm
         source_url: row.get(5)?,
         license: LicenseKind::from_str_lossy(&license_str),
         license_text_file: row.get(7)?,
+        notes: row.get(14)?,
         is_variable: row.get::<_, i32>(8)? != 0,
         style_count: row.get::<_, i64>(9)? as usize,
         tags,

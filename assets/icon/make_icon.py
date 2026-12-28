@@ -1,8 +1,9 @@
-"""Draws the app icon: yafa.svg, yafa.ico (Windows) and PNGs (window, Linux).
+"""Draws the app icon: yafa.svg, yafa.ico (Windows) and PNGs (window, Linux, settings).
 
 Run `python assets/icon/make_icon.py` after changing it. Needs nothing but Python.
 The letter is redrawn from https://www.flaticon.com/free-icon/letter-y_12440735.
 The cream outline is added so that its black side stays visible on dark backgrounds.
+The other icons to choose from in the settings have the letter on a rounded square instead.
 """
 
 import math
@@ -21,6 +22,12 @@ CREAM = (251, 248, 223)
 OUTLINE = 20
 HEIGHT = 448
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+# How many units of the letter a square is wide, and how round its corners are.
+TILE = 592
+TILE_RADIUS = 0.22
+WHITE = (255, 255, 255)
+# The square, the letter, its two faces and the line between letter and square.
+TILES = {"tile": (CREAM, INK, WHITE, None), "dark-tile": (INK, INK, CREAM, CREAM)}
 
 
 def distance(polygon, x, y):
@@ -51,6 +58,34 @@ def draw(size):
             opacity, ink, cream = (
                 max(0, min(1, 0.5 - d / unit)) for d in (letter - outline, letter, face))
             color = [c + (i - c) * ink * (1 - cream) for c, i in zip(CREAM, INK)]
+            pixels += bytes(round(c) for c in color) + bytes([round(opacity * 255)])
+    return bytes(pixels)
+
+
+def draw_tile(size, square, letter_color, face_color, line_color):
+    """RGBA pixels of the letter on a rounded square."""
+    unit = TILE / size
+    half = TILE / 2 - (0.02 * TILE if size >= 32 else 0)
+    radius = 2 * half * TILE_RADIUS
+    thicker = max(0, 0.8 * unit - 11) if size < 40 else 0
+    line = max(9, 0.9 * unit)
+    pixels = bytearray()
+    for row in range(size):
+        for column in range(size):
+            x = 256 + (column + 0.5 - size / 2) * unit
+            y = 256 + (row + 0.5 - size / 2) * unit
+            dx, dy = abs(x - 256) - half + radius, abs(y - 256) - half + radius
+            corner = math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - radius
+            letter = distance(LETTER, x, y)
+            face = min(distance(f, x, y) for f in FACES) + thicker
+            color = square
+            layers = [(letter, letter_color), (face, face_color)]
+            if line_color:
+                layers.insert(0, (letter - line, line_color))
+            for d, paint in layers:
+                amount = max(0, min(1, 0.5 - d / unit))
+                color = [c + (p - c) * amount for c, p in zip(color, paint)]
+            opacity = max(0, min(1, 0.5 - corner / unit))
             pixels += bytes(round(c) for c in color) + bytes([round(opacity * 255)])
     return bytes(pixels)
 
@@ -106,5 +141,10 @@ if __name__ == "__main__":
     (folder / "yafa.svg").write_text(svg(), encoding="utf-8", newline="\n")
     (folder / "yafa.png").write_bytes(png(256, drawn[256]))
     (folder / "window.png").write_bytes(png(48, drawn[48]))
+    (folder / "letter-128.png").write_bytes(png(128, drawn[128]))
+    for name, colors in TILES.items():
+        for size in (48, 128):
+            tile = draw_tile(size, *colors)
+            (folder / f"{name}-{size}.png").write_bytes(png(size, tile))
     (folder / "yafa.ico").write_bytes(ico(
         [(s, png(s, p) if s == 256 else bitmap(s, p)) for s, p in drawn.items()]))

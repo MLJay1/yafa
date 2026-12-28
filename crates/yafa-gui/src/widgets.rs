@@ -271,7 +271,7 @@ pub(crate) fn style_dropdown<'a>(
     selected: usize,
     size: Size,
     ink: Color,
-    on_select: fn(usize) -> Message,
+    on_select: impl Fn(usize) -> Message + 'a,
 ) -> Element<'a, Message> {
     let labels = styles.iter().map(|style| style.label.as_str());
     dropdown(labels, Some(selected), size, ink, on_select)
@@ -283,7 +283,7 @@ pub(crate) fn dropdown<'a, 'l>(
     selected: Option<usize>,
     size: Size,
     ink: Color,
-    on_select: fn(usize) -> Message,
+    on_select: impl Fn(usize) -> Message + 'a,
 ) -> Element<'a, Message> {
     let choice = |(idx, label)| Choice {
         idx,

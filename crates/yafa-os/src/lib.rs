@@ -24,6 +24,8 @@ pub use types::{
     OsFontManager, SyncReport, SystemFontEntry, SystemFontOrigin,
 };
 pub use window::is_on_a_screen;
+#[cfg(target_os = "windows")]
+pub use window::set_taskbar_icon;
 
 #[cfg(target_os = "windows")]
 pub use windows::{

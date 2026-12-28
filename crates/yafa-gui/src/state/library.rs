@@ -14,7 +14,7 @@ use super::{
     SamplePreset, Screen, SyncScope, ToastNotice, UndoAction, default_sort_for_view,
 };
 use crate::installs::{InstallEnd, InstallJob, InstallStatus, plural};
-use crate::library::UninstallReport;
+use crate::library::{Rebuild, UninstallReport};
 use crate::selection::ConfirmAction;
 use crate::watcher::is_managed_drop_source;
 
@@ -43,6 +43,7 @@ impl AppState {
         self.yafa_state = YafaState::default();
         self.edits.discard(&self.yafa_state);
         self.drawer = None;
+        self.color_panel = None;
         self.active_preview = None;
         self.compare_items.clear();
         self.show_compare = false;
@@ -81,6 +82,7 @@ impl AppState {
         slug: String,
         name: String,
         offer: FontSourceOffer,
+        rebuild: Option<Rebuild>,
     ) -> Option<AppEffect> {
         if self.install_job(&slug).is_some_and(InstallJob::is_running) {
             return None;
@@ -90,6 +92,7 @@ impl AppState {
             slug: slug.clone(),
             name: name.clone(),
             offer: offer.clone(),
+            rebuild,
             status: InstallStatus::Waiting,
         });
         self.refresh_selection_summary();
@@ -97,6 +100,7 @@ impl AppState {
             slug,
             name,
             offer,
+            rebuild,
             activate_on_install: self.yafa_state.preferences.activate_on_install,
         })
     }
@@ -127,6 +131,7 @@ impl AppState {
         self.missing_active = snap.missing_active;
         self.switching_to = None;
         self.paths = Some(snap.paths);
+        let colors = self.canvas_colors();
         self.yafa_state = self
             .edits
             .rebase(snap.state, snap.saved_revision, &self.yafa_state);
@@ -165,36 +170,8 @@ impl AppState {
         self.local_preview_files = snap.local_preview_files;
         self.local_files_by_family = snap.local_files_by_family;
         self.license_texts = snap.license_texts;
-        self.compare_items.retain(|item| {
-            if item.card_id.starts_with("system:") {
-                return true;
-            }
-            match &item.font {
-                super::PreviewFont::Local { .. } => {
-                    self.local_files_by_family.contains_key(&item.slug)
-                }
-                super::PreviewFont::Online(_) => true,
-            }
-        });
-        let mut compare_needs_render = false;
-        for item in &mut self.compare_items {
-            if item.card_id.starts_with("system:") {
-                continue;
-            }
-            if let Some(new_path) = self.local_preview_files.get(&item.slug) {
-                let updated = super::PreviewFont::local(new_path.clone());
-                if item.font != updated || changed_local_slugs.contains(&item.slug) {
-                    item.font = updated;
-                    item.bitmap = None;
-                    compare_needs_render = true;
-                }
-            }
-        }
-        if self.compare_items.is_empty() {
-            self.show_compare = false;
-        } else if compare_needs_render {
-            effects.extend(self.compare_render_effects());
-        }
+        self.refresh_compared_files(&changed_local_slugs, effects);
+        self.refresh_edited_preview(&changed_local_slugs, effects);
         self.refresh_local_statuses();
         let drawer_files_changed = self
             .drawer
@@ -219,6 +196,10 @@ impl AppState {
             self.bump_render_epoch();
         }
         self.update_cards(effects);
+        // The colors of previews can have been changed on another computer.
+        if self.canvas_colors() != colors {
+            effects.extend(self.render_everything_again());
+        }
     }
 
     /// Someone with an empty library starts with the online fonts, once there are any.
@@ -341,9 +322,15 @@ impl AppState {
             }
             Some(ConfirmAction::Install(fonts)) => {
                 for (slug, name, offer) in fonts {
-                    effects.extend(self.start_install(slug, name, offer));
+                    effects.extend(self.start_install(slug, name, offer, None));
                 }
             }
+            Some(ConfirmAction::Rebuild {
+                slug,
+                name,
+                rebuild,
+                offer,
+            }) => effects.extend(self.start_install(slug, name, *offer, Some(rebuild))),
             None => {}
         }
     }
@@ -472,7 +459,7 @@ impl AppState {
                 .and_then(|c| c.primary_offer.clone().map(|offer| (c.name.clone(), offer)))
         };
         if let Some((name, offer)) = chosen {
-            effects.extend(self.start_install(slug, name, offer));
+            effects.extend(self.start_install(slug, name, offer, None));
         }
     }
 
@@ -499,8 +486,10 @@ impl AppState {
                         .find(|f| f.slug == family)
                         .map_or_else(|| family.to_string(), |f| f.name.clone())
                 });
-                if outcome.conflicts > 0 || outcome.activation_problem.is_some() {
+                if outcome.needs_attention() {
                     self.notify(ToastNotice::warning(summary));
+                } else if outcome.rebuilt.is_some() {
+                    self.notify(ToastNotice::info(summary));
                 } else {
                     self.status_banner = Some(summary);
                 }

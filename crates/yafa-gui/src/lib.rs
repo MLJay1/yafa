@@ -1,6 +1,7 @@
 //! Pure-Rust `iced` desktop application for `yafa`.
 
 mod cards;
+mod colors;
 mod compare;
 mod copy;
 mod dialogs;
@@ -8,6 +9,7 @@ pub mod edits;
 mod facets;
 mod filter_panel;
 mod grid;
+mod icon;
 pub mod installs;
 pub mod library;
 mod overview;
@@ -25,19 +27,22 @@ mod widgets;
 
 pub use copy::CopyKind;
 pub use facets::{CardFilters, FilterOptions, InstallFilter};
+pub use icon::window_icon;
 pub use installs::{InstallEnd, InstallJob, InstallOutcome, InstallStatus};
 pub use library::{
-    LoadOptions, Recovery, UninstallReport, copy_system_family, import_dropped_paths, load_library,
-    read_library, recover_library, resolve_collision, save_edits, uninstall_families,
+    LoadOptions, Rebuild, RebuildReport, Recovery, UninstallReport, copy_system_family,
+    import_dropped_paths, load_library, read_library, rebuild_family, recover_library,
+    resolve_collision, save_edits, save_family_details, uninstall_families,
 };
 pub use runtime::YafaApp;
 pub use search::score_card;
 pub use selection::{BatchAction, ConfirmAction};
 pub use state::{
     AppEffect, AppState, CanvasTheme, CardPreviewState, CardSpecimen, CatalogSyncResult,
-    CompareFontItem, DrawerState, FontCardItem, GlyphTile, LibrarySnapshot, LoadStatus, Message,
-    NavView, OverviewMode, PendingCollision, PreviewFont, PreviewStyleOption, ProviderFailure,
-    RenderedText, SamplePreset, Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter,
-    ToastNotice, UndoAction, apply_message,
+    CompareChange, CompareFontItem, DetailsEditor, DetailsField, DrawerState, FontCardItem,
+    GlyphTile, LibrarySnapshot, LoadStatus, Message, NavView, OverviewMode, PendingCollision,
+    PreviewFont, PreviewInk, PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset,
+    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction,
+    apply_message,
 };
 pub use widgets::{OverviewPictures, Picture};

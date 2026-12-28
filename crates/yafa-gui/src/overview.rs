@@ -2,22 +2,28 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, mouse_area, opaque, row, slider, space, text, text_input,
+    button, column, container, mouse_area, opaque, row, slider, space, text, text_editor,
+    text_input,
 };
 use iced::{Alignment, Background, Element, Length, Size};
-use yafa_core::{ActiveMode, ActiveSelection, AxisInfo, LicenseKind, PreviewAlignment};
+use yafa_core::{
+    ActiveMode, ActiveSelection, AxisInfo, FormatPreference, LicenseKind, PreviewAlignment,
+};
 use yafa_os::SystemFontOrigin;
 use yafa_render::FontInspection;
 
+use crate::colors::wide_color_button;
 use crate::copy::{CopyKind, attribution};
+use crate::installs::InstallJob;
+use crate::library::Rebuild;
 use crate::state::{
-    AppState, DrawerState, GLYPHS_PER_PAGE, Message, NavView, OverviewMode, WATERFALL_SIZES_PX,
-    code_point,
+    AppState, DetailsEditor, DetailsField, DrawerState, GLYPHS_PER_PAGE, Message, NavView,
+    OverviewMode, WATERFALL_SIZES_PX, code_point,
 };
 use crate::theme::{
     Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_elevated,
-    choice_btn_style, danger_red, ghost_btn_style, hairline, hairline_border, minimal_input_style,
-    on_accent, text_muted, text_primary, transparent_btn_style, warn_amber,
+    choice_btn_style, danger_red, ghost_btn_style, hairline, hairline_border, minimal_editor_style,
+    minimal_input_style, on_accent, text_muted, text_primary, transparent_btn_style, warn_amber,
 };
 use crate::widgets::{
     OverviewPictures, Picture, dropdown, horizontal, label_btn, modal, modal_panel, preview_note,
@@ -253,7 +259,10 @@ pub(crate) fn view_overview_modal<'a>(
         .push(copy_actions);
 
     if drawer.is_installed {
-        secondary_actions = secondary_actions.push(space::horizontal()).push(
+        let edit = label_btn("Edit Details", 11.0, text_primary(), 28.0)
+            .on_press_maybe(drawer.editor.is_none().then_some(Message::EditDetails))
+            .style(ghost_btn_style(drawer.editor.is_some()));
+        secondary_actions = secondary_actions.push(space::horizontal()).push(edit).push(
             button(
                 container(
                     text("Uninstall")
@@ -324,6 +333,7 @@ pub(crate) fn view_overview_modal<'a>(
         .align_y(Alignment::Center),
         secondary_actions,
     ]
+    .push(drawer.editor.as_ref().map(view_details_editor))
     .spacing(12);
 
     // --- Live Specimen Playground ---
@@ -521,7 +531,8 @@ pub(crate) fn view_overview_modal<'a>(
             .padding([7, 12])
             .width(Length::Fixed(310.0))
             .style(minimal_input_style),
-            coverage_badge,
+            container(coverage_badge).width(Length::Fill).clip(true),
+            wide_color_button(state),
         ]
         .spacing(12)
         .align_y(Alignment::Center),
@@ -652,9 +663,14 @@ pub(crate) fn view_overview_modal<'a>(
     // --- Installed Files ---
     if !drawer.files.is_empty() {
         let mut styles_section = column![
-            text(format!("FAMILY STYLES ({})", drawer.files.len()))
-                .size(11)
-                .color(text_muted()),
+            row![
+                text(format!("FAMILY STYLES ({})", drawer.files.len()))
+                    .size(11)
+                    .color(text_muted()),
+                space::horizontal(),
+                view_rebuild_choices(state, install),
+            ]
+            .align_y(Alignment::Center),
         ]
         .spacing(10);
 
@@ -737,18 +753,27 @@ pub(crate) fn view_overview_modal<'a>(
     }
 
     // --- Metadata, Alternative Sources, Collections & Custom Tags ---
-    let mut left_meta = column![
-        text("DETAILS & SOURCES").size(11).color(text_muted()),
-        meta_kv("FOUNDRY", foundry_label),
-        meta_kv("SOURCE", &drawer.source_name),
-    ]
-    .spacing(8)
-    .width(Length::FillPortion(1));
-
-    if let Some(origin_label) = origin_desc {
-        left_meta = left_meta.push(meta_kv("ORIGIN", origin_label));
-    } else {
-        left_meta = left_meta.push(meta_kv("LICENSE", license_label(drawer.license)));
+    let mut left_meta = column![text("DETAILS & SOURCES").size(11).color(text_muted())]
+        .spacing(8)
+        .width(Length::FillPortion(1));
+    if drawer.editor.is_none() {
+        // The designer alone has a line of their own below.
+        if drawer.foundry.is_some() || drawer.designer.is_none() {
+            left_meta = left_meta.push(meta_kv("FOUNDRY", foundry_label));
+        }
+        if let Some(designer) = &drawer.designer
+            && drawer.foundry.as_ref() != Some(designer)
+        {
+            left_meta = left_meta.push(meta_kv("DESIGNER", designer));
+        }
+        left_meta = left_meta.push(meta_kv("SOURCE", &drawer.source_name));
+        left_meta = left_meta.push(match origin_desc {
+            Some(origin) => meta_kv("ORIGIN", origin),
+            None => meta_kv("LICENSE", license_label(drawer.license)),
+        });
+        if let Some(notes) = &drawer.notes {
+            left_meta = left_meta.push(meta_kv("NOTES", notes));
+        }
     }
 
     if drawer.source_view == NavView::System
@@ -767,12 +792,6 @@ pub(crate) fn view_overview_modal<'a>(
             .spacing(8)
             .align_y(Alignment::Center),
         );
-    }
-
-    if let (Some(foundry), Some(designer)) = (&drawer.foundry, &drawer.designer)
-        && foundry != designer
-    {
-        left_meta = left_meta.push(meta_kv("DESIGNER", designer));
     }
 
     if !drawer.is_installed
@@ -1177,16 +1196,158 @@ fn view_glyph_browser<'a>(
 
 fn meta_kv<'a>(label: &'static str, value: &'a str) -> Element<'a, Message> {
     row![
-        text(label)
-            .size(10)
-            .color(text_muted())
-            .wrapping(Wrapping::None)
-            .width(78),
-        text(value).size(12).color(text_primary()),
+        // Beside the first line if there are several.
+        container(meta_label(label)).center_y(Length::Fixed(16.0)),
+        text(value)
+            .size(12)
+            .color(text_primary())
+            .wrapping(Wrapping::WordOrGlyph)
+            .width(Length::Fill),
     ]
     .spacing(8)
-    .align_y(Alignment::Center)
     .into()
+}
+
+fn meta_label<'a>(label: &'static str) -> Element<'a, Message> {
+    text(label)
+        .size(10)
+        .color(text_muted())
+        .wrapping(Wrapping::None)
+        .width(78)
+        .into()
+}
+
+const LICENSES: [LicenseKind; 9] = [
+    LicenseKind::Ofl,
+    LicenseKind::Apache,
+    LicenseKind::Mit,
+    LicenseKind::ItfFree,
+    LicenseKind::PublicDomain,
+    LicenseKind::OpenSource,
+    LicenseKind::CommercialFree,
+    LicenseKind::PersonalOnly,
+    LicenseKind::Unknown,
+];
+
+/// Between the name of the font and its preview while the user edits the details.
+fn view_details_editor(editor: &DetailsEditor) -> Element<'_, Message> {
+    let field = |label: &'static str, hint: &'static str, value: &str, field: DetailsField| {
+        let input = text_input(hint, value)
+            .size(12)
+            .padding([7, 10])
+            .width(Length::Fill)
+            .style(minimal_input_style);
+        let input = if editor.is_saving {
+            input
+        } else {
+            input
+                .on_input(move |input| Message::DetailsTyped(field, input))
+                .on_submit(Message::SaveDetails)
+        };
+        row![meta_label(label), input]
+            .spacing(8)
+            .align_y(Alignment::Center)
+    };
+    let license = dropdown(
+        LICENSES.into_iter().map(license_label),
+        LICENSES.iter().position(|kind| *kind == editor.license),
+        Size::new(210.0, 28.0),
+        text_primary(),
+        |idx| Message::SetDetailsLicense(LICENSES[idx]),
+    );
+    let mut notes = text_editor(&editor.notes)
+        .placeholder("Where it is used, what you paid for…")
+        .size(12)
+        .padding([7, 10])
+        .height(Length::Fixed(96.0))
+        .style(minimal_editor_style);
+    if !editor.is_saving {
+        notes = notes.on_action(Message::NotesEdited);
+    }
+    let can_save = editor.is_changed() && !editor.is_saving;
+    let save = if editor.is_saving {
+        "Saving…"
+    } else {
+        "Save Details"
+    };
+    let save_color = if can_save { on_accent() } else { text_muted() };
+    let buttons = row![
+        space::horizontal(),
+        label_btn("Cancel", 11.0, text_primary(), 28.0)
+            .on_press_maybe((!editor.is_saving).then_some(Message::CancelDetails))
+            .style(ghost_btn_style(false)),
+        label_btn(save, 11.0, save_color, 28.0)
+            .on_press_maybe(can_save.then_some(Message::SaveDetails))
+            .style(move |theme, status| {
+                if can_save {
+                    accent_btn_style()(theme, status)
+                } else {
+                    ghost_btn_style(false)(theme, status)
+                }
+            }),
+    ]
+    .spacing(6);
+    let fields = column![
+        field(
+            "DESIGNER",
+            "Who drew it",
+            &editor.designer,
+            DetailsField::Designer
+        ),
+        field(
+            "FOUNDRY",
+            "Who publishes it",
+            &editor.foundry,
+            DetailsField::Foundry
+        ),
+        row![meta_label("LICENSE"), license]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        field(
+            "SOURCE URL",
+            "https://…",
+            &editor.source_url,
+            DetailsField::SourceUrl
+        ),
+    ]
+    .spacing(6)
+    .width(Length::Fill);
+    let notes = column![text("NOTES").size(10).color(text_muted()), notes, buttons]
+        .spacing(6)
+        .width(Length::Fill);
+    container(row![fields, notes].spacing(20))
+        .padding(14)
+        .style(|_| container::Style {
+            border: hairline_border(hairline()),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Buttons that get an installed font in the other format, or get it again.
+fn view_rebuild_choices<'a>(
+    state: &'a AppState,
+    install: Option<&'a InstallJob>,
+) -> Element<'a, Message> {
+    if let Some(job) = install {
+        return label_btn(job.button_label(), 11.0, text_muted(), 24.0)
+            .padding([0, 10])
+            .style(ghost_btn_style(false))
+            .into();
+    }
+    let buttons = state.rebuild_choices().into_iter().map(|(rebuild, _)| {
+        let label = match rebuild {
+            Rebuild::Switch(FormatPreference::VariablePreferred) => "Switch to Variable…",
+            Rebuild::Switch(FormatPreference::StaticPreferred) => "Switch to Static…",
+            Rebuild::Again(_) => "Re-download…",
+        };
+        label_btn(label, 11.0, text_primary(), 24.0)
+            .padding([0, 10])
+            .on_press(Message::AskRebuild(rebuild))
+            .style(ghost_btn_style(false))
+            .into()
+    });
+    row(buttons).spacing(6).into()
 }
 
 /// The license by name, unless it isn't known.
