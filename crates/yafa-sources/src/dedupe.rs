@@ -158,10 +158,11 @@ pub fn merge_catalog_entries(
 
 /// Every source counts popularity in its own way. This replaces the numbers with the share of the
 /// source's other fonts that are less popular, from 0 to 1. If all fonts of a source have the same
-/// number, it says nothing.
+/// number, it says nothing. Neither does zero: Fontshare has it for fonts it doesn't count.
 fn rank_popularity(entries: &mut [CatalogEntry]) {
     let mut scores: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    for entry in entries.iter() {
+    for entry in entries.iter_mut() {
+        entry.popularity_score = entry.popularity_score.filter(|score| *score > 0.0);
         if let Some(score) = entry.popularity_score {
             let provider = entry.provider.as_str().to_string();
             scores.entry(provider).or_default().push(score);

@@ -103,6 +103,7 @@ fn popularity_is_comparable_between_sources() {
             scored(ProviderKind::Fontshare, "f-first", Some(900.0)),
             scored(ProviderKind::Fontshare, "f-last", Some(3.0)),
             scored(ProviderKind::Fontshare, "f-unknown", None),
+            scored(ProviderKind::Fontshare, "f-zero", Some(0.0)),
             // In both. The higher place counts.
             scored(ProviderKind::Fontshare, "g-last", Some(40.0)),
             // The same number for every font, as in font lists from before.
@@ -121,7 +122,7 @@ fn popularity_is_comparable_between_sources() {
     assert_eq!(score("g-last"), Some(0.5));
     assert_eq!(score("f-first"), Some(1.0));
     assert_eq!(score("f-last"), Some(0.0));
-    for slug in ["f-unknown", "s-one", "s-two"] {
+    for slug in ["f-unknown", "f-zero", "s-one", "s-two"] {
         assert_eq!(score(slug), None, "{slug}");
     }
 }
