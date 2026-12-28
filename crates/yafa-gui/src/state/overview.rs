@@ -8,7 +8,7 @@ use yafa_render::{FontInspection, TextCoverage};
 use super::{
     AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DrawerState, FontCardItem,
     NavView, PreviewFont, SpecimenBitmap, default_style_index, local_style_options,
-    online_style_options,
+    online_style_options, to_render_align,
 };
 
 impl AppState {
@@ -31,6 +31,7 @@ impl AppState {
             letter_spacing_em: drawer.letter_spacing_em,
             line_height: drawer.line_height,
             wrap_width_px: drawer.paragraph_mode.then_some(760),
+            align: to_render_align(self.yafa_state.preferences.preview_alignment),
             variations: drawer.variations(),
             features: drawer.features(),
             foreground: fg,
@@ -84,10 +85,18 @@ impl AppState {
     }
 
     /// Refreshes the overview of a font whose files were just installed, changed, or removed.
-    pub(super) fn refresh_drawer_files(&mut self, effects: &mut Vec<AppEffect>) {
+    pub(super) fn refresh_drawer_files(
+        &mut self,
+        files_changed: bool,
+        effects: &mut Vec<AppEffect>,
+    ) {
         let Some(drawer) = &mut self.drawer else {
             return;
         };
+        // System fonts are managed by the OS, not the local library folder.
+        if drawer.source_view == NavView::System {
+            return;
+        }
         let Some(files) = self
             .local_files_by_family
             .get(&drawer.slug)
@@ -97,6 +106,7 @@ impl AppState {
                 drawer.is_installed = false;
                 drawer.files.clear();
                 drawer.local_preview_path = None;
+                drawer.local_face_index = 0;
                 drawer.license_text = None;
                 if let Some(offer) = drawer.selected_offer().cloned() {
                     drawer.styles = online_style_options(&offer);
@@ -115,6 +125,7 @@ impl AppState {
         drawer.files = files.clone();
         drawer.license_text = self.license_texts.get(&drawer.slug).cloned();
         drawer.local_preview_path = self.local_preview_files.get(&drawer.slug).cloned();
+        drawer.local_face_index = 0;
         let Some(paths) = &self.paths else {
             return;
         };
@@ -123,12 +134,15 @@ impl AppState {
         drawer.selected_style_idx = drawer
             .selected_style_idx
             .min(drawer.styles.len().saturating_sub(1));
-        // The preview now comes from the installed file instead of the online one.
-        if drawer.font() != previous {
-            drawer.selected_style_idx = default_style_index(&drawer.styles);
+        // Re-render/re-inspect if the preview switched from online to local or local files changed in-place.
+        if drawer.font() != previous || files_changed {
+            if drawer.font() != previous {
+                drawer.selected_style_idx = default_style_index(&drawer.styles);
+            }
             drawer.reset_for_new_font();
             effects.extend(self.drawer_render_effect());
             effects.extend(self.drawer_inspect_effect());
+            effects.extend(self.drawer_coverage_effect());
         }
     }
 
@@ -264,6 +278,7 @@ impl AppState {
                 styles,
                 selected_style_idx: default_style_idx,
                 local_preview_path: card.local_preview_path,
+                local_face_index: card.local_face_index,
                 online_preview_url: card.online_preview_url,
                 selected_source_idx: 0,
                 offers,

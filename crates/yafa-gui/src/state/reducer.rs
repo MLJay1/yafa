@@ -308,6 +308,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state
                 .installs
                 .retain(|job| job.slug != slug || job.is_running());
+            state.refresh_selection_summary();
         }
         Message::InstallFinished { slug, end } => state.install_finished(slug, end),
         Message::ToggleFamilyActive(slug) => state.toggle_family_active(slug, &mut effects),
@@ -369,6 +370,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ForgetMissingFonts => {
             let entries = std::mem::take(&mut state.missing_active);
             state.yafa_state.forget_active_entries(&entries);
+            state.refresh_local_statuses();
             state.update_cards(&mut effects);
             effects.push(AppEffect::SaveAndSyncActive);
         }
@@ -497,6 +499,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if state.yafa_state.preferences.preview_alignment != alignment {
                 state.yafa_state.preferences.preview_alignment = alignment;
                 effects.push(AppEffect::SaveStateOnly);
+                effects.extend(state.drawer_render_effect());
+                effects.extend(state.compare_render_effects());
             }
         }
         Message::ToggleConvertWoff2 => {

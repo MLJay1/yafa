@@ -295,6 +295,8 @@ impl AppState {
         self.selected_tags.clear();
         self.favorites_only = false;
         self.selected_collection = None;
+        self.renaming_collection = None;
+        self.confirm_delete_collection = None;
         self.system_origin_filter = SystemOriginFilter::All;
         self.sample_preset = SamplePreset::Names;
         self.sample_text.clear();

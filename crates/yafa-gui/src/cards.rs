@@ -92,6 +92,10 @@ impl AppState {
             .collect();
 
         let local_preview_path = self.local_preview_files.get(&fam.slug).cloned();
+        let online_preview_url = active_offer
+            .preview_font_url
+            .clone()
+            .or_else(|| alts.iter().find_map(|o| o.preview_font_url.clone()));
         Some(FontCardItem {
             id: format!("online:{}", fam.id),
             slug: fam.slug.clone(),
@@ -114,7 +118,8 @@ impl AppState {
             local_status: fam.local_status,
             is_favorite: self.yafa_state.favorites.contains(&fam.slug),
             local_preview_path,
-            online_preview_url: active_offer.preview_font_url.clone(),
+            local_face_index: 0,
+            online_preview_url,
             source_name: active_offer.provider.display_name().to_string(),
             source_url: active_offer.homepage_url.clone(),
             primary_offer: Some(active_offer.clone()),
@@ -156,6 +161,7 @@ impl AppState {
             },
             is_favorite: self.yafa_state.favorites.contains(&fam.slug),
             local_preview_path: self.local_preview_files.get(&fam.slug).cloned(),
+            local_face_index: 0,
             online_preview_url: None,
             primary_offer: None,
             alternative_sources: Vec::new(),
@@ -236,6 +242,7 @@ impl AppState {
                     local_status: LocalStatus::InLibrary,
                     is_favorite: self.yafa_state.favorites.contains(&slug),
                     local_preview_path: Some(preview.path.clone()),
+                    local_face_index: preview.face_index,
                     online_preview_url: None,
                     primary_offer: None,
                     alternative_sources: Vec::new(),

@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iced::futures::{SinkExt, Stream};
@@ -77,9 +77,11 @@ pub struct YafaApp {
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
+    inspect_slot: RenderSlot,
     coverage_slot: RenderSlot,
     compare_slots: HashMap<String, RenderSlot>,
     latest_render_epoch: Arc<AtomicU64>,
+    visible_card_ids: Arc<RwLock<HashSet<String>>>,
     search_input_id: Id,
     card_preview_input_id: Id,
     scrollable_id: Id,
@@ -153,9 +155,11 @@ impl YafaApp {
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
+            inspect_slot: RenderSlot::default(),
             coverage_slot: RenderSlot::default(),
             compare_slots: HashMap::new(),
             latest_render_epoch,
+            visible_card_ids: Arc::new(RwLock::new(HashSet::new())),
             search_input_id,
             card_preview_input_id,
             scrollable_id,
@@ -273,7 +277,10 @@ impl YafaApp {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let rendered_card = match &message {
-            Message::SpecimenRendered { card_id, .. } => Some(card_id.clone()),
+            Message::SpecimenRendered { card_id, .. } => {
+                let prev = self.state.specimens.get(card_id).map(BitmapStamp::of);
+                Some((card_id.clone(), prev))
+            }
             _ => None,
         };
         if let Message::InstallFinished { slug, .. } = &message {
@@ -292,9 +299,11 @@ impl YafaApp {
 
         let effects = apply_message(&mut self.state, message);
 
-        // Keep atomic render epoch synced so queued stale tasks can bail out before HTTP/raster.
+        // Keep atomic render epoch and visible-card set synced so queued stale or off-screen
+        // tasks bail out before doing HTTP downloads or rasterization.
         self.latest_render_epoch
             .store(self.state.render_epoch, Ordering::Relaxed);
+        self.sync_visible_card_ids();
         self.show_bitmaps(rendered_card);
         self.update_watch();
 
@@ -328,14 +337,35 @@ impl YafaApp {
         Task::batch(tasks)
     }
 
+    fn sync_visible_card_ids(&self) {
+        let cols = self.state.effective_columns();
+        let total = self.state.cached_cards.len();
+        let row_range = self.state.visible_row_range(total);
+        let start_idx = (row_range.start * cols).min(total);
+        let end_idx = (row_range.end * cols).min(total);
+        let mut visible = self
+            .visible_card_ids
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        visible.clear();
+        visible.extend(
+            self.state.cached_cards[start_idx..end_idx]
+                .iter()
+                .map(|c| c.id.clone()),
+        );
+    }
+
     /// Prepares the images in the state for display, and lets go of those that are gone.
-    fn show_bitmaps(&mut self, rendered_card: Option<String>) {
+    fn show_bitmaps(&mut self, rendered_card: Option<(String, Option<BitmapStamp>)>) {
         let state = &mut self.state;
-        if let Some(card_id) = rendered_card
+        if let Some((card_id, prev)) = rendered_card
             && let Some(specimen) = state.specimens.get(&card_id)
         {
-            self.card_handles
-                .insert(card_id, Picture::new(&specimen.bitmap));
+            let cur = BitmapStamp::of(specimen);
+            if prev != Some(cur) || !self.card_handles.contains_key(&card_id) {
+                self.card_handles
+                    .insert(card_id, Picture::new(&specimen.bitmap));
+            }
         }
         // Bound in-memory specimens and GPU handles via LRU eviction, and drop handles for any
         // specimens cleared outright (e.g. when switching libraries).
@@ -547,10 +577,20 @@ impl YafaApp {
                 let loader = self.preview_loader();
                 let turn = Arc::clone(&self.preview_semaphore);
                 let latest_epoch = Arc::clone(&self.latest_render_epoch);
+                let visible_cards = Arc::clone(&self.visible_card_ids);
                 Task::future(async move {
+                    let should_skip = || {
+                        epoch < latest_epoch.load(Ordering::Relaxed)
+                            || !visible_cards
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains(&card_id)
+                    };
+                    if should_skip() {
+                        return Message::SpecimenRenderSkipped { card_id, epoch };
+                    }
                     let _permit = turn.acquire_owned().await;
-                    let is_outdated = || epoch < latest_epoch.load(Ordering::Relaxed);
-                    if is_outdated() {
+                    if should_skip() {
                         return Message::SpecimenRenderSkipped { card_id, epoch };
                     }
                     let Some(path) = loader.font_path(&font).await else {
@@ -560,11 +600,12 @@ impl YafaApp {
                             font,
                         };
                     };
-                    if is_outdated() {
+                    if should_skip() {
                         return Message::SpecimenRenderSkipped { card_id, epoch };
                     }
+                    let font_for_req = font.clone();
                     let request = move |path: &Path| {
-                        render_request(path, text, font_size_px)
+                        render_request(&font_for_req, path, text, font_size_px)
                             .with_max_width(Some(max_width_px))
                             .with_colors(foreground, background)
                             .with_padding(6)
@@ -600,11 +641,12 @@ impl YafaApp {
                 } else {
                     text.clone()
                 };
+                let font_for_req = font.clone();
                 self.render_task(
                     self.card_preview_slot.next(),
                     font,
                     move |path| {
-                        render_request(path, shown, font_size_px)
+                        render_request(&font_for_req, path, shown, font_size_px)
                             .with_variations(variations)
                             .with_max_width(Some(max_width_px))
                             .with_colors(foreground, background)
@@ -634,30 +676,35 @@ impl YafaApp {
                 letter_spacing_em,
                 line_height,
                 wrap_width_px,
+                align,
                 variations,
                 features,
                 foreground,
                 background,
-            } => self.render_task(
-                self.drawer_slot.next(),
-                font,
-                move |path| {
-                    render_request(path, text, font_size_px)
-                        .with_letter_spacing(letter_spacing_em)
-                        .with_line_height(line_height)
-                        .with_wrap_width(wrap_width_px)
-                        .with_variations(variations)
-                        .with_features(features)
-                        .with_max_width(Some(1200))
-                        .with_colors(foreground, background)
-                        .with_padding(12)
-                        .scaled(scale)
-                },
-                move |font, specimen| Message::DrawerSpecimenRendered {
+            } => {
+                let font_for_req = font.clone();
+                self.render_task(
+                    self.drawer_slot.next(),
                     font,
-                    bitmap: bitmap(&specimen, scale),
-                },
-            ),
+                    move |path| {
+                        render_request(&font_for_req, path, text, font_size_px)
+                            .with_letter_spacing(letter_spacing_em)
+                            .with_line_height(line_height)
+                            .with_wrap_width(wrap_width_px)
+                            .with_align(align)
+                            .with_variations(variations)
+                            .with_features(features)
+                            .with_max_width(Some(1200))
+                            .with_colors(foreground, background)
+                            .with_padding(12)
+                            .scaled(scale)
+                    },
+                    move |font, specimen| Message::DrawerSpecimenRendered {
+                        font,
+                        bitmap: bitmap(&specimen, scale),
+                    },
+                )
+            }
             AppEffect::CheckTextCoverage { font, text } => {
                 let loader = self.preview_loader();
                 let ticket = self.coverage_slot.next();
@@ -668,11 +715,17 @@ impl YafaApp {
                     let path = loader.font_path(&font).await?;
                     let turn = ticket.wait().await?;
                     let check_text = text.clone();
+                    let font_for_key = font.clone();
                     let checked = tokio::task::spawn_blocking(move || {
-                        let key = font_key(&path);
+                        let key = font_key_for(&font_for_key, &path);
                         loader
                             .renderer
-                            .check_coverage_from_path(&key, &path, 0, &check_text)
+                            .check_coverage_from_path(
+                                &key,
+                                &path,
+                                font_for_key.face_index(),
+                                &check_text,
+                            )
                             .ok()
                     })
                     .await
@@ -694,20 +747,23 @@ impl YafaApp {
                 letter_spacing_em,
                 line_height,
                 wrap_width_px,
+                align,
                 max_width_px,
                 foreground,
                 background,
             } => {
                 let slot = self.compare_slots.entry(card_id.clone()).or_default();
                 let ticket = slot.next();
+                let font_for_req = font.clone();
                 self.render_task(
                     ticket,
                     font,
                     move |path| {
-                        render_request(path, text, font_size_px)
+                        render_request(&font_for_req, path, text, font_size_px)
                             .with_letter_spacing(letter_spacing_em)
                             .with_line_height(line_height)
                             .with_wrap_width(wrap_width_px)
+                            .with_align(align)
                             .with_max_width(Some(max_width_px))
                             .with_colors(foreground, background)
                             .with_padding(10)
@@ -729,38 +785,52 @@ impl YafaApp {
                 features,
                 foreground,
                 background,
-            } => self.render_task(
-                self.glyph_slot.next(),
-                font,
-                move |path| {
-                    render_request(path, text, font_size_px)
-                        .with_variations(variations)
-                        .with_features(features)
-                        .with_max_width(Some(1400))
-                        .with_colors(foreground, background)
-                        .with_padding(10)
-                        .scaled(scale)
-                },
-                move |font, specimen| Message::GlyphSpecimenRendered {
+            } => {
+                let font_for_req = font.clone();
+                self.render_task(
+                    self.glyph_slot.next(),
                     font,
-                    bitmap: bitmap(&specimen, scale),
-                },
-            ),
+                    move |path| {
+                        render_request(&font_for_req, path, text, font_size_px)
+                            .with_variations(variations)
+                            .with_features(features)
+                            .with_max_width(Some(1400))
+                            .with_colors(foreground, background)
+                            .with_padding(10)
+                            .scaled(scale)
+                    },
+                    move |font, specimen| Message::GlyphSpecimenRendered {
+                        font,
+                        bitmap: bitmap(&specimen, scale),
+                    },
+                )
+            }
             AppEffect::InspectFont { slug: _, font } => {
                 let loader = self.preview_loader();
+                let ticket = self.inspect_slot.next();
                 Task::future(async move {
+                    if !ticket.is_current() {
+                        return None;
+                    }
                     let Some(path) = loader.font_path(&font).await else {
-                        return Some(Message::PreviewFailed(font));
+                        return ticket.is_current().then_some(Message::PreviewFailed(font));
                     };
+                    let turn = ticket.wait().await?;
+                    let font_for_key = font.clone();
                     let inspected = tokio::task::spawn_blocking(move || {
-                        let key = font_key(&path);
-                        loader.renderer.inspect_from_path(&key, &path, 0).ok()
-                    });
-                    inspected
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|inspection| Message::FontInspected { font, inspection })
+                        let key = font_key_for(&font_for_key, &path);
+                        loader
+                            .renderer
+                            .inspect_from_path(&key, &path, font_for_key.face_index())
+                            .ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten()?;
+                    turn.is_current().then_some(Message::FontInspected {
+                        font,
+                        inspection: inspected,
+                    })
                 })
                 .then(|msg| msg.map_or_else(Task::none, Task::done))
             }
@@ -990,11 +1060,12 @@ impl YafaApp {
         }
         let pending = self.state.pending_collisions.iter();
         let undecided = pending.map(|c| &c.collision.incoming_source);
-        let ignored = undecided.chain(&self.state.snoozed_collisions);
-        if watch.ignored.len() != ignored.clone().count()
-            || !ignored.clone().all(|path| watch.ignored.contains(path))
-        {
-            watch.ignored = ignored.cloned().collect();
+        let new_ignored: HashSet<PathBuf> = undecided
+            .chain(&self.state.snoozed_collisions)
+            .cloned()
+            .collect();
+        if watch.ignored != new_ignored {
+            watch.ignored = new_ignored;
             watch.generation = watch.generation.wrapping_add(1);
         }
     }
@@ -1213,20 +1284,38 @@ impl RenderTicket {
     }
 }
 
-/// Identifies a font file in the renderer's caches. Changes when the file is replaced.
-fn font_key(path: &Path) -> String {
-    let version = std::fs::metadata(path).ok().map(|meta| {
-        let modified = meta.modified().ok();
-        let modified = modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        (meta.len(), modified.unwrap_or_default().as_nanos())
-    });
-    let (size, modified) = version.unwrap_or_default();
-    format!("{}|{size}|{modified}", path.to_string_lossy())
+/// Identifies a font file in the renderer's caches.
+///
+/// Local files include their modification time so replacing a file in-place invalidates cached
+/// renders. Online preview cache files are content-addressed by URL and have their mtime touched
+/// for LRU, so omitting mtime prevents spurious 100% cache misses in `FontRenderer`.
+fn font_key_for(font: &PreviewFont, path: &Path) -> String {
+    match font {
+        PreviewFont::Online(_) => {
+            let size = std::fs::metadata(path).ok().map_or(0, |m| m.len());
+            format!("online:{}|{size}", path.to_string_lossy())
+        }
+        PreviewFont::Local { .. } => {
+            let version = std::fs::metadata(path).ok().map(|meta| {
+                let modified = meta.modified().ok();
+                let modified = modified.and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+                (meta.len(), modified.unwrap_or_default().as_nanos())
+            });
+            let (size, modified) = version.unwrap_or_default();
+            format!("{}|{size}|{modified}", path.to_string_lossy())
+        }
+    }
 }
 
 /// Reads the file's details, so it belongs on a background thread.
-fn render_request(path: &Path, text: String, font_size_px: f32) -> RenderRequest {
-    RenderRequest::new(font_key(path), text, font_size_px)
+fn render_request(
+    font: &PreviewFont,
+    path: &Path,
+    text: String,
+    font_size_px: f32,
+) -> RenderRequest {
+    RenderRequest::new(font_key_for(font, path), text, font_size_px)
+        .with_face_index(font.face_index())
 }
 
 fn bitmap(specimen: &RenderedSpecimen, scale: f32) -> SpecimenBitmap {
@@ -1235,6 +1324,25 @@ fn bitmap(specimen: &RenderedSpecimen, scale: f32) -> SpecimenBitmap {
         height: specimen.height,
         rgba: specimen.rgba.clone(),
         scale,
+    }
+}
+
+/// Identity stamp of a cached card specimen so `show_bitmaps` skips rebuilding GPU handles
+/// when an incoming stale render was rejected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BitmapStamp {
+    ptr: *const u8,
+    len: usize,
+    epoch: u64,
+}
+
+impl BitmapStamp {
+    fn of(specimen: &crate::state::CardSpecimen) -> Self {
+        Self {
+            ptr: specimen.bitmap.rgba.as_ptr(),
+            len: specimen.bitmap.rgba.len(),
+            epoch: specimen.epoch,
+        }
     }
 }
 
@@ -1247,7 +1355,13 @@ impl ShownBitmap {
     fn show(&mut self, bitmap: Option<&SpecimenBitmap>) {
         // As long as the old pixels are kept, nothing else can be stored in their place.
         let is_same = match (&self.0, bitmap) {
-            (Some((old, _)), Some(new)) => old.rgba.as_ptr() == new.rgba.as_ptr(),
+            (Some((old, _)), Some(new)) => {
+                old.rgba.as_ptr() == new.rgba.as_ptr()
+                    && old.rgba.len() == new.rgba.len()
+                    && old.width == new.width
+                    && old.height == new.height
+                    && old.scale.to_bits() == new.scale.to_bits()
+            }
             (None, None) => true,
             _ => false,
         };
@@ -1386,7 +1500,7 @@ struct PreviewLoader {
 impl PreviewLoader {
     async fn font_path(&self, font: &PreviewFont) -> Option<PathBuf> {
         match font {
-            PreviewFont::Local(path) => Some(path.clone()),
+            PreviewFont::Local { path, .. } => Some(path.clone()),
             PreviewFont::Online(url) => self
                 .cache
                 .as_ref()?
@@ -1485,6 +1599,13 @@ async fn sync_catalog(
         requests.spawn(async move {
             let result = provider.fetch_catalog(http.as_ref(), &headers).await;
             (id, headers, result)
+        });
+    }
+    if attempted.is_empty() {
+        return Ok(CatalogSyncResult {
+            families: Vec::new(),
+            attempted,
+            failures: Vec::new(),
         });
     }
     let fetched = requests.join_all().await;

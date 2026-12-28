@@ -1,13 +1,17 @@
 //! The scrolling grid or list of font cards.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 
+use iced::advanced::widget::{Operation, Tree, tree};
+use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Id, button, column, container, keyed_column, mouse_area, row, slider, space, text,
+use iced::widget::{Id, button, column, container, mouse_area, row, slider, space, text};
+use iced::{
+    Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
+    Renderer, Size, Theme, Vector,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Size};
 use yafa_core::LicenseKind;
 use yafa_os::SystemFontOrigin;
 use yafa_sources::LocalStatus;
@@ -127,15 +131,21 @@ pub(crate) fn view_grid<'a>(
     // Room to scroll the last row out from under what floats there.
     bottom_pad += state.covered_height();
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     enum GridSlot {
         TopPad,
-        Row(usize),
+        Row {
+            compact: bool,
+            cols: usize,
+            index: usize,
+        },
         BottomPad,
     }
 
-    let mut items: Vec<(GridSlot, Element<'a, Message>)> = Vec::with_capacity(row_range.len() + 2);
-    items.push((GridSlot::TopPad, space::vertical().height(top_pad).into()));
+    let mut keys: Vec<GridSlot> = Vec::with_capacity(row_range.len() + 2);
+    let mut children: Vec<Element<'a, Message>> = Vec::with_capacity(row_range.len() + 2);
+    keys.push(GridSlot::TopPad);
+    children.push(space::vertical().height(top_pad).into());
 
     for r in row_range {
         let start = r * cols;
@@ -165,15 +175,18 @@ pub(crate) fn view_grid<'a>(
         for _ in end..start + cols {
             grid_row = grid_row.push(space::horizontal().height(card_h));
         }
-        items.push((GridSlot::Row(r), grid_row.into()));
+        keys.push(GridSlot::Row {
+            compact: state.compact_list,
+            cols,
+            index: r,
+        });
+        children.push(grid_row.into());
     }
 
-    items.push((
-        GridSlot::BottomPad,
-        space::vertical().height(bottom_pad).into(),
-    ));
+    keys.push(GridSlot::BottomPad);
+    children.push(space::vertical().height(bottom_pad).into());
 
-    let list_col = keyed_column(items).spacing(0).width(Length::Fill);
+    let list_col: Element<'a, Message> = VirtualColumn { keys, children }.into();
 
     let grid = slim_scrollable(list_col)
         .id(scrollable_id.clone())
@@ -697,4 +710,199 @@ fn view_active_compact_row<'a>(
         .spacing(2),
     );
     card_area(&preview.card_id, compact_frame(state, row, look))
+}
+
+/// Vertical column that always reconciles child widget `Tree`s by key `K`, even when the
+/// sliding virtual-scroll window keeps the exact same child count.
+///
+/// Unlike `iced::widget::keyed_column` (which falls back to positional diffing when
+/// `old.len() == new.len()`), this keeps `SpecimenInput` focus/caret and open dropdowns intact
+/// as rows enter and leave the top/bottom of the viewport.
+struct VirtualColumn<'a, K> {
+    keys: Vec<K>,
+    children: Vec<Element<'a, Message>>,
+}
+
+struct VirtualColumnState<K> {
+    keys: Vec<K>,
+}
+
+impl<K: Copy + Eq + Hash + 'static> Widget<Message, Theme, Renderer> for VirtualColumn<'_, K> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<VirtualColumnState<K>>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(VirtualColumnState {
+            keys: self.keys.clone(),
+        })
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.children.iter().map(Tree::new).collect()
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        let state = tree.state.downcast_mut::<VirtualColumnState<K>>();
+        if state.keys == self.keys {
+            tree.diff_children(&self.children);
+            return;
+        }
+        let old_keys = std::mem::take(&mut state.keys);
+        let old_children = std::mem::take(&mut tree.children);
+        let mut pool: HashMap<K, Tree> = old_keys.into_iter().zip(old_children).collect();
+
+        let mut next_children = Vec::with_capacity(self.children.len());
+        for (&key, child) in self.keys.iter().zip(&self.children) {
+            if let Some(mut existing) = pool.remove(&key) {
+                existing.diff(child.as_widget());
+                next_children.push(existing);
+            } else {
+                next_children.push(Tree::new(child));
+            }
+        }
+        state.keys = self.keys.clone();
+        tree.children = next_children;
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let child_limits = limits.loose().height(Length::Shrink);
+        let mut y = 0.0_f32;
+        let mut max_w = 0.0_f32;
+        let mut nodes = Vec::with_capacity(self.children.len());
+        for (child, child_tree) in self.children.iter_mut().zip(&mut tree.children) {
+            let mut node = child
+                .as_widget_mut()
+                .layout(child_tree, renderer, &child_limits);
+            node.move_to_mut(Point::new(0.0, y));
+            let sz = node.size();
+            y += sz.height;
+            max_w = max_w.max(sz.width);
+            nodes.push(node);
+        }
+        let size = limits.resolve(Length::Fill, Length::Shrink, Size::new(max_w, y));
+        layout::Node::with_children(size, nodes)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.container(None, layout.bounds());
+        operation.traverse(&mut |operation| {
+            self.children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+                .for_each(|((child, state), layout)| {
+                    child
+                        .as_widget_mut()
+                        .operate(state, layout, renderer, operation);
+                });
+        });
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        for ((child, state), layout) in self
+            .children
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            child.as_widget_mut().update(
+                state, event, layout, cursor, renderer, clipboard, shell, viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.children
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+            .map(|((child, state), layout)| {
+                child
+                    .as_widget()
+                    .mouse_interaction(state, layout, cursor, viewport, renderer)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for ((child, state), layout) in self
+            .children
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+        {
+            if layout.bounds().intersection(viewport).is_some() {
+                child
+                    .as_widget()
+                    .draw(state, renderer, theme, style, layout, cursor, viewport);
+            }
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+impl<'a, K: Copy + Eq + Hash + 'static> From<VirtualColumn<'a, K>> for Element<'a, Message> {
+    fn from(column: VirtualColumn<'a, K>) -> Self {
+        Element::new(column)
+    }
 }

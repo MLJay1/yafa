@@ -14,7 +14,7 @@ use crate::theme::{
     TEXT_PRIMARY, choice_btn_style, cream_slider_style, ghost_btn_style, hairline_border,
     minimal_input_style, slim_scrollbar_style,
 };
-use crate::widgets::{Picture, horizontal, modal, specimen_image, truncate_label};
+use crate::widgets::{Picture, horizontal, modal, preview_note, specimen_image, truncate_label};
 
 pub fn view_compare_modal<'a>(
     state: &'a AppState,
@@ -176,6 +176,7 @@ fn view_side_by_side_layout<'a>(
     let mut columns = row![].spacing(12).width(Length::Fill);
     for item in &state.compare_items {
         columns = columns.push(view_compare_column(
+            state,
             item,
             compare_handle(&item.card_id),
             state.yafa_state.preferences.preview_alignment,
@@ -189,6 +190,7 @@ fn view_side_by_side_layout<'a>(
 }
 
 fn view_compare_column<'a>(
+    state: &'a AppState,
     item: &'a CompareFontItem,
     handle: Option<&'a Picture>,
     alignment: PreviewAlignment,
@@ -197,7 +199,9 @@ fn view_compare_column<'a>(
     canvas_fg: Color,
 ) -> Element<'a, Message> {
     let card_id = item.card_id.clone();
-    let specimen: Element<'a, Message> = if let Some(h) = handle {
+    let specimen: Element<'a, Message> = if let Some(note) = preview_note(state, Some(&item.font)) {
+        text(note).size(12).color(TEXT_MUTED).into()
+    } else if let Some(h) = handle {
         specimen_image(h, alignment)
             .height(Length::Fixed(240.0))
             .into()
@@ -404,7 +408,9 @@ fn view_pairing_layout<'a>(
     .align_y(Alignment::Center);
 
     let heading_preview: Element<'a, Message> =
-        if let Some(h) = compare_handle(&heading_item.card_id) {
+        if let Some(note) = preview_note(state, Some(&heading_item.font)) {
+            text(note).size(12).color(TEXT_MUTED).into()
+        } else if let Some(h) = compare_handle(&heading_item.card_id) {
             specimen_image(h, alignment)
                 .height(Length::Fixed(108.0))
                 .into()
@@ -416,17 +422,20 @@ fn view_pairing_layout<'a>(
                 .into()
         };
 
-    let body_preview: Element<'a, Message> = if let Some(h) = compare_handle(&body_item.card_id) {
-        specimen_image(h, alignment)
-            .height(Length::Fixed(210.0))
-            .into()
-    } else {
-        text(&state.compare_body_text)
-            .size(body_item.size_px.clamp(12.0, 28.0))
-            .wrapping(Wrapping::WordOrGlyph)
-            .color(canvas_fg)
-            .into()
-    };
+    let body_preview: Element<'a, Message> =
+        if let Some(note) = preview_note(state, Some(&body_item.font)) {
+            text(note).size(12).color(TEXT_MUTED).into()
+        } else if let Some(h) = compare_handle(&body_item.card_id) {
+            specimen_image(h, alignment)
+                .height(Length::Fixed(210.0))
+                .into()
+        } else {
+            text(&state.compare_body_text)
+                .size(body_item.size_px.clamp(12.0, 28.0))
+                .wrapping(Wrapping::WordOrGlyph)
+                .color(canvas_fg)
+                .into()
+        };
 
     let artboard = container(
         column![heading_preview, body_preview]

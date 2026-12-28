@@ -39,7 +39,9 @@ fn parse_query_tokens(query: &str) -> Vec<QueryToken> {
                 }
                 chars.next();
                 if c.is_alphanumeric() || c == '-' {
-                    word.push(c.to_ascii_lowercase());
+                    for lower in c.to_lowercase() {
+                        word.push(lower);
+                    }
                 }
             }
             let trimmed = word.trim_matches('-');
@@ -56,7 +58,7 @@ fn normalize_phrase(raw: &str) -> String {
     raw.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_ascii_lowercase()
+        .to_lowercase()
 }
 
 /// Pre-parsed query reused across all cards in a single filter pass so tokenization
@@ -116,7 +118,7 @@ impl SearchTerms {
         let normalize =
             |text: &Option<String>| text.as_deref().map(normalize_phrase).unwrap_or_default();
         let name = normalize_phrase(&card.name);
-        let slug = card.slug.to_ascii_lowercase();
+        let slug = card.slug.to_lowercase();
         let (foundry, designer) = (normalize(&card.foundry), normalize(&card.designer));
 
         let mut words = vec![name.clone(), slug.clone()];
@@ -130,13 +132,18 @@ impl SearchTerms {
         words.sort_unstable();
         words.dedup();
 
+        let mut tags: Vec<String> = card.tags.iter().map(|t| t.to_lowercase()).collect();
+        if card.is_variable && !tags.iter().any(|t| t == "variable") {
+            tags.push("variable".to_string());
+        }
+
         Self {
             name,
             slug,
             foundry,
             designer,
             words,
-            tags: card.tags.iter().map(|t| t.to_ascii_lowercase()).collect(),
+            tags,
         }
     }
 
@@ -183,7 +190,7 @@ impl SearchTerms {
         let best = by_word.chain(by_tag).max().unwrap_or(0);
         if best == 0
             && fuzzy
-            && word.len() >= 3
+            && word.chars().count() >= 3
             && (is_subsequence(word, &self.name) || is_subsequence(word, &self.slug))
         {
             return 20;
@@ -216,20 +223,22 @@ fn score_token_against_term(
     if term.starts_with(token) {
         return 75;
     }
-    if allow_substring && token.len() >= 3 && term.contains(token) {
+    let token_chars = token.chars().count();
+    if allow_substring && token_chars >= 3 && term.contains(token) {
         return 55;
     }
     if !allow_fuzzy {
         return 0;
     }
-    let max_dist = if token.len() >= 7 {
+    let max_dist = if token_chars >= 7 {
         2
-    } else if token.len() >= 4 {
+    } else if token_chars >= 4 {
         1
     } else {
         0
     };
-    if max_dist > 0 && token.len().abs_diff(term.len()) <= max_dist {
+    let term_chars = term.chars().count();
+    if max_dist > 0 && token_chars.abs_diff(term_chars) <= max_dist {
         let dist = typos(token, term);
         if dist <= max_dist {
             return if dist == 1 { 42 } else { 30 };
@@ -322,6 +331,7 @@ mod tests {
             local_status: LocalStatus::NotInstalled,
             is_favorite: false,
             local_preview_path: None,
+            local_face_index: 0,
             online_preview_url: None,
             primary_offer: None,
             alternative_sources: Vec::new(),

@@ -238,7 +238,7 @@ impl Lab {
     fn render_edited_text(&mut self, effect: &AppEffect) {
         let AppEffect::RenderCardPreviewSpecimen {
             card_id,
-            font: PreviewFont::Local(path),
+            font: PreviewFont::Local { path, face_index },
             text,
             placeholder,
             font_size_px,
@@ -252,6 +252,7 @@ impl Lab {
         };
         let shown = if text.is_empty() { placeholder } else { text };
         let request = request(path, shown, *font_size_px)
+            .with_face_index(*face_index)
             .with_variations(variations.clone())
             .with_max_width(Some(*max_width_px))
             .with_colors(*foreground, *background)
@@ -265,7 +266,7 @@ impl Lab {
         let stops = specimen.caret_stops.iter();
         self.send(Message::CardPreviewRendered {
             card_id: card_id.clone(),
-            font: PreviewFont::Local(path.clone()),
+            font: PreviewFont::local_face(path.clone(), *face_index),
             rendered: RenderedText {
                 text: text.clone(),
                 bitmap: to_bitmap(&specimen, self.state.scale_factor),
@@ -277,12 +278,13 @@ impl Lab {
     fn render_compared_text(&mut self, effect: &AppEffect) {
         let AppEffect::RenderCompareSpecimen {
             card_id,
-            font: PreviewFont::Local(path),
+            font: PreviewFont::Local { path, face_index },
             text,
             font_size_px,
             letter_spacing_em,
             line_height,
             wrap_width_px,
+            align,
             max_width_px,
             foreground,
             background,
@@ -291,9 +293,11 @@ impl Lab {
             return;
         };
         let request = request(path, text, *font_size_px)
+            .with_face_index(*face_index)
             .with_letter_spacing(*letter_spacing_em)
             .with_line_height(*line_height)
             .with_wrap_width(*wrap_width_px)
+            .with_align(*align)
             .with_max_width(Some(*max_width_px))
             .with_colors(*foreground, *background)
             .with_padding(10)
@@ -301,7 +305,7 @@ impl Lab {
         let specimen = self.fonts.render_from_path(path, &request).unwrap();
         self.send(Message::CompareSpecimenRendered {
             card_id: card_id.clone(),
-            font: PreviewFont::Local(path.clone()),
+            font: PreviewFont::local_face(path.clone(), *face_index),
             bitmap: to_bitmap(&specimen, self.state.scale_factor),
         });
     }
@@ -508,6 +512,7 @@ fn build_demo_state() -> AppState {
             designer: Some("Steve Matteson".into()),
             foundry: Some("Ascender".into()),
             path: opensans,
+            face_index: 0,
             format: FontFormat::Ttf,
             is_variable: true,
             axes: vec![AxisInfo {
@@ -527,6 +532,7 @@ fn build_demo_state() -> AppState {
             designer: Some("Philipp Nurullin".into()),
             foundry: Some("JetBrains".into()),
             path: jb,
+            face_index: 0,
             format: FontFormat::Ttf,
             is_variable: false,
             axes: Vec::new(),
@@ -540,6 +546,7 @@ fn build_demo_state() -> AppState {
             designer: None,
             foundry: None,
             path: lato,
+            face_index: 0,
             format: FontFormat::Ttf,
             is_variable: false,
             axes: Vec::new(),
@@ -553,6 +560,7 @@ fn build_demo_state() -> AppState {
             designer: Some("Paul D. Hunt".into()),
             foundry: Some("Adobe".into()),
             path: sourcesans,
+            face_index: 0,
             format: FontFormat::Otf,
             is_variable: false,
             axes: Vec::new(),
@@ -900,7 +908,7 @@ async fn snapshots_of_the_overview() {
     let key = path.to_string_lossy();
     let inspection = lab.fonts.inspect_from_path(&key, &path, 0).unwrap();
     lab.send(Message::FontInspected {
-        font: PreviewFont::Local(path.clone()),
+        font: PreviewFont::local(path.clone()),
         inspection,
     });
     lab.capture("04_overview_modal.png");

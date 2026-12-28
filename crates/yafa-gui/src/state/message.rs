@@ -9,7 +9,7 @@ use yafa_core::{
     WindowGeometry,
 };
 use yafa_os::SystemFontEntry;
-use yafa_render::{FontInspection, TextCoverage};
+use yafa_render::{FontInspection, TextAlign, TextCoverage};
 use yafa_sources::{CacheStats, DownloadProgress, FontSourceOffer, MergedCatalogFamily};
 
 use super::{
@@ -384,6 +384,7 @@ pub enum AppEffect {
         letter_spacing_em: f32,
         line_height: f32,
         wrap_width_px: Option<u32>,
+        align: TextAlign,
         variations: Vec<(String, f32)>,
         features: Vec<(String, bool)>,
         foreground: [u8; 4],
@@ -401,6 +402,7 @@ pub enum AppEffect {
         letter_spacing_em: f32,
         line_height: f32,
         wrap_width_px: Option<u32>,
+        align: TextAlign,
         max_width_px: u32,
         foreground: [u8; 4],
         background: [u8; 4],

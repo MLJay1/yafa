@@ -2,7 +2,7 @@
 
 use super::{
     AppEffect, AppState, CompareFontItem, DEFAULT_PARAGRAPH_TEXT, MAX_COMPARE_FONTS, PreviewFont,
-    SpecimenBitmap, ToastNotice,
+    SpecimenBitmap, ToastNotice, to_render_align,
 };
 
 impl AppState {
@@ -72,6 +72,7 @@ impl AppState {
                     letter_spacing_em: item.letter_spacing_em,
                     line_height: item.line_height,
                     wrap_width_px,
+                    align: to_render_align(self.yafa_state.preferences.preview_alignment),
                     max_width_px,
                     foreground: fg,
                     background: bg,
@@ -120,14 +121,14 @@ impl AppState {
 
             if let Some(item) = item {
                 if self.compare_items.len() >= MAX_COMPARE_FONTS {
-                    self.toast = Some(ToastNotice::warning(format!(
+                    self.show_toast(ToastNotice::warning(format!(
                         "You can compare up to {MAX_COMPARE_FONTS} fonts at once. Remove one first."
                     )));
                 } else {
                     let name = item.name.clone();
                     self.compare_items.push(item);
                     let count = self.compare_items.len();
-                    self.toast = Some(ToastNotice::info(format!(
+                    self.show_toast(ToastNotice::info(format!(
                         "Added '{name}' to Compare ({count}/{MAX_COMPARE_FONTS})."
                     )));
                     effects.extend(self.compare_render_effects());

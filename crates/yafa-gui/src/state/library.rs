@@ -91,6 +91,7 @@ impl AppState {
             offer: offer.clone(),
             status: InstallStatus::Waiting,
         });
+        self.refresh_selection_summary();
         Some(AppEffect::InstallOffer {
             slug,
             name,
@@ -129,17 +130,19 @@ impl AppState {
             .edits
             .rebase(snap.state, snap.saved_revision, &self.yafa_state);
         self.commercial_safe_only = self.yafa_state.preferences.commercial_safe_only;
+        let mut changed_local_slugs = HashSet::new();
         let mut needs_render = self.local_files_by_family != snap.local_files_by_family;
         if needs_render {
             // Repaired or overwritten local fonts should be retried on the next render.
             for (slug, files) in &snap.local_files_by_family {
-                if self.local_files_by_family.get(slug) != Some(files)
-                    && let Some(paths) = &self.paths
-                {
-                    for file in files {
-                        self.failed_previews.remove(&super::PreviewFont::Local(
-                            paths.library.join(&file.rel_path),
-                        ));
+                if self.local_files_by_family.get(slug) != Some(files) {
+                    changed_local_slugs.insert(slug.clone());
+                    if let Some(paths) = &self.paths {
+                        for file in files {
+                            self.failed_previews.remove(&super::PreviewFont::local(
+                                paths.library.join(&file.rel_path),
+                            ));
+                        }
                     }
                 }
             }
@@ -161,15 +164,42 @@ impl AppState {
         self.local_preview_files = snap.local_preview_files;
         self.local_files_by_family = snap.local_files_by_family;
         self.license_texts = snap.license_texts;
-        self.compare_items.retain(|item| match &item.font {
-            super::PreviewFont::Local(_) => self.local_files_by_family.contains_key(&item.slug),
-            super::PreviewFont::Online(_) => true,
+        self.compare_items.retain(|item| {
+            if item.card_id.starts_with("system:") {
+                return true;
+            }
+            match &item.font {
+                super::PreviewFont::Local { .. } => {
+                    self.local_files_by_family.contains_key(&item.slug)
+                }
+                super::PreviewFont::Online(_) => true,
+            }
         });
+        let mut compare_needs_render = false;
+        for item in &mut self.compare_items {
+            if item.card_id.starts_with("system:") {
+                continue;
+            }
+            if let Some(new_path) = self.local_preview_files.get(&item.slug) {
+                let updated = super::PreviewFont::local(new_path.clone());
+                if item.font != updated || changed_local_slugs.contains(&item.slug) {
+                    item.font = updated;
+                    item.bitmap = None;
+                    compare_needs_render = true;
+                }
+            }
+        }
         if self.compare_items.is_empty() {
             self.show_compare = false;
+        } else if compare_needs_render {
+            effects.extend(self.compare_render_effects());
         }
         self.refresh_local_statuses();
-        self.refresh_drawer_files(effects);
+        let drawer_files_changed = self
+            .drawer
+            .as_ref()
+            .is_some_and(|d| changed_local_slugs.contains(&d.slug));
+        self.refresh_drawer_files(drawer_files_changed, effects);
         if let Some(notice) = snap.notice {
             self.notify(ToastNotice::info(notice));
         }
@@ -230,12 +260,12 @@ impl AppState {
             .map(|f| f.slug.as_str())
             .collect();
         for online in &mut self.online_families {
-            online.local_status = if self.yafa_state.active.contains_key(&online.slug) {
-                LocalStatus::Active
-            } else if local_slugs.contains(online.slug.as_str()) {
-                LocalStatus::InLibrary
-            } else {
+            online.local_status = if !local_slugs.contains(online.slug.as_str()) {
                 LocalStatus::NotInstalled
+            } else if self.yafa_state.active.contains_key(&online.slug) {
+                LocalStatus::Active
+            } else {
+                LocalStatus::InLibrary
             };
         }
     }
@@ -438,12 +468,17 @@ impl AppState {
                     .install_job(&slug)
                     .map_or_else(|| slug.clone(), |job| job.name.clone());
                 self.installs.retain(|job| job.slug != slug);
-                self.status_banner = Some(outcome.summary(&name, &slug, |family| {
+                let summary = outcome.summary(&name, &slug, |family| {
                     self.local_families
                         .iter()
                         .find(|f| f.slug == family)
                         .map_or_else(|| family.to_string(), |f| f.name.clone())
-                }));
+                });
+                if outcome.conflicts > 0 || outcome.activation_problem.is_some() {
+                    self.notify(ToastNotice::warning(summary));
+                } else {
+                    self.status_banner = Some(summary);
+                }
             }
             InstallEnd::Cancelled => self.installs.retain(|job| job.slug != slug),
             InstallEnd::Failed(reason) => {
@@ -452,6 +487,7 @@ impl AppState {
                 }
             }
         }
+        self.refresh_selection_summary();
     }
 
     pub(super) fn toggle_family_active(&mut self, slug: String, effects: &mut Vec<AppEffect>) {
@@ -520,6 +556,16 @@ impl AppState {
                     .retain(|failure| !outcome.attempted.contains(&failure.provider_id));
                 self.provider_failures.extend(outcome.failures);
                 if outcome.attempted.is_empty() {
+                    if self
+                        .status_banner
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("Refreshing") || s.starts_with("Syncing"))
+                    {
+                        self.status_banner = Some(format!(
+                            "{} online font families available.",
+                            self.online_families.len()
+                        ));
+                    }
                     return;
                 }
                 let count = outcome.families.len();

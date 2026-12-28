@@ -1,5 +1,6 @@
 //! Preferences and the window.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use yafa_core::{NerdFontVariant, WindowGeometry};
@@ -44,16 +45,23 @@ impl AppState {
         {
             self.is_syncing_catalog = true;
             self.status_banner = Some("Syncing newly enabled provider…".to_string());
-            effects.push(AppEffect::SyncCatalog(SyncScope::Outdated));
+            effects.push(AppEffect::SyncCatalog(SyncScope::Only(BTreeSet::from([
+                provider_id,
+            ]))));
         }
         effects.extend(self.schedule_visible_renders());
     }
 
     pub(super) fn window_resized(&mut self, width: u32, height: u32, effects: &mut Vec<AppEffect>) {
         if width >= 640 && height >= 480 {
-            let estimated_viewport = (height as f32 - 140.0).max(320.0);
-            let grew = estimated_viewport > self.viewport_height;
-            self.viewport_height = estimated_viewport;
+            let prev_height = self.last_window_height.replace(height);
+            let next_viewport = match prev_height {
+                Some(old_h) if old_h == height => self.viewport_height,
+                Some(old_h) => (self.viewport_height + (height as f32 - old_h as f32)).max(320.0),
+                None => (height as f32 - 140.0).max(320.0),
+            };
+            let grew = next_viewport > self.viewport_height;
+            self.viewport_height = next_viewport;
             if grew {
                 effects.extend(self.schedule_visible_renders());
             }

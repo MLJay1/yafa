@@ -7,10 +7,10 @@ use bytes::Bytes;
 use iced::Size;
 use yafa_core::{
     AxisInfo, FamilyCollision, FamilySummary, IndexedFontFile, LibraryIssue, LibraryProblem,
-    LicenseKind, YafaPaths, YafaState,
+    LicenseKind, PreviewAlignment, YafaPaths, YafaState,
 };
 use yafa_os::SystemFontOrigin;
-use yafa_render::{FontInspection, TextCoverage};
+use yafa_render::{FontInspection, TextAlign, TextCoverage};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,15 +67,48 @@ pub enum SyncScope {
 /// The font file behind a preview.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PreviewFont {
-    Local(PathBuf),
+    Local { path: PathBuf, face_index: u32 },
     Online(String),
 }
 
 impl PreviewFont {
-    pub(super) fn choose(local: Option<&PathBuf>, online: Option<&String>) -> Option<Self> {
+    pub fn local(path: PathBuf) -> Self {
+        Self::Local {
+            path,
+            face_index: 0,
+        }
+    }
+
+    pub fn local_face(path: PathBuf, face_index: u32) -> Self {
+        Self::Local { path, face_index }
+    }
+
+    pub fn face_index(&self) -> u32 {
+        match self {
+            Self::Local { face_index, .. } => *face_index,
+            Self::Online(_) => 0,
+        }
+    }
+
+    pub(super) fn choose(
+        local: Option<&PathBuf>,
+        face_index: u32,
+        online: Option<&String>,
+    ) -> Option<Self> {
         local
-            .map(|path| Self::Local(path.clone()))
+            .map(|path| Self::Local {
+                path: path.clone(),
+                face_index,
+            })
             .or_else(|| online.map(|url| Self::Online(url.clone())))
+    }
+}
+
+pub(crate) fn to_render_align(alignment: PreviewAlignment) -> TextAlign {
+    match alignment {
+        PreviewAlignment::Left => TextAlign::Left,
+        PreviewAlignment::Center => TextAlign::Center,
+        PreviewAlignment::Right => TextAlign::Right,
     }
 }
 
@@ -187,12 +220,17 @@ pub struct PreviewStyleOption {
     pub is_italic: bool,
     pub is_variable: bool,
     pub local_path: Option<PathBuf>,
+    pub face_index: u32,
     pub online_preview_url: Option<String>,
 }
 
 impl PreviewStyleOption {
     pub(super) fn font(&self) -> Option<PreviewFont> {
-        PreviewFont::choose(self.local_path.as_ref(), self.online_preview_url.as_ref())
+        PreviewFont::choose(
+            self.local_path.as_ref(),
+            self.face_index,
+            self.online_preview_url.as_ref(),
+        )
     }
 }
 
@@ -231,6 +269,7 @@ pub(super) fn local_style_options(
                 is_italic: f.style == yafa_core::FontStyle::Italic,
                 is_variable: f.is_variable,
                 local_path: Some(paths.library.join(&f.rel_path)),
+                face_index: 0,
                 online_preview_url: None,
             }
         })
@@ -249,6 +288,7 @@ pub(super) fn online_style_options(offer: &FontSourceOffer) -> Vec<PreviewStyleO
             is_italic: s.style == yafa_core::FontStyle::Italic,
             is_variable: s.is_variable,
             local_path: None,
+            face_index: 0,
             online_preview_url: s.download_url.clone(),
         })
         .collect()
@@ -267,6 +307,7 @@ pub struct CardPreviewState {
     pub weight_axis: Option<(f32, f32, f32)>,
     pub weight_default: f32,
     pub default_local_path: Option<PathBuf>,
+    pub default_local_face_index: u32,
     pub default_online_url: Option<String>,
     pub rendered: Option<RenderedText>,
 }
@@ -298,6 +339,7 @@ impl CardPreviewState {
             .or_else(|| {
                 PreviewFont::choose(
                     self.default_local_path.as_ref(),
+                    self.default_local_face_index,
                     self.default_online_url.as_ref(),
                 )
             })
@@ -335,6 +377,7 @@ pub struct FontCardItem {
     pub local_status: LocalStatus,
     pub is_favorite: bool,
     pub local_preview_path: Option<PathBuf>,
+    pub local_face_index: u32,
     pub online_preview_url: Option<String>,
     pub primary_offer: Option<FontSourceOffer>,
     pub alternative_sources: Vec<FontSourceOffer>,
@@ -351,6 +394,7 @@ impl FontCardItem {
     pub fn font(&self) -> Option<PreviewFont> {
         PreviewFont::choose(
             self.local_preview_path.as_ref(),
+            self.local_face_index,
             self.online_preview_url.as_ref(),
         )
     }
@@ -432,6 +476,7 @@ pub struct DrawerState {
     pub styles: Vec<PreviewStyleOption>,
     pub selected_style_idx: usize,
     pub local_preview_path: Option<PathBuf>,
+    pub local_face_index: u32,
     pub online_preview_url: Option<String>,
     pub selected_source_idx: usize,
     pub offers: Vec<FontSourceOffer>,
@@ -479,6 +524,7 @@ impl DrawerState {
             .or_else(|| {
                 PreviewFont::choose(
                     self.local_preview_path.as_ref(),
+                    self.local_face_index,
                     self.online_preview_url.as_ref(),
                 )
             })
@@ -487,7 +533,7 @@ impl DrawerState {
     /// Path of the previewed font if it is on this computer.
     pub fn local_font_path(&self) -> Option<PathBuf> {
         match self.font()? {
-            PreviewFont::Local(path) => Some(path),
+            PreviewFont::Local { path, .. } => Some(path),
             PreviewFont::Online(_) => None,
         }
     }
@@ -538,6 +584,7 @@ pub enum UndoAction {
 /// Non-intrusive, dismissible notification bar shown above the grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastNotice {
+    pub id: u64,
     pub message: String,
     pub is_warning: bool,
     pub undo: Option<UndoAction>,
@@ -546,6 +593,7 @@ pub struct ToastNotice {
 impl ToastNotice {
     pub fn info(message: impl Into<String>) -> Self {
         Self {
+            id: 0,
             message: message.into(),
             is_warning: false,
             undo: None,
@@ -554,6 +602,7 @@ impl ToastNotice {
 
     pub fn warning(message: impl Into<String>) -> Self {
         Self {
+            id: 0,
             message: message.into(),
             is_warning: true,
             undo: None,

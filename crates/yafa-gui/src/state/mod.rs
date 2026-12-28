@@ -26,8 +26,10 @@ use yafa_sources::{CacheStats, MergedCatalogFamily};
 use crate::cards::CardPool;
 use crate::edits::EditLog;
 use crate::installs::InstallJob;
-use crate::selection::ConfirmAction;
-use model::{default_style_index, local_style_options, online_style_options, style_label};
+use crate::selection::{ConfirmAction, SelectionSummary};
+use model::{
+    default_style_index, local_style_options, online_style_options, style_label, to_render_align,
+};
 
 pub use message::{AppEffect, Message};
 pub use model::{
@@ -105,6 +107,8 @@ pub struct AppState {
     pub focused_card_idx: Option<usize>,
     /// Ids of the highlighted cards. All of them are in `cached_cards`.
     pub selected_cards: HashSet<String>,
+    /// Cached counts for the current selection so `view()` doesn't scan `cached_cards` every frame.
+    pub(crate) selection_summary_cached: SelectionSummary,
     /// The card a range selected with Shift starts from.
     pub(crate) selection_anchor: Option<String>,
     pub modifiers: keyboard::Modifiers,
@@ -119,6 +123,7 @@ pub struct AppState {
     pub status_banner: Option<String>,
     /// Dismissible toast banner shown above the grid (supports optional Undo).
     pub toast: Option<ToastNotice>,
+    pub(crate) next_toast_id: u64,
     /// Filename conflicts awaiting user resolution (Update / Keep both / Skip).
     pub pending_collisions: Vec<PendingCollision>,
     /// True while a user drags files over the app window.
@@ -141,6 +146,8 @@ pub struct AppState {
     pub provider_last_synced: HashMap<String, i64>,
     /// Latest remembered window size and position.
     pub window_geometry: Option<WindowGeometry>,
+    /// Last observed window height, so horizontal-only resizes don't overwrite `viewport_height`.
+    pub(crate) last_window_height: Option<u32>,
     /// Root of the library that is being opened instead of the current one.
     pub switching_to: Option<PathBuf>,
     /// The library has not been read yet, so `yafa_state` is a placeholder.
@@ -217,6 +224,7 @@ impl AppState {
             hovered_card: None,
             focused_card_idx: None,
             selected_cards: HashSet::new(),
+            selection_summary_cached: SelectionSummary::default(),
             selection_anchor: None,
             modifiers: keyboard::Modifiers::empty(),
             active_preview: None,
@@ -226,6 +234,7 @@ impl AppState {
             renaming_collection: None,
             status_banner: None,
             toast: None,
+            next_toast_id: 0,
             pending_collisions: Vec::new(),
             drag_hovered: false,
             dropped_paths: Vec::new(),
@@ -239,6 +248,7 @@ impl AppState {
             preview_cache_stats: None,
             provider_last_synced: HashMap::new(),
             window_geometry: None,
+            last_window_height: None,
             switching_to: None,
             library_loading: false,
             library_problem: None,
@@ -484,9 +494,16 @@ impl AppState {
                 && self.system_origin_filter != SystemOriginFilter::All)
     }
 
+    /// Assigns a unique ID and shows a toast without changing `status_banner`.
+    pub(crate) fn show_toast(&mut self, mut toast: ToastNotice) {
+        self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
+        toast.id = self.next_toast_id;
+        self.toast = Some(toast);
+    }
+
     /// Shows a message in the sidebar and as a toast.
     pub(crate) fn notify(&mut self, toast: ToastNotice) {
         self.status_banner = Some(toast.message.clone());
-        self.toast = Some(toast);
+        self.show_toast(toast);
     }
 }

@@ -34,6 +34,7 @@ impl AppState {
                         is_italic: e.style == yafa_core::FontStyle::Italic,
                         is_variable: e.is_variable,
                         local_path: Some(e.path.clone()),
+                        face_index: e.face_index,
                         online_preview_url: None,
                     })
                     .collect();
@@ -53,6 +54,12 @@ impl AppState {
                 return styles;
             }
         }
+        for alt in &card.alternative_sources {
+            let styles = online_style_options(alt);
+            if !styles.is_empty() {
+                return styles;
+            }
+        }
         if card.font().is_none() {
             return Vec::new();
         }
@@ -67,6 +74,7 @@ impl AppState {
             is_italic: false,
             is_variable: card.is_variable,
             local_path: card.local_preview_path.clone(),
+            face_index: card.local_face_index,
             online_preview_url: card.online_preview_url.clone(),
         }]
     }
@@ -245,6 +253,7 @@ impl AppState {
                 weight_axis,
                 weight_default,
                 default_local_path: card.local_preview_path,
+                default_local_face_index: card.local_face_index,
                 default_online_url: card.online_preview_url,
                 rendered,
             });

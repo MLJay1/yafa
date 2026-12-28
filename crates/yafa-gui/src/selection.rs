@@ -95,6 +95,14 @@ impl AppState {
     }
 
     pub(crate) fn selection_summary(&self) -> SelectionSummary {
+        self.selection_summary_cached
+    }
+
+    pub(crate) fn refresh_selection_summary(&mut self) {
+        if self.selected_cards.is_empty() {
+            self.selection_summary_cached = SelectionSummary::default();
+            return;
+        }
         let mut summary = SelectionSummary::default();
         for card in &self.cached_cards {
             if !self.is_selected(&card.id) {
@@ -112,7 +120,7 @@ impl AppState {
                 summary.installable += usize::from(self.is_installable(card));
             }
         }
-        summary
+        self.selection_summary_cached = summary;
     }
 
     /// A click on a card: selects it alone, with Ctrl in addition, with Shift up to there.
@@ -162,6 +170,7 @@ impl AppState {
             self.selection_anchor = Some(card_id);
         }
         self.focused_card_idx = Some(idx);
+        self.refresh_selection_summary();
     }
 
     pub(crate) fn select_all_cards(&mut self) {
@@ -171,12 +180,14 @@ impl AppState {
             .iter()
             .map(|card| card.id.clone())
             .collect();
+        self.refresh_selection_summary();
     }
 
     pub(crate) fn clear_selection(&mut self) {
         self.selected_cards.clear();
         self.selection_anchor = None;
         self.focused_card_idx = None;
+        self.selection_summary_cached = SelectionSummary::default();
     }
 
     /// Replaces the cards on display. Whatever is no longer among them can't stay selected.
@@ -191,6 +202,7 @@ impl AppState {
             let shown: HashSet<&str> = self.cached_cards.iter().map(|c| c.id.as_str()).collect();
             self.selected_cards.retain(|id| shown.contains(id.as_str()));
         }
+        self.refresh_selection_summary();
     }
 
     pub(crate) fn run_batch(&mut self, action: BatchAction) -> Vec<AppEffect> {
