@@ -1,4 +1,5 @@
-//! Which keys do what. The user can change all of them except for Escape and the arrow keys.
+//! Which keys do what. The user can change all of them except for Escape, Ctrl+Tab and the arrow
+//! keys.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -6,7 +7,7 @@ use std::fmt;
 use iced::keyboard::key::{Named, Physical};
 use iced::keyboard::{Key, Modifiers};
 
-use crate::state::{AppEffect, AppState, Message, Screen, SettingsPage};
+use crate::state::{AppEffect, AppState, Message, NavView, OverviewMode, Screen, SettingsPage};
 
 /// Something a shortcut does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -258,6 +259,18 @@ impl KeyCombo {
     }
 }
 
+/// Ctrl+Tab, with or without Shift. Text fields have no use for it.
+pub(crate) fn is_tab_switch(key: &Key, modifiers: Modifiers) -> bool {
+    *key == Key::Named(Named::Tab) && modifiers.command() && !modifiers.alt()
+}
+
+/// The one after or before `current`. The first follows the last.
+fn neighbor<T: Copy + PartialEq>(all: &[T], current: T, backwards: bool) -> T {
+    let position = all.iter().position(|item| *item == current).unwrap_or(0);
+    let step = if backwards { all.len() - 1 } else { 1 };
+    all[(position + step) % all.len()]
+}
+
 fn is_modifier(key: &Key) -> bool {
     use Named::{Alt, AltGraph, CapsLock, Control, Hyper, Meta, Shift, Super};
     matches!(
@@ -436,6 +449,9 @@ impl AppState {
         };
         let message = match step {
             Some((dx, dy)) => Message::FocusMove { dx, dy },
+            None if is_tab_switch(&press.key, press.modifiers) => {
+                self.switch_tab(press.modifiers.shift())?
+            }
             None => {
                 let action = self.shortcuts.action_for(&KeyCombo::of(press)?)?;
                 self.message_for_action(action)?
@@ -446,6 +462,45 @@ impl AppState {
             return None;
         }
         Some(message)
+    }
+
+    /// Opens the next tab of what is in front: a page of the settings, a mode of the overview, or
+    /// a view of the sidebar.
+    fn switch_tab(&self, backwards: bool) -> Option<Message> {
+        let is_blocked = self.screen != Screen::Workspace
+            || self.confirm.is_some()
+            || !self.pending_collisions.is_empty()
+            || self.show_shortcuts;
+        if is_blocked {
+            return None;
+        }
+        if self.show_settings {
+            let page = neighbor(&SettingsPage::ALL, self.settings_page, backwards);
+            return Some(Message::ShowSettingsPage(page));
+        }
+        if self.show_compare {
+            return None;
+        }
+        if let Some(drawer) = &self.drawer {
+            let mode = neighbor(&OverviewMode::ALL, drawer.mode, backwards);
+            return drawer
+                .editor
+                .is_none()
+                .then_some(Message::SetModalMode(mode));
+        }
+        // Favorites are not a view of their own.
+        let views = [
+            Some(NavView::BrowseOnline),
+            Some(NavView::MyLibrary),
+            Some(NavView::Active),
+            Some(NavView::System),
+            None,
+        ];
+        let current = (!self.favorites_only).then_some(self.active_view);
+        Some(match neighbor(&views, current, backwards) {
+            Some(view) => Message::SelectView(view),
+            None => Message::ToggleFavoritesOnly,
+        })
     }
 
     /// `None` if a dialog is in the way.

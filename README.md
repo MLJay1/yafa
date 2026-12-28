@@ -125,6 +125,7 @@ The fonts of your system are shown too, but Yafa never changes them.
 | :--- | :--- |
 | `Ctrl+F` | Search fonts |
 | Arrow keys, `Enter` | Choose a font and open it |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next or previous view, settings page or preview mode |
 | `Space` | Activate or deactivate |
 | `Ctrl+A` | Select all fonts |
 | `Delete` | Uninstall selected fonts |
@@ -138,7 +139,7 @@ The fonts of your system are shown too, but Yafa never changes them.
 | `?` or `F1` | Show all shortcuts |
 | `Esc` | Close what is on top |
 
-All of them can be changed under **Settings → Keyboard Shortcuts**, except `Esc` and the arrow keys.
+All of them can be changed under **Settings → Keyboard Shortcuts**, except `Esc`, `Ctrl+Tab` and the arrow keys.
 
 ## Development
 

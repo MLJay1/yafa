@@ -1311,19 +1311,27 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     column![row1, row2].width(Length::Fill).into()
 }
 
-fn sort_hint(order: SortOrder, is_active: bool, is_reversed: bool) -> &'static str {
-    match order {
-        SortOrder::Popular if is_reversed => "Least popular first. Click for the most popular.",
-        SortOrder::Popular if is_active => "Most popular first. Click for the least popular.",
-        SortOrder::Popular | SortOrder::LeastPopular => "Most popular first",
+fn sort_hint(state: &AppState, order: SortOrder, is_active: bool) -> String {
+    let is_library = matches!(state.active_view, NavView::MyLibrary | NavView::Active)
+        && !state.favorites_only
+        && state.selected_collection.is_none();
+    let hint = match order {
+        SortOrder::Popular => "Most popular first",
+        SortOrder::LeastPopular => "Least popular first",
+        SortOrder::Recent if is_library => "Last added to your library first",
         SortOrder::Recent => "Newest first",
+        SortOrder::Oldest if is_library => "First added to your library first",
         SortOrder::Oldest => "Oldest first",
-        SortOrder::Alphabetical if is_reversed => "By name from Z to A. Click for A to Z.",
-        SortOrder::Alphabetical if is_active => "By name from A to Z. Click for Z to A.",
-        SortOrder::Alphabetical | SortOrder::ReverseAlphabetical => "By name from A to Z",
+        SortOrder::Alphabetical => "By name from A to Z",
+        SortOrder::ReverseAlphabetical => "By name from Z to A",
         SortOrder::MostStyles => "Families with the most styles first",
-        SortOrder::Random if is_active => "Click to shuffle again",
+        SortOrder::FewestStyles => "Families with the fewest styles first",
         SortOrder::Random => "In random order, to discover something new",
+    };
+    match order {
+        _ if !is_active => hint.to_string(),
+        SortOrder::Random => "Click to shuffle again".to_string(),
+        _ => format!("{hint}. Click to reverse."),
     }
 }
 
@@ -1415,33 +1423,36 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
             .wrapping(Wrapping::None),
     );
     for &order in SortOrder::ALL {
-        let is_reversed = state.sort_order != order && state.sort_order == order.reversed();
-        let active = state.sort_order == order || is_reversed;
-        let label = if order == SortOrder::Random && active {
-            "Random ↻"
-        } else if is_reversed {
-            state.sort_order.label()
-        } else {
-            order.label()
+        let is_active = [order, order.reversed()].contains(&state.sort_order);
+        let shown = if is_active { state.sort_order } else { order };
+        let color = if is_active { accent() } else { text_muted() };
+        // The icon is always there, so that nothing moves with a click.
+        let icon_color = color.scale_alpha(if is_active { 1.0 } else { 0.55 });
+        let part = |content, size: f32, color| {
+            text(content)
+                .size(size)
+                .color(color)
+                .wrapping(Wrapping::None)
         };
-        let mut btn = button(
-            container(
-                text(label)
-                    .size(11)
-                    .color(if active { accent() } else { text_muted() })
-                    .wrapping(Wrapping::None),
-            )
-            .center_y(Length::Fill),
-        )
-        .height(Length::Fixed(24.0))
-        .padding([2, 6])
-        .on_press(Message::SetSortOrder(order))
-        .style(transparent_btn_style());
-        // Wide enough for both labels, so that nothing moves with a click.
-        if matches!(order, SortOrder::Random | SortOrder::Popular) {
-            btn = btn.width(Length::Fixed(68.0));
-        }
-        sort_row = sort_row.push(tip(btn, sort_hint(order, active, is_reversed)));
+        // This one comes from another font, in which it is larger and higher up.
+        let (icon_size, icon_top) = if order == SortOrder::Random {
+            (10.0, 2.0)
+        } else {
+            (11.0, 0.0)
+        };
+        let icon = shown.icon().map(|icon| {
+            container(part(icon, icon_size, icon_color)).padding(Padding::ZERO.top(icon_top))
+        });
+        let label = row![part(shown.label(), 11.0, color)]
+            .push(icon)
+            .spacing(3)
+            .align_y(Alignment::Center);
+        let btn = button(container(label).center_y(Length::Fill))
+            .height(Length::Fixed(24.0))
+            .padding([2, 6])
+            .on_press(Message::SetSortOrder(shown))
+            .style(transparent_btn_style());
+        sort_row = sort_row.push(tip(btn, sort_hint(state, shown, is_active)));
     }
 
     sort_row = sort_row.push(tip(

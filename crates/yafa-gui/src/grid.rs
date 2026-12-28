@@ -9,8 +9,8 @@ use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
 use iced::widget::{Id, button, column, container, mouse_area, row, slider, space, text};
 use iced::{
-    Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
-    Renderer, Size, Theme, Vector,
+    Alignment, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
+    Vector,
 };
 use yafa_core::LicenseKind;
 use yafa_os::SystemFontOrigin;
@@ -209,7 +209,11 @@ const TEXT_INSET: f32 = 6.0;
 #[derive(Clone, Copy)]
 struct CardLook {
     background: Color,
-    border: Border,
+    line: Color,
+    /// Marks selected cards and the one the keyboard is on.
+    bar: Option<Color>,
+    /// The last card of a row needs no line to the next one.
+    has_line_beside: bool,
     /// For the most important text.
     ink: Color,
     /// For details, which stand out only while the card is used.
@@ -226,25 +230,33 @@ impl CardLook {
         let is_hovered = state.hovered_card.as_deref() == Some(card.id.as_str());
         let colors = state.canvas_palette();
         let (paper, ink) = (colors.bg_base, colors.accent);
-        let tint = if is_selected { 0.09 } else { 0.0 };
-        let mix = |from: f32, to: f32| from + (to - from) * tint;
+        let mut tint = match (is_selected, is_focused) {
+            // Among several, this shows which one the keyboard is on.
+            (true, true) => 0.13,
+            (true, false) => 0.09,
+            _ => 0.0,
+        };
+        if is_hovered {
+            tint += 0.035;
+        }
+        let tinted = |color: Color| {
+            let mix = |from: f32, to: f32| from + (to - from) * tint;
+            Color::from_rgb(
+                mix(color.r, ink.r),
+                mix(color.g, ink.g),
+                mix(color.b, ink.b),
+            )
+        };
         Self {
-            background: Color::from_rgb(
-                mix(paper.r, ink.r),
-                mix(paper.g, ink.g),
-                mix(paper.b, ink.b),
-            ),
-            border: Border {
-                color: if is_selected || is_focused {
-                    ink
-                } else if is_hovered {
-                    ink.scale_alpha(0.7)
-                } else {
-                    hairline()
-                },
-                width: if is_selected || is_focused { 2.0 } else { 1.0 },
-                radius: 0.0.into(),
+            background: tinted(paper),
+            // Has to stand out from the background of a selected card as well.
+            line: tinted(hairline()),
+            bar: match (is_selected, is_focused) {
+                (true, _) => Some(ink),
+                (false, true) => Some(colors.text_muted),
+                _ => None,
             },
+            has_line_beside: !(idx + 1).is_multiple_of(state.effective_columns()),
             ink,
             detail: if is_hovered || is_selected || is_focused {
                 ink
@@ -256,12 +268,39 @@ impl CardLook {
         }
     }
 
-    fn style(self) -> impl Fn(&iced::Theme) -> container::Style {
-        move |_| container::Style {
-            background: Some(Background::Color(self.background)),
-            border: self.border,
-            ..Default::default()
-        }
+    /// Fills a card. The line below it and the one beside it belong to this card alone, so
+    /// neighbors share them, selected or not.
+    fn frame<'a>(
+        self,
+        content: impl Into<Element<'a, Message>>,
+        height: f32,
+        padding: Padding,
+    ) -> Element<'a, Message> {
+        const LINE: f32 = 1.0;
+        const BAR: f32 = 3.0;
+        let filled = |color: Color| move |_: &Theme| container::Style::from(color);
+        let line_beside = if self.has_line_beside { LINE } else { 0.0 };
+        let card = container(content)
+            .center_y(Length::Fill)
+            .width(Length::Fill)
+            .padding(Padding {
+                top: padding.top,
+                right: padding.right - line_beside,
+                bottom: padding.bottom - LINE,
+                left: padding.left - BAR,
+            })
+            .style(filled(self.background));
+        // Beside the card, not behind it: there it would shine through at uneven edges.
+        let bar = container(space::vertical())
+            .width(Length::Fixed(BAR))
+            .height(Length::Fill)
+            .style(filled(self.bar.unwrap_or(self.background)));
+        container(row![bar, card])
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .padding(Padding::ZERO.right(line_beside).bottom(LINE))
+            .style(filled(self.line))
+            .into()
     }
 }
 
@@ -477,19 +516,13 @@ fn card_frame<'a>(
             .width(Length::Fill)
             .padding(Padding::ZERO.left(TEXT_INSET))
     };
-    container(
-        column![
-            bar(header.into(), CARD_HEADER_HEIGHT),
-            container(specimen).height(Length::Fixed(state.preview_area_height())),
-            bar(footer.into(), CARD_FOOTER_HEIGHT),
-        ]
-        .spacing(CARD_SPACING),
-    )
-    .width(Length::Fill)
-    .height(Length::Fixed(state.card_height()))
-    .padding(CARD_PADDING)
-    .style(look.style())
-    .into()
+    let content = column![
+        bar(header.into(), CARD_HEADER_HEIGHT),
+        container(specimen).height(Length::Fixed(state.preview_area_height())),
+        bar(footer.into(), CARD_FOOTER_HEIGHT),
+    ]
+    .spacing(CARD_SPACING);
+    look.frame(content, state.card_height(), Padding::new(CARD_PADDING))
 }
 
 /// Marks fonts that may not be free for commercial work. OS fonts carry no license data.
@@ -616,12 +649,8 @@ fn compact_frame<'a>(
     content: row::Row<'a, Message>,
     look: CardLook,
 ) -> Element<'a, Message> {
-    container(content.spacing(12).align_y(Alignment::Center))
-        .width(Length::Fill)
-        .height(Length::Fixed(state.card_height()))
-        .padding([6, 18])
-        .style(look.style())
-        .into()
+    let content = content.spacing(12).align_y(Alignment::Center);
+    look.frame(content, state.card_height(), Padding::from([6, 18]))
 }
 
 /// The sample text of a card while it can be edited. It looks the same as before the click.

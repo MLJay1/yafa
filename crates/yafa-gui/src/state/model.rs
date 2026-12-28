@@ -149,14 +149,15 @@ pub enum SortOrder {
     Alphabetical,
     ReverseAlphabetical,
     MostStyles,
+    FewestStyles,
     Random,
 }
 
 impl SortOrder {
+    /// One entry for both directions.
     pub const ALL: &[SortOrder] = &[
         Self::Popular,
         Self::Recent,
-        Self::Oldest,
         Self::Alphabetical,
         Self::MostStyles,
         Self::Random,
@@ -164,14 +165,22 @@ impl SortOrder {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Popular => "Popular",
-            Self::LeastPopular => "Popular ↑",
-            Self::Recent => "New",
-            Self::Oldest => "Old",
+            Self::Popular | Self::LeastPopular => "Popular",
+            Self::Recent | Self::Oldest => "Date",
             Self::Alphabetical => "A–Z",
             Self::ReverseAlphabetical => "Z–A",
-            Self::MostStyles => "Styles",
+            Self::MostStyles | Self::FewestStyles => "Styles",
             Self::Random => "Random",
+        }
+    }
+
+    /// The direction, unless the label says it.
+    pub fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::Popular | Self::Recent | Self::MostStyles => Some("↓"),
+            Self::LeastPopular | Self::Oldest | Self::FewestStyles => Some("↑"),
+            Self::Alphabetical | Self::ReverseAlphabetical => None,
+            Self::Random => Some("↻"),
         }
     }
 
@@ -179,8 +188,14 @@ impl SortOrder {
     pub fn reversed(self) -> Self {
         match self {
             Self::Popular => Self::LeastPopular,
+            Self::LeastPopular => Self::Popular,
+            Self::Recent => Self::Oldest,
+            Self::Oldest => Self::Recent,
             Self::Alphabetical => Self::ReverseAlphabetical,
-            order => order,
+            Self::ReverseAlphabetical => Self::Alphabetical,
+            Self::MostStyles => Self::FewestStyles,
+            Self::FewestStyles => Self::MostStyles,
+            Self::Random => Self::Random,
         }
     }
 }

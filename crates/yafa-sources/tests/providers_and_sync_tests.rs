@@ -593,7 +593,8 @@ async fn fontshare_paginates_parses_tags_foundry_and_canonicalizes() {
     let catalog = load_merged_catalog(&db, &YafaState::default()).unwrap();
     let satoshi = catalog.iter().find(|f| f.slug == "satoshi").unwrap();
     assert_eq!(satoshi.foundry.as_deref(), Some("Indian Type Foundry"));
-    assert_eq!(satoshi.popularity_score, Some(42000.0));
+    // The more popular one of two.
+    assert_eq!(satoshi.popularity_score, Some(1.0));
     assert_eq!(satoshi.date_added.as_deref(), Some("2022-03-10"));
     assert_eq!(
         satoshi.primary_source.preview_font_url.as_deref(),

@@ -90,6 +90,43 @@ fn merges_duplicates_by_priority_and_preserves_alternatives() {
 }
 
 #[test]
+fn popularity_is_comparable_between_sources() {
+    let scored = |provider, slug, score| CatalogEntry {
+        popularity_score: score,
+        ..entry(provider, slug, slug, None, false, LicenseKind::Ofl, &[])
+    };
+    let merged = merge_catalog_entries(
+        vec![
+            scored(ProviderKind::GoogleFonts, "g-first", Some(1_000_000.0)),
+            scored(ProviderKind::GoogleFonts, "g-middle", Some(500_000.0)),
+            scored(ProviderKind::GoogleFonts, "g-last", Some(333_333.0)),
+            scored(ProviderKind::Fontshare, "f-first", Some(900.0)),
+            scored(ProviderKind::Fontshare, "f-last", Some(3.0)),
+            scored(ProviderKind::Fontshare, "f-unknown", None),
+            // In both. The higher place counts.
+            scored(ProviderKind::Fontshare, "g-last", Some(40.0)),
+            // The same number for every font, as in font lists from before.
+            scored(ProviderKind::Fontsource, "s-one", Some(250.0)),
+            scored(ProviderKind::Fontsource, "s-two", Some(250.0)),
+        ],
+        &[],
+        &YafaState::default(),
+    );
+    let score = |slug: &str| {
+        let family = merged.iter().find(|family| family.slug == slug);
+        family.unwrap().popularity_score
+    };
+    assert_eq!(score("g-first"), Some(1.0));
+    assert_eq!(score("g-middle"), Some(0.5));
+    assert_eq!(score("g-last"), Some(0.5));
+    assert_eq!(score("f-first"), Some(1.0));
+    assert_eq!(score("f-last"), Some(0.0));
+    for slug in ["f-unknown", "s-one", "s-two"] {
+        assert_eq!(score(slug), None, "{slug}");
+    }
+}
+
+#[test]
 fn merges_across_providers_by_name_but_not_within_one_provider() {
     let font = |provider, designer| {
         entry(

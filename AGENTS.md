@@ -25,11 +25,13 @@ description: Workspace rules, architecture invariants, and headless visual verif
 - **Safe external URLs**: every external link must go through `yafa_os::open_web_url` (`http`/`https` only, no shell command interpolation).
 
 ## Mandatory Headless UI Verification
-- Whenever UI code in `crates/yafa-gui` is modified, visually verify the rendered UI with screenshots **before** finishing the build or reporting completion.
-- **Never hijack the user's desktop**: do not launch visible GUI windows to the foreground, call `SetForegroundWindow`/`HWND_TOPMOST`, or simulate real mouse/keyboard input (`SetCursorPos`, `mouse_event`, `keybd_event`) on the user's session.
-- Always render UI screenshots **headlessly / off-screen** using the `tiny-skia` snapshot harness (`crates/yafa-gui/tests/ui_snapshots.rs`):
-  `cargo test -p yafa-gui --test ui_snapshots -- --ignored --nocapture`
-- Inspect every new or affected PNG in `target/ui-snapshots/` with `read_file` across dark and light themes as well as the minimum window size (`900×600`).
+- **When:** after layout, styling, widget, or modal changes in `crates/yafa-gui`, render headless snapshots and look at them **before** finishing the build or reporting completion. Skip this for pure logic, refactors, and minor copy-only tweaks.
+- **Never hijack the user's desktop**: do not launch visible GUI windows to the foreground, call `SetForegroundWindow`/`HWND_TOPMOST`, or simulate real mouse/keyboard input (`SetCursorPos`, `mouse_event`, `keybd_event`) on the user's session. Render only with the off-screen `tiny-skia` harness (`crates/yafa-gui/tests/ui_snapshots.rs`).
+- **Run only what is affected:** each `snapshots_of_…` test draws one group of scenes, and the harness filters by test name (not by single scene):
+  `cargo test -p yafa-gui --test ui_snapshots -- --ignored snapshots_of_selections snapshots_of_the_settings`
+  To find the right test, search the file for the name of the PNG or the message you changed. Run all of them only for changes to shared widgets or the theme.
+- **Look at few pictures:** inspect only the directly affected PNGs in `target/ui-snapshots/`, typically 2–5 scenes across dark/light and the minimum window size (`900×600`) where relevant. Never sweep through unrelated snapshots.
+- **Keep them cheap:** read PNGs with `MediaResolution: "medium"`. Use `"high"` only where fine pixel detail matters (borders, icons, font rendering).
 
 ## `iced 0.14` Layout & Widget Invariants
 - Calling `.center_x(Length::Fill)` or `.center_y(Length::Fill)` on a `container` **overwrites** any preceding `.width(Length::Fixed(...))` or `.height(Length::Fixed(...))`. Pass the fixed `Length` directly to `.center_x(Length::Fixed(...))` / `.center_y(Length::Fixed(...))`, or use `.align_x` / `.align_y`.
@@ -41,6 +43,6 @@ description: Workspace rules, architecture invariants, and headless visual verif
   - `cargo fmt --all --check`
   - `cargo clippy --workspace --all-targets -- -D warnings`
   - `cargo test --workspace`
-  - Headless UI snapshots + PNG inspection (whenever `yafa-gui` changed)
+  - Headless UI snapshots + PNG inspection for visual changes, as described above
 - When touching OS or `#[cfg(...)]` code, ensure both Windows and Linux paths stay clean and warning-free.
 - Keep the Git repository clean and professional: do not commit temporary audit reports, milestone logs, or scratch files.

@@ -42,7 +42,7 @@ use crate::library::{
     save_family_details, set_family_source, uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
-use crate::shortcuts::KeyPress;
+use crate::shortcuts::{KeyPress, is_tab_switch};
 use crate::state::{
     AppEffect, AppState, CanvasTheme, CatalogSyncResult, GlyphTile, LibrarySnapshot, Message,
     PreviewFont, ProviderFailure, RenderedText, Screen, SpecimenBitmap, SyncScope, apply_message,
@@ -223,9 +223,10 @@ impl YafaApp {
                 ..
             }) => {
                 // What a text field has used is none of our business. Escape also closes things
-                // around it.
-                let is_escape = key == keyboard::Key::Named(keyboard::key::Named::Escape);
-                (status == event::Status::Ignored || is_escape).then(|| {
+                // around it, and Ctrl+Tab leaves it.
+                let is_for_us = key == keyboard::Key::Named(keyboard::key::Named::Escape)
+                    || is_tab_switch(&key, modifiers);
+                (status == event::Status::Ignored || is_for_us).then(|| {
                     Message::KeyPressed(KeyPress {
                         key,
                         modified_key,

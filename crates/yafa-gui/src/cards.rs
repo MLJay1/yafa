@@ -4,7 +4,7 @@
 //! field only filters and sorts them.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use yafa_core::{FamilySummary, LicenseKind, slugify_family};
@@ -119,7 +119,20 @@ impl AppState {
         })
     }
 
-    fn build_local_card(&self, fam: &FamilySummary, source_view: NavView) -> FontCardItem {
+    /// How popular the online fonts are, by slug. Installed ones are sorted by it as well.
+    fn known_popularity(&self) -> HashMap<&str, f64> {
+        let families = self.online_families.iter();
+        families
+            .filter_map(|fam| Some((fam.slug.as_str(), fam.popularity_score?)))
+            .collect()
+    }
+
+    fn build_local_card(
+        &self,
+        fam: &FamilySummary,
+        source_view: NavView,
+        popularity: &HashMap<&str, f64>,
+    ) -> FontCardItem {
         let is_active = self.yafa_state.active.contains_key(&fam.slug);
         FontCardItem {
             id: format!("local:{}", fam.slug),
@@ -149,7 +162,8 @@ impl AppState {
             notes: fam.notes.clone(),
             source_view,
             system_origin: None,
-            popularity_score: None,
+            popularity_score: popularity.get(fam.slug.as_str()).copied(),
+            // Here it matters when the font came into the library, not when it was published.
             date_added: None,
             updated_at: fam.updated_at,
         }
@@ -261,6 +275,7 @@ impl AppState {
                 && members.is_none_or(|set| set.is_some_and(|set| set.contains(slug)))
         };
 
+        let popularity = self.known_popularity();
         let raw: Vec<FontCardItem> = if is_cross_source_view {
             // Favorites and Collections span Local Library, Online Catalog, and System Fonts
             // (deduplicated by slug, preferring Local > Online > System) so starred or collected
@@ -271,7 +286,7 @@ impl AppState {
             let mut combined = Vec::new();
             for fam in &self.local_families {
                 if wants_slug(&fam.slug) && seen_slugs.insert(fam.slug.clone()) {
-                    combined.push(self.build_local_card(fam, NavView::MyLibrary));
+                    combined.push(self.build_local_card(fam, NavView::MyLibrary, &popularity));
                 }
             }
             for fam in &self.online_families {
@@ -303,7 +318,7 @@ impl AppState {
                         self.active_view != NavView::Active
                             || self.yafa_state.active.contains_key(&fam.slug)
                     })
-                    .map(|fam| self.build_local_card(fam, self.active_view))
+                    .map(|fam| self.build_local_card(fam, self.active_view, &popularity))
                     .collect(),
                 NavView::System => self
                     .build_system_cards()
@@ -367,16 +382,14 @@ fn compare(order: SortOrder, seed: u64, a: &PoolEntry, b: &PoolEntry) -> Orderin
     let by_name = || a.terms.name().cmp(b.terms.name());
     let (a, b) = (&a.card, &b.card);
     match order {
-        SortOrder::Popular => {
-            let popularity = |card: &FontCardItem| card.popularity_score.unwrap_or(0.0);
-            popularity(b).total_cmp(&popularity(a)).then_with(by_name)
-        }
-        SortOrder::LeastPopular => {
-            // Many sources don't say how popular a font is. These come last here as well.
-            let popularity = |card: &FontCardItem| card.popularity_score.unwrap_or(f64::MAX);
-            popularity(a)
-                .total_cmp(&popularity(b))
-                .then_with(|| by_name().reverse())
+        // Many sources don't say how popular a font is. These come last in both directions.
+        SortOrder::Popular | SortOrder::LeastPopular => {
+            match (a.popularity_score, b.popularity_score) {
+                (Some(a), Some(b)) if order == SortOrder::Popular => b.total_cmp(&a),
+                (Some(a), Some(b)) => a.total_cmp(&b),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            }
+            .then_with(by_name)
         }
         SortOrder::Recent => b
             .date_added
@@ -395,6 +408,11 @@ fn compare(order: SortOrder, seed: u64, a: &PoolEntry, b: &PoolEntry) -> Orderin
         SortOrder::Alphabetical => by_name(),
         SortOrder::ReverseAlphabetical => by_name().reverse(),
         SortOrder::MostStyles => b.style_count.cmp(&a.style_count).then_with(by_name),
+        SortOrder::FewestStyles => {
+            // Zero stands for an unknown number.
+            let key = |card: &FontCardItem| (card.style_count == 0, card.style_count);
+            key(a).cmp(&key(b)).then_with(by_name)
+        }
         SortOrder::Random => shuffle_hash(&a.id, seed).cmp(&shuffle_hash(&b.id, seed)),
     }
 }

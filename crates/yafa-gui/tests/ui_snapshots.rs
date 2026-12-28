@@ -1311,6 +1311,19 @@ async fn snapshots_of_selections() {
     lab.send(Message::Batch(BatchAction::Activate));
     lab.capture("30_selection_compact.png");
 
+    // Selected neighbors, one with the keyboard on it, and the mouse on another font.
+    lab.show(build_library_state());
+    lab.send(Message::SetLayout(GridLayout::List));
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.click(420.0, 150.0);
+    lab.hold(Modifiers::SHIFT);
+    lab.click(420.0, 270.0);
+    lab.hold(Modifiers::empty());
+    lab.move_to(420.0, 330.0);
+    lab.capture("125_selection_list_smallest_window.png");
+    lab.set_window(WINDOW);
+
     lab.show(build_library_state());
     lab.state.yafa_state.add_to_collection("Brand Kit", "lato");
     lab.state

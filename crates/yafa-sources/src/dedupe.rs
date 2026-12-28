@@ -20,6 +20,7 @@ pub fn merge_catalog_entries(
     // Sort deterministically so cross-provider grouping and `-2` disambiguation never depend
     // on input row order.
     let mut entries = entries;
+    rank_popularity(&mut entries);
     entries.sort_by(|a, b| {
         a.slug
             .cmp(&b.slug)
@@ -153,6 +154,30 @@ pub fn merge_catalog_entries(
             .cmp(&b.name.to_ascii_lowercase())
     });
     merged
+}
+
+/// Every source counts popularity in its own way. This replaces the numbers with the share of the
+/// source's other fonts that are less popular, from 0 to 1. If all fonts of a source have the same
+/// number, it says nothing.
+fn rank_popularity(entries: &mut [CatalogEntry]) {
+    let mut scores: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for entry in entries.iter() {
+        if let Some(score) = entry.popularity_score {
+            let provider = entry.provider.as_str().to_string();
+            scores.entry(provider).or_default().push(score);
+        }
+    }
+    for scores in scores.values_mut() {
+        scores.sort_by(f64::total_cmp);
+    }
+    for entry in entries {
+        let all = scores.get(entry.provider.as_str());
+        entry.popularity_score = entry.popularity_score.zip(all).and_then(|(score, all)| {
+            let less = all.partition_point(|other| *other < score);
+            let more = all.len() - all.partition_point(|other| *other <= score);
+            (less + more > 0).then(|| less as f64 / (less + more) as f64)
+        });
+    }
 }
 
 /// Filters merged online catalog families according to user search/filter criteria.

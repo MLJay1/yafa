@@ -230,6 +230,65 @@ fn onboarding_transitions_to_workspace_and_bootstraps() {
 }
 
 #[test]
+fn every_sort_order_can_be_reversed_and_unknown_values_come_last() {
+    let mut state = sample_workspace();
+    let template = state.online_families[0].clone();
+    let fonts = [
+        ("a-unknown", None),
+        ("b-rare", Some(0.0)),
+        ("c-loved", Some(1.0)),
+        ("d-unknown", None),
+        ("e-rare", Some(0.0)),
+    ];
+    state.online_families = fonts
+        .map(|(slug, popularity_score)| MergedCatalogFamily {
+            id: slug.into(),
+            slug: slug.into(),
+            name: slug.into(),
+            popularity_score,
+            ..template.clone()
+        })
+        .into();
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    let order = |state: &AppState| {
+        let cards = state.filtered_cards().iter();
+        cards.map(|c| c.slug.clone()).collect::<Vec<_>>()
+    };
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Alphabetical));
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Popular));
+    assert_eq!(
+        order(&state),
+        ["c-loved", "b-rare", "e-rare", "a-unknown", "d-unknown"]
+    );
+    apply_message(&mut state, Message::SetSortOrder(SortOrder::Popular));
+    assert_eq!(
+        order(&state),
+        ["b-rare", "e-rare", "c-loved", "a-unknown", "d-unknown"]
+    );
+
+    // The same order again turns it around, and once more turns it back.
+    for &first in SortOrder::ALL {
+        apply_message(&mut state, Message::SetSortOrder(first));
+        assert_eq!(state.sort_order, first);
+        apply_message(&mut state, Message::SetSortOrder(first));
+        let second = state.sort_order;
+        assert_eq!(second == first, first == SortOrder::Random, "{first:?}");
+        assert_eq!(first.icon().is_some(), second.icon().is_some());
+        apply_message(&mut state, Message::SetSortOrder(second));
+        assert_eq!(state.sort_order, first);
+    }
+
+    // Installed fonts are as popular as they are online.
+    let installed = state.local_families[0].slug.clone();
+    state.online_families[1].slug = installed.clone();
+    state.sort_order = SortOrder::LeastPopular;
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    let cards = state.filtered_cards();
+    let card = cards.iter().find(|card| card.slug == installed).unwrap();
+    assert_eq!(card.popularity_score, Some(0.0));
+}
+
+#[test]
 fn fuzzy_tag_search_sort_orders_and_provider_toggles() {
     let mut state = sample_workspace();
     apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));

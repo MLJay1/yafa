@@ -225,7 +225,7 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             )),
             tags,
             tag_weights: BTreeMap::new(),
-            popularity_score: Some(250.0),
+            popularity_score: None,
             missing_charsets,
             scripts: scripts_of_charsets([def_subset.as_str()]),
             date_added: item.last_modified.filter(|s| s.len() >= 10),

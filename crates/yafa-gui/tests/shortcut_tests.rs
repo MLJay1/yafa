@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use iced::keyboard::key::{Named, NativeCode, Physical};
 use iced::keyboard::{Key, Modifiers};
-use yafa_core::{GridLayout, YafaPaths};
+use yafa_core::{FamilySummary, GridLayout, LicenseKind, YafaPaths};
 use yafa_gui::shortcuts::{KeyPress, ShortcutAction, ShortcutEdit};
-use yafa_gui::{AppEffect, AppState, Message, SettingsPage, apply_message};
+use yafa_gui::{AppEffect, AppState, Message, NavView, OverviewMode, SettingsPage, apply_message};
 
 const NONE: Modifiers = Modifiers::empty();
 const CTRL: Modifiers = Modifiers::COMMAND;
@@ -14,6 +14,32 @@ const CTRL: Modifiers = Modifiers::COMMAND;
 fn workspace() -> AppState {
     let paths = YafaPaths::from_roots(PathBuf::from("/tmp/YafaFonts"), PathBuf::from("/tmp/cache"));
     AppState::workspace(paths)
+}
+
+/// With the overview of an installed font.
+fn overview() -> AppState {
+    let mut state = workspace();
+    state.local_families = vec![FamilySummary {
+        slug: "lato".into(),
+        name: "Lato".into(),
+        designer: None,
+        foundry: None,
+        source: None,
+        source_url: None,
+        license: LicenseKind::Ofl,
+        license_text_file: None,
+        notes: None,
+        is_variable: false,
+        style_count: 1,
+        tags: Default::default(),
+        axes: Vec::new(),
+        scripts: Default::default(),
+        updated_at: 0,
+    }];
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    apply_message(&mut state, Message::OpenDrawer("local:lato".into()));
+    assert!(state.drawer.is_some());
+    state
 }
 
 fn press(state: &mut AppState, key: Key, modifiers: Modifiers) -> Vec<AppEffect> {
@@ -230,4 +256,64 @@ fn shortcuts_are_not_changed_while_the_library_cant_be_saved() {
     assert!(letter(&mut state, "k", CTRL).is_empty());
     assert_eq!(keys(&state, ShortcutAction::Undo), "Ctrl+Z");
     assert!(state.status_banner.is_some());
+}
+
+#[test]
+fn ctrl_tab_goes_through_the_tabs_of_what_is_in_front() {
+    let back = CTRL | Modifiers::SHIFT;
+    let tab = |state: &mut AppState, modifiers| press(state, Key::Named(Named::Tab), modifiers);
+    let view = |state: &AppState| (!state.favorites_only).then_some(state.active_view);
+    let views = [
+        Some(NavView::BrowseOnline),
+        Some(NavView::MyLibrary),
+        Some(NavView::Active),
+        Some(NavView::System),
+        None,
+    ];
+    let mut state = workspace();
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    for expected in views.iter().cycle().skip(1).take(5) {
+        tab(&mut state, CTRL);
+        assert_eq!(view(&state), *expected);
+    }
+    for expected in views.iter().rev() {
+        tab(&mut state, back);
+        assert_eq!(view(&state), *expected);
+    }
+    // Tab alone and with Alt belongs to others.
+    for modifiers in [NONE, Modifiers::SHIFT, CTRL | Modifiers::ALT] {
+        assert!(tab(&mut state, modifiers).is_empty());
+        assert_eq!(view(&state), views[0]);
+    }
+
+    // The overview, but not while its details are edited or behind other dialogs.
+    let mut state = overview();
+    let mode = |state: &AppState| state.drawer.as_ref().unwrap().mode;
+    tab(&mut state, CTRL);
+    assert_eq!(mode(&state), OverviewMode::Paragraph);
+    tab(&mut state, back);
+    tab(&mut state, back);
+    assert_eq!(mode(&state), OverviewMode::Waterfall);
+    apply_message(&mut state, Message::ToggleShortcuts);
+    tab(&mut state, CTRL);
+    apply_message(&mut state, Message::ToggleShortcuts);
+    // Only installed fonts have details to edit.
+    state.drawer.as_mut().unwrap().is_installed = true;
+    apply_message(&mut state, Message::EditDetails);
+    assert!(state.drawer.as_ref().unwrap().editor.is_some());
+    tab(&mut state, CTRL);
+    assert_eq!(mode(&state), OverviewMode::Waterfall);
+
+    // The settings, whatever is behind them.
+    let mut state = settings();
+    tab(&mut state, CTRL);
+    assert_eq!(state.settings_page, SettingsPage::Appearance);
+    tab(&mut state, back);
+    assert_eq!(state.settings_page, SettingsPage::Shortcuts);
+    assert_eq!(view(&state), Some(workspace().active_view));
+    // While a shortcut is recorded, it is a key like any other, and can't be one.
+    apply_message(&mut state, Message::EditShortcut(ShortcutAction::Undo));
+    tab(&mut state, CTRL);
+    assert_eq!(state.settings_page, SettingsPage::Shortcuts);
+    assert!(state.shortcut_edit.is_some());
 }

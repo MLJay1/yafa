@@ -14,12 +14,14 @@ use crate::tooltip::tip;
 use crate::widgets::{label_btn, modal, modal_panel, section_divider, small_btn};
 
 /// What can't be changed, with the group it belongs to.
-const FIXED: [(ShortcutGroup, &str, &str); 6] = [
+const FIXED: [(ShortcutGroup, &str, &str); 8] = [
     (
         ShortcutGroup::Navigation,
         "Move between fonts",
         "Arrow keys",
     ),
+    (ShortcutGroup::Navigation, "Next tab", "Ctrl+Tab"),
+    (ShortcutGroup::Navigation, "Previous tab", "Ctrl+Shift+Tab"),
     (ShortcutGroup::Navigation, "Close or cancel", "Esc"),
     (ShortcutGroup::Selection, "Add one font", "Ctrl+Click"),
     (ShortcutGroup::Selection, "Select a range", "Shift+Click"),
@@ -152,7 +154,7 @@ pub(crate) fn view_shortcut_settings(state: &AppState) -> Element<'_, Message> {
             .into()
     };
     column![
-        text("Click a shortcut and press the keys you want instead. Esc and the arrow keys always stay the same. Shortcuts belong to your library, so they follow it to other computers.")
+        text("Click a shortcut and press the keys you want instead. Esc, Ctrl+Tab and the arrow keys always stay the same. Shortcuts belong to your library, so they follow it to other computers.")
             .size(12)
             .color(text_muted()),
     ]
