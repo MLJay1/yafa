@@ -1,15 +1,19 @@
 //! The overview of a single font.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
-use yafa_core::AxisInfo;
+use yafa_core::{AxisInfo, slugify_family};
 use yafa_render::{FontInspection, TextCoverage};
+use yafa_sources::FontSourceOffer;
 
 use super::{
     AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DrawerState, FontCardItem,
-    NavView, PreviewFont, SpecimenBitmap, default_style_index, local_style_options,
+    NavView, PreviewFont, SpecimenBitmap, ToastNotice, default_style_index, local_style_options,
     online_style_options, to_render_align,
 };
+use crate::copy::{self, CopyKind};
+use crate::overview::known_license;
 
 impl AppState {
     pub(super) fn drawer_render_effect(&self) -> Option<AppEffect> {
@@ -263,6 +267,7 @@ impl AppState {
                 source_view: card.source_view,
                 system_origin: card.system_origin,
                 license: card.license,
+                tags: card.tags,
                 is_installed,
                 modal_text,
                 modal_size_px: headline_size_px,
@@ -303,6 +308,73 @@ impl AppState {
             effects.extend(self.drawer_render_effect());
             effects.extend(self.drawer_inspect_effect());
         }
+    }
+
+    pub(super) fn copy_font_info(&mut self, kind: CopyKind, effects: &mut Vec<AppEffect>) {
+        let Some(drawer) = &self.drawer else {
+            return;
+        };
+        let name = &drawer.name;
+        let (text, feedback) = match kind {
+            CopyKind::Name => (name.clone(), format!("Copied \"{name}\".")),
+            CopyKind::Css => (
+                copy::css(name, &drawer.tags, self.embeddable_offer(drawer)),
+                format!("Copied CSS for \"{name}\"."),
+            ),
+            CopyKind::License => match &drawer.license_text {
+                Some(license) => (
+                    license.clone(),
+                    format!("Copied the license of \"{name}\"."),
+                ),
+                None => match copy::attribution(drawer, known_license(drawer.license)) {
+                    Some(line) => (line, format!("Copied the credits of \"{name}\".")),
+                    None => return,
+                },
+            },
+        };
+        effects.push(AppEffect::CopyToClipboard(text));
+        self.notify(ToastNotice::info(feedback));
+    }
+
+    /// The offer in the overview. Installed fonts only remember which provider they came from.
+    fn embeddable_offer<'a>(&'a self, drawer: &'a DrawerState) -> Option<&'a FontSourceOffer> {
+        drawer.selected_offer().or_else(|| {
+            let family = self
+                .online_families
+                .iter()
+                .find(|family| family.slug == drawer.slug)?;
+            std::iter::once(&family.primary_source)
+                .chain(&family.alternative_sources)
+                .find(|offer| offer.provider.display_name() == drawer.source_name)
+        })
+    }
+
+    pub(super) fn copy_system_font_to_library(&mut self, effects: &mut Vec<AppEffect>) {
+        let Some(drawer) = &self.drawer else {
+            return;
+        };
+        if drawer.source_view != NavView::System || self.is_in_library(&drawer.slug) {
+            return;
+        }
+        let files: BTreeSet<PathBuf> = self
+            .system_fonts
+            .iter()
+            .filter(|entry| slugify_family(&entry.family_name) == drawer.slug)
+            .map(|entry| entry.path.clone())
+            .collect();
+        let (slug, name) = (drawer.slug.clone(), drawer.name.clone());
+        if !files.is_empty() && self.copying_system_fonts.insert(slug.clone()) {
+            self.status_banner = Some(format!("Copying '{name}' to My Library…"));
+            effects.push(AppEffect::CopySystemFamily {
+                slug,
+                name,
+                files: files.into_iter().collect(),
+            });
+        }
+    }
+
+    pub(crate) fn is_in_library(&self, slug: &str) -> bool {
+        self.local_families.iter().any(|family| family.slug == slug)
     }
 
     pub(super) fn set_modal_paragraph_mode(&mut self, enabled: bool, effects: &mut Vec<AppEffect>) {

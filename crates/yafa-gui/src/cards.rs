@@ -141,7 +141,11 @@ impl AppState {
         let src_name = fam
             .source
             .as_deref()
-            .map(|id| ProviderKind::from_id(id).display_name().to_string())
+            .map(|id| match id {
+                "system" => "System Fonts".to_string(),
+                "local-drop" | "inbox" => "Local Import".to_string(),
+                id => ProviderKind::from_id(id).display_name().to_string(),
+            })
             .unwrap_or_else(|| "Local Library".to_string());
         FontCardItem {
             id: format!("local:{}", fam.slug),

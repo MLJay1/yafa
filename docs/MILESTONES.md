@@ -25,6 +25,11 @@
 
 ## Milestone 1: Import Picker, System Copy & Overview Copy Actions
 
+**Status: complete.** Decisions that later milestones should know about:
+- File dialogs show either files or folders, so the sidebar has two buttons: `Import Fonts…` and `Folder…`.
+- `AppEffect::CopyToClipboard(String)` holds only the text. The reducer shows the toast itself (`AppState::copy_font_info`), and the copied texts are built in `crates/yafa-gui/src/copy.rs`.
+- Copies of system fonts are not activated, because apps would list the family twice.
+
 **Goal:** Remove drag-and-drop friction for local imports, let designers adopt OS/System fonts into their portable library, and provide 1-click copy actions exclusively inside the Font Overview modal.
 
 ### Scope

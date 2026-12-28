@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yafa_core::{
-    CacheDb, CollisionPolicy, FamilyCollision, FontStyle, IndexedFontFile, LibraryIssue,
-    LibraryProblem, ReconcileOptions, ReconcileReport, YafaPaths, YafaState,
-    ingest_and_settle_source_with_woff2, latest_state_backup, open_library_state,
-    reconcile_library, record_state_backup, replace_library_state,
+    CacheDb, CollisionPolicy, FamilyCollision, FontStyle, IndexedFontFile, IngestOptions,
+    InstallFamily, LibraryIssue, LibraryProblem, ReconcileOptions, ReconcileReport, YafaPaths,
+    YafaState, ingest_and_settle_source_with_woff2, ingest_with_options, latest_state_backup,
+    open_library_state, reconcile_library, record_state_backup, replace_library_state,
 };
 use yafa_os::{OsFontManager, sync_active_fonts};
 
@@ -345,9 +345,71 @@ pub fn import_dropped_paths(
     } else if !snap.issues.is_empty() {
         Some("Nothing imported — see library notes for details.".to_string())
     } else {
-        None
+        Some("No fonts found to import.".to_string())
     };
 
+    Ok(snap)
+}
+
+/// Adds the files of a system font to the library. The originals stay as they are.
+///
+/// The copy is not activated: the system font already works, and apps would list it twice.
+pub fn copy_system_family(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    family: InstallFamily<'_>,
+    files: &[PathBuf],
+) -> Result<LibrarySnapshot, String> {
+    open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+    let index_error = |err| format!("The font index could not be opened: {err}");
+    let db = CacheDb::open(&paths.cache_db).map_err(index_error)?;
+    let mut known_fonts = db.known_font_paths(&paths.library).map_err(index_error)?;
+    drop(db);
+    let name = family.name;
+    let options = IngestOptions {
+        // Files from different font folders may share a name. Both belong to the family.
+        policy: CollisionPolicy::KeepBoth,
+        source_label: Some("system"),
+        family: Some(family),
+        ..Default::default()
+    };
+    let mut copied = 0;
+    let mut duplicates = 0;
+    let mut problems = Vec::new();
+    for file in files {
+        match ingest_with_options(file, &paths, &known_fonts, &options) {
+            Ok(report) => {
+                copied += report.installed_files.len();
+                duplicates += report.duplicates_skipped;
+                problems.extend(
+                    report
+                        .write_failure()
+                        .map(|reason| (file, reason.to_string())),
+                );
+                known_fonts.extend(report.installed_hashes);
+            }
+            Err(err) => problems.push((file, err.to_string())),
+        }
+    }
+    if copied == 0 {
+        return Err(match problems.first() {
+            Some((_, reason)) => format!("'{name}' could not be copied: {reason}"),
+            None if duplicates > 0 => {
+                format!("The files of '{name}' are already in your library, in another family.")
+            }
+            None => format!("'{name}' has no files that can be copied."),
+        });
+    }
+
+    let mut snap = load_library(paths, os, LoadOptions::again());
+    snap.issues
+        .extend(problems.into_iter().map(|(file, reason)| {
+            let subject = file.file_name().unwrap_or(file.as_os_str());
+            let detail = format!("Could not be copied: {reason}");
+            LibraryIssue::warning(subject.to_string_lossy(), detail)
+        }));
+    let files = plural(copied, "font file");
+    snap.notice = Some(format!("Copied '{name}' to My Library ({files})."));
     Ok(snap)
 }
 

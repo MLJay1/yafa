@@ -6,11 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tempfile::TempDir;
-use yafa_core::{CollisionPolicy, LibraryProblem, LicenseKind, YafaPaths, YafaState};
+use yafa_core::{
+    CollisionPolicy, InstallFamily, LibraryProblem, LicenseKind, YafaPaths, YafaState,
+};
 use yafa_gui::{
     AppEffect, AppState, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView, Recovery,
-    SyncScope, apply_message, import_dropped_paths, load_library, read_library, recover_library,
-    resolve_collision, save_edits, uninstall_families,
+    SyncScope, apply_message, copy_system_family, import_dropped_paths, load_library, read_library,
+    recover_library, resolve_collision, save_edits, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
@@ -614,4 +616,65 @@ fn drag_and_drop_import_and_collision_resolution_preserve_originals() {
     assert!(!inbox_copy.exists(), "consumed inbox copy is removed");
     assert_eq!(fs::read(&lib_file).unwrap(), v3_bytes);
     assert!(snap.notice.as_deref().unwrap_or("").contains("Updated"));
+}
+
+#[test]
+fn a_system_font_is_copied_without_touching_or_activating_it() {
+    let lab = Lab::used();
+    let system = TempDir::new().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/SourceSans3-Regular.otf");
+    let bytes = fs::read(fixture).unwrap();
+    // Two different files of the same name, as in the font folders of Windows and the user.
+    let files: Vec<PathBuf> = ["windows", "user"]
+        .iter()
+        .enumerate()
+        .map(|(n, dir)| {
+            let path = system.path().join(dir).join("Source.otf");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, [&bytes[..], &vec![0; n]].concat()).unwrap();
+            path
+        })
+        .collect();
+    let before: Vec<_> = files.iter().map(|f| fs::read(f).unwrap()).collect();
+    let copy = |slug, name| {
+        let family = InstallFamily { slug, name };
+        copy_system_family(lab.paths.clone(), Some(&lab.os), family, &files)
+    };
+
+    let snap = copy("source-sans", "Source Sans").unwrap();
+    assert_eq!(
+        snap.notice.as_deref(),
+        Some("Copied 'Source Sans' to My Library (2 font files).")
+    );
+    assert!(snap.issues.is_empty(), "{:?}", snap.issues);
+    let family = snap.local_families.iter().find(|f| f.slug == "source-sans");
+    assert_eq!(family.unwrap().source.as_deref(), Some("system"));
+    assert_eq!(snap.local_files_by_family["source-sans"].len(), 2);
+    let after: Vec<_> = files.iter().map(|f| fs::read(f).unwrap()).collect();
+    assert_eq!(after, before);
+    assert_eq!(lab.os.active(), ["jetbrains-mono", "lato"]);
+    assert!(!lab.saved_state().active.contains_key("source-sans"));
+
+    let again = copy("other-name", "Other Name").unwrap_err();
+    assert!(again.contains("already in your library"), "{again}");
+    assert!(!lab.paths.family_dir("other-name").exists());
+}
+
+#[test]
+fn importing_a_folder_finds_nested_fonts_and_says_when_there_are_none() {
+    let lab = Lab::used();
+    let picked = TempDir::new().unwrap();
+    let import = || {
+        let folder = [picked.path().to_path_buf()];
+        let snap = import_dropped_paths(lab.paths.clone(), Some(&lab.os), &folder).unwrap();
+        snap.notice.unwrap()
+    };
+    assert_eq!(import(), "No fonts found to import.");
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/SourceSans3-Regular.otf");
+    fs::create_dir_all(picked.path().join("a/b")).unwrap();
+    fs::copy(fixture, picked.path().join("a/b/Source.otf")).unwrap();
+    assert_eq!(import(), "Imported 1 font file.");
 }

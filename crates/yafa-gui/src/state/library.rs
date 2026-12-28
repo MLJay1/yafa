@@ -68,6 +68,7 @@ impl AppState {
         self.in_flight_renders.clear();
         self.failed_previews.clear();
         self.dropped_paths.clear();
+        self.copying_system_fonts.clear();
         self.bump_render_epoch();
         self.library_loading = true;
         self.refresh_local_statuses();
@@ -390,6 +391,30 @@ impl AppState {
                 effects.push(AppEffect::CollectDroppedFiles);
             }
             self.dropped_paths.push(path);
+        }
+    }
+
+    pub(super) fn import_paths_picked(
+        &mut self,
+        paths: Vec<PathBuf>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if self.screen == Screen::Workspace && !paths.is_empty() {
+            self.status_banner = Some("Importing fonts…".to_string());
+            effects.push(AppEffect::ImportDroppedPaths(paths));
+        }
+    }
+
+    pub(super) fn system_font_copied(
+        &mut self,
+        slug: &str,
+        result: Result<Box<LibrarySnapshot>, String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        self.copying_system_fonts.remove(slug);
+        match result {
+            Ok(snapshot) => self.library_reloaded(snapshot, effects),
+            Err(problem) => self.notify(ToastNotice::warning(problem)),
         }
     }
 

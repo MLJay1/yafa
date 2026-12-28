@@ -73,7 +73,7 @@ pub(crate) fn view_grid<'a>(
             match state.active_view {
                 NavView::MyLibrary => (
                     "Your library is empty".to_string(),
-                    "Install fonts from Browse Online or drop .ttf/.otf/.zip files into YafaFonts/inbox/.".to_string(),
+                    "Install fonts from Browse Online, or add your own with Import Fonts… or by dropping them here.".to_string(),
                     "Browse Online",
                     Message::SelectView(NavView::BrowseOnline),
                 ),

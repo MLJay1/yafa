@@ -16,6 +16,7 @@ use super::{
     CatalogSyncResult, LibrarySnapshot, NavView, PendingCollision, PreviewFont, RenderedText,
     SamplePreset, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
 };
+use crate::copy::CopyKind;
 use crate::installs::InstallEnd;
 use crate::library::{Recovery, UninstallReport};
 use crate::selection::BatchAction;
@@ -99,6 +100,16 @@ pub enum Message {
     FamiliesUninstalled(Result<(UninstallReport, Box<LibrarySnapshot>), String>),
     DragFileHovered(bool),
     FileDropped(PathBuf),
+    /// Choose fonts to import. A system dialog shows either files or folders.
+    ImportFilesPressed,
+    ImportFolderPressed,
+    ImportPathsPicked(Vec<PathBuf>),
+    /// Add the system font in the overview to the library.
+    CopySystemFontToLibrary,
+    SystemFontCopied {
+        slug: String,
+        result: Result<Box<LibrarySnapshot>, String>,
+    },
     /// All files dropped together have arrived.
     ImportDropped,
     LibraryFilesChanged,
@@ -248,6 +259,7 @@ pub enum Message {
         tag: String,
     },
     SelectSourceOffer(usize),
+    CopyFontInfo(CopyKind),
     RevealInFolder(String),
     RevealPath(PathBuf),
     OpenExternalUrl(String),
@@ -325,6 +337,10 @@ impl Message {
                 | Self::ForgetMissingFonts
                 | Self::AcceptConfirm
                 | Self::FileDropped(_)
+                | Self::ImportFilesPressed
+                | Self::ImportFolderPressed
+                | Self::ImportPathsPicked(_)
+                | Self::CopySystemFontToLibrary
                 | Self::ResolveCollision { .. }
                 | Self::TriggerUndo
         ) || matches!(self, Self::Batch(action) if action.changes_library())
@@ -435,6 +451,16 @@ pub enum AppEffect {
     /// Wait a moment for the other files that were dropped together with the first one.
     CollectDroppedFiles,
     ImportDroppedPaths(Vec<PathBuf>),
+    PickImportFilesDialog {
+        allow_woff2: bool,
+    },
+    PickImportFolderDialog,
+    CopySystemFamily {
+        slug: String,
+        name: String,
+        files: Vec<PathBuf>,
+    },
+    CopyToClipboard(String),
     ResolveCollisions {
         items: Vec<PendingCollision>,
         policy: CollisionPolicy,

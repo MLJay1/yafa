@@ -6,9 +6,9 @@ use yafa_core::{
     IndexedFontFile, LicenseKind, YafaPaths,
 };
 use yafa_gui::{
-    AppEffect, AppState, CanvasTheme, CardSpecimen, CatalogSyncResult, InstallEnd, InstallOutcome,
-    InstallStatus, Message, NavView, PreviewFont, ProviderFailure, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, SyncScope, SystemOriginFilter, apply_message,
+    AppEffect, AppState, CanvasTheme, CardSpecimen, CatalogSyncResult, CopyKind, InstallEnd,
+    InstallOutcome, InstallStatus, Message, NavView, PreviewFont, ProviderFailure, SamplePreset,
+    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{
@@ -1440,4 +1440,108 @@ fn large_card_images_are_dropped_earlier_but_never_the_visible_ones() {
     }
     state.prune_old_specimens();
     assert_eq!(state.specimens.len(), 80);
+}
+
+#[test]
+fn picked_fonts_are_imported_like_dropped_ones() {
+    let mut state = sample_workspace();
+    assert_eq!(
+        apply_message(&mut state, Message::ImportFilesPressed),
+        [AppEffect::PickImportFilesDialog { allow_woff2: false }]
+    );
+    state.yafa_state.preferences.convert_woff2_on_import = true;
+    assert_eq!(
+        apply_message(&mut state, Message::ImportFilesPressed),
+        [AppEffect::PickImportFilesDialog { allow_woff2: true }]
+    );
+    assert_eq!(
+        apply_message(&mut state, Message::ImportFolderPressed),
+        [AppEffect::PickImportFolderDialog]
+    );
+    let picked = vec![PathBuf::from("a.ttf"), PathBuf::from("b.zip")];
+    assert_eq!(
+        apply_message(&mut state, Message::ImportPathsPicked(picked.clone())),
+        [AppEffect::ImportDroppedPaths(picked)]
+    );
+    assert!(apply_message(&mut state, Message::ImportPathsPicked(Vec::new())).is_empty());
+}
+
+#[test]
+fn a_system_font_is_copied_once_with_all_its_files() {
+    let mut state = sample_workspace();
+    let entry = |family: &str, path: &str, face_index| SystemFontEntry {
+        family_name: family.into(),
+        subfamily_name: "Regular".into(),
+        designer: None,
+        foundry: None,
+        path: path.into(),
+        face_index,
+        format: FontFormat::Ttf,
+        is_variable: false,
+        axes: Vec::new(),
+        weight: 400,
+        style: FontStyle::Normal,
+        origin: SystemFontOrigin::UserInstalled,
+    };
+    let fonts = vec![
+        entry("Own Sans", "C:/Fonts/own-bold.ttf", 0),
+        entry("Own Sans", "C:/Fonts/own.ttc", 0),
+        entry("Own Sans", "C:/Fonts/own.ttc", 1),
+        entry("Other", "C:/Fonts/other.ttf", 0),
+    ];
+    apply_message(&mut state, Message::SystemFontsScanned(fonts));
+    apply_message(&mut state, Message::SelectView(NavView::System));
+    apply_message(&mut state, Message::OpenDrawer("system:own-sans".into()));
+
+    let copies =
+        |state: &mut AppState| -> Vec<_> { apply_message(state, Message::CopySystemFontToLibrary) };
+    let copy = [AppEffect::CopySystemFamily {
+        slug: "own-sans".into(),
+        name: "Own Sans".into(),
+        files: vec!["C:/Fonts/own-bold.ttf".into(), "C:/Fonts/own.ttc".into()],
+    }];
+    assert_eq!(copies(&mut state), copy);
+    assert!(copies(&mut state).is_empty(), "it is being copied already");
+
+    let failed = Message::SystemFontCopied {
+        slug: "own-sans".into(),
+        result: Err("The disk is full".into()),
+    };
+    apply_message(&mut state, failed);
+    assert!(state.toast.as_ref().unwrap().is_warning);
+    assert_eq!(copies(&mut state), copy, "it can be tried again");
+    apply_message(&mut state, Message::CloseDrawer);
+    assert!(copies(&mut state).is_empty());
+}
+
+#[test]
+fn the_overview_copies_name_css_and_credits() {
+    let mut state = browse_online();
+    let copied = |state: &mut AppState, kind| {
+        let effects = apply_message(state, Message::CopyFontInfo(kind));
+        match &effects[..] {
+            [AppEffect::CopyToClipboard(text)] => Some(text.clone()),
+            [] => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(copied(&mut state, CopyKind::Name), None);
+
+    let card = state.filtered_cards()[0].clone();
+    apply_message(&mut state, Message::OpenDrawer(card.id.clone()));
+    assert_eq!(copied(&mut state, CopyKind::Name), Some(card.name.clone()));
+    assert!(state.toast.as_ref().unwrap().message.contains(&card.name));
+    let css = copied(&mut state, CopyKind::Css).unwrap();
+    assert!(
+        css.contains(&format!("font-family: '{}'", card.name)),
+        "{css}"
+    );
+    let credits = copied(&mut state, CopyKind::License).unwrap();
+    assert!(credits.starts_with(&card.name), "{credits}");
+
+    state.drawer.as_mut().unwrap().license_text = Some("The whole license".into());
+    assert_eq!(
+        copied(&mut state, CopyKind::License).as_deref(),
+        Some("The whole license")
+    );
 }

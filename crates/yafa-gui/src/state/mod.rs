@@ -130,6 +130,8 @@ pub struct AppState {
     pub drag_hovered: bool,
     /// Dropped files that have not been imported yet. Several files arrive one by one.
     pub dropped_paths: Vec<PathBuf>,
+    /// System fonts that are being copied to the library.
+    pub copying_system_fonts: HashSet<String>,
     /// Files whose conflict the user wants to decide later.
     pub snoozed_collisions: HashSet<PathBuf>,
     /// Something that needs a second click before it happens.
@@ -238,6 +240,7 @@ impl AppState {
             pending_collisions: Vec::new(),
             drag_hovered: false,
             dropped_paths: Vec::new(),
+            copying_system_fonts: HashSet::new(),
             snoozed_collisions: HashSet::new(),
             confirm: None,
             compare_items: Vec::new(),

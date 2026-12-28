@@ -460,6 +460,7 @@ pub struct DrawerState {
     pub source_view: NavView,
     pub system_origin: Option<SystemFontOrigin>,
     pub license: LicenseKind,
+    pub tags: BTreeSet<String>,
     pub is_installed: bool,
     pub modal_text: String,
     pub modal_size_px: f32,

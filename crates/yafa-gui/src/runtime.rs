@@ -32,8 +32,8 @@ use crate::dialogs::RENAME_INPUT_ID;
 use crate::edits::StateEdit;
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
-    LoadOptions, describe_problem, import_dropped_paths, load_library, read_library,
-    recover_library, resolve_collisions, save_edits, uninstall_families,
+    LoadOptions, copy_system_family, describe_problem, import_dropped_paths, load_library,
+    read_library, recover_library, resolve_collisions, save_edits, uninstall_families,
 };
 use crate::state::{
     AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, PreviewFont, ProviderFailure,
@@ -994,6 +994,54 @@ impl YafaApp {
                     library_message(loaded)
                 })
             }
+            AppEffect::PickImportFilesDialog { allow_woff2 } => Task::future(async move {
+                let mut extensions = vec!["ttf", "otf", "ttc", "zip"];
+                if allow_woff2 {
+                    extensions.push("woff2");
+                }
+                rfd::AsyncFileDialog::new()
+                    .set_title("Import fonts")
+                    .add_filter("Fonts and ZIP archives", &extensions)
+                    .pick_files()
+                    .await
+                    .map_or(Message::Noop, |files| {
+                        let paths = files.iter().map(|file| file.path().to_path_buf());
+                        Message::ImportPathsPicked(paths.collect())
+                    })
+            }),
+            AppEffect::PickImportFolderDialog => Task::future(async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Import a folder with fonts")
+                    .pick_folder()
+                    .await
+                    .map_or(Message::Noop, |folder| {
+                        Message::ImportPathsPicked(vec![folder.path().to_path_buf()])
+                    })
+            }),
+            AppEffect::CopySystemFamily { slug, name, files } => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let family = slug.clone();
+                    let result = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let family = InstallFamily {
+                                slug: &family,
+                                name: &name,
+                            };
+                            let snap = copy_system_family(paths, os, family, &files)?;
+                            Ok(Box::new(access.number(snap)))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    Message::SystemFontCopied { slug, result }
+                })
+            }
+            AppEffect::CopyToClipboard(text) => iced::clipboard::write(text),
             AppEffect::ResolveCollisions { items, policy } => {
                 let Some(paths) = self.state.paths.clone() else {
                     return Task::none();

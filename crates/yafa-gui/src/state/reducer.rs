@@ -27,6 +27,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     | AppEffect::InstallOffer { .. }
                     | AppEffect::UninstallFamilies(_)
                     | AppEffect::ImportDroppedPaths(_)
+                    | AppEffect::CopySystemFamily { .. }
                     | AppEffect::ResolveCollisions { .. }
             )
         });
@@ -199,6 +200,15 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             if !paths.is_empty() {
                 effects.push(AppEffect::ImportDroppedPaths(paths));
             }
+        }
+        Message::ImportFilesPressed => effects.push(AppEffect::PickImportFilesDialog {
+            allow_woff2: state.yafa_state.preferences.convert_woff2_on_import,
+        }),
+        Message::ImportFolderPressed => effects.push(AppEffect::PickImportFolderDialog),
+        Message::ImportPathsPicked(paths) => state.import_paths_picked(paths, &mut effects),
+        Message::CopySystemFontToLibrary => state.copy_system_font_to_library(&mut effects),
+        Message::SystemFontCopied { slug, result } => {
+            state.system_font_copied(&slug, result, &mut effects)
         }
         Message::LibraryFilesChanged => state.library_files_changed(&mut effects),
         Message::ResolveCollision {
@@ -440,6 +450,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             effects.push(AppEffect::SaveStateOnly);
         }
         Message::SelectSourceOffer(idx) => state.select_source_offer(idx, &mut effects),
+        Message::CopyFontInfo(kind) => state.copy_font_info(kind, &mut effects),
         Message::RevealInFolder(slug) => state.reveal_in_folder(slug, &mut effects),
         Message::RevealPath(path) => {
             effects.push(AppEffect::RevealFolder(path));

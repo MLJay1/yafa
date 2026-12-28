@@ -27,8 +27,8 @@ use yafa_core::{
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
 use yafa_gui::{
-    AppEffect, AppState, InstallEnd, LoadStatus, Message, NavView, PendingCollision, Picture,
-    PreviewFont, ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction,
+    AppEffect, AppState, CopyKind, InstallEnd, LoadStatus, Message, NavView, PendingCollision,
+    Picture, PreviewFont, ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction,
     apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
@@ -917,6 +917,20 @@ async fn snapshots_of_the_overview() {
     lab.move_to(660.0, 700.0);
     lab.scroll(420.0);
     lab.capture("16_overview_scrolled.png");
+
+    // The same system font while it is not in the library
+    lab.show(build_demo_state());
+    lab.send(Message::SelectView(NavView::System));
+    lab.state.local_families.retain(|f| f.slug != "open-sans");
+    lab.send(Message::OpenDrawer("system:open-sans".into()));
+    lab.send(Message::CopyFontInfo(CopyKind::Css));
+    lab.capture("53_system_overview_not_in_library.png");
+
+    // A library without fonts
+    lab.show(build_demo_state());
+    lab.state.local_families.clear();
+    lab.send(Message::SelectView(NavView::MyLibrary));
+    lab.capture("54_empty_library.png");
 
     // Overview modal in Paragraph mode with tracking, line-height & live character coverage
     lab.show(build_demo_state());

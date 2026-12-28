@@ -30,7 +30,7 @@ use crate::theme::{
     TEXT_PRIMARY, WARN_AMBER, choice_btn_style, cream_btn_style, cream_slider_style,
     floating_style, ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
 };
-use crate::widgets::{Picture, slim_scrollable, small_btn, truncate_label};
+use crate::widgets::{Picture, label_btn, slim_scrollable, small_btn, truncate_label};
 
 /// Top-level `iced` view builder.
 #[allow(clippy::too_many_arguments)]
@@ -817,6 +817,27 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         container(text(status_text).size(11).color(status_color))
             .height(Length::Fixed(34.0))
             .clip(true),
+        row![
+            button(
+                container(
+                    text("Import Fonts…")
+                        .size(12)
+                        .color(TEXT_PRIMARY)
+                        .wrapping(Wrapping::None)
+                )
+                .center_x(Length::Fill)
+                .center_y(Length::Fill)
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(36.0))
+            .padding([0, 8])
+            .on_press(Message::ImportFilesPressed)
+            .style(ghost_btn_style(false)),
+            label_btn("Folder…", 12.0, TEXT_PRIMARY, 36.0)
+                .on_press(Message::ImportFolderPressed)
+                .style(ghost_btn_style(false)),
+        ]
+        .spacing(6),
         row![
             button(
                 container(

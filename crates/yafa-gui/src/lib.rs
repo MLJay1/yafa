@@ -2,6 +2,7 @@
 
 mod cards;
 mod compare;
+mod copy;
 mod dialogs;
 pub mod edits;
 mod grid;
@@ -20,10 +21,11 @@ pub mod view;
 pub mod watcher;
 mod widgets;
 
+pub use copy::CopyKind;
 pub use installs::{InstallEnd, InstallJob, InstallOutcome, InstallStatus};
 pub use library::{
-    LoadOptions, Recovery, UninstallReport, import_dropped_paths, load_library, read_library,
-    recover_library, resolve_collision, save_edits, uninstall_families,
+    LoadOptions, Recovery, UninstallReport, copy_system_family, import_dropped_paths, load_library,
+    read_library, recover_library, resolve_collision, save_edits, uninstall_families,
 };
 pub use runtime::YafaApp;
 pub use search::score_card;

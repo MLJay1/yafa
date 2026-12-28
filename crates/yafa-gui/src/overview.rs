@@ -8,6 +8,7 @@ use iced::{Alignment, Background, Element, Length, Size};
 use yafa_core::{ActiveMode, ActiveSelection, AxisInfo, LicenseKind, PreviewAlignment};
 use yafa_os::SystemFontOrigin;
 
+use crate::copy::{CopyKind, attribution};
 use crate::state::{AppState, CanvasTheme, DrawerState, Message, NavView};
 use crate::theme::{
     ACTIVE_GREEN, BG_BASE, BG_ELEVATED, CREAM, DANGER_RED, HAIRLINE, INK_DARK, PAPER_LIGHT,
@@ -15,8 +16,8 @@ use crate::theme::{
     ghost_btn_style, hairline_border, minimal_input_style, transparent_btn_style,
 };
 use crate::widgets::{
-    Picture, horizontal, modal, modal_panel, preview_note, section_divider, slider_reset,
-    specimen_image, style_dropdown, view_toggle_switch,
+    Picture, horizontal, label_btn, modal, modal_panel, preview_note, section_divider,
+    slider_reset, specimen_image, style_dropdown, view_toggle_switch,
 };
 
 /// Centered floating Font Overview modal (breathable, scrollable, generous whitespace)
@@ -127,6 +128,37 @@ pub(crate) fn view_overview_modal<'a>(
             .style(ghost_btn_style(false)),
         );
     } else if drawer.source_view == NavView::System {
+        let in_library = state.is_in_library(&drawer.slug);
+        let label = if in_library {
+            "✓ In My Library"
+        } else if state.copying_system_fonts.contains(&drawer.slug) {
+            "Copying…"
+        } else {
+            "Copy to My Library"
+        };
+        let can_copy = label == "Copy to My Library";
+        primary_actions = primary_actions.push(
+            button(
+                container(
+                    text(label)
+                        .size(12)
+                        .color(if can_copy { INK_DARK } else { TEXT_MUTED })
+                        .wrapping(Wrapping::None),
+                )
+                .center(Length::Fill),
+            )
+            .width(Length::Fixed(144.0))
+            .height(Length::Fixed(34.0))
+            .padding(0)
+            .on_press_maybe(can_copy.then_some(Message::CopySystemFontToLibrary))
+            .style(move |theme, status| {
+                if can_copy {
+                    cream_btn_style()(theme, status)
+                } else {
+                    ghost_btn_style(false)(theme, status)
+                }
+            }),
+        );
         if let Some(sys_path) = drawer.local_font_path() {
             secondary_actions = secondary_actions.push(
                 button(
@@ -190,6 +222,27 @@ pub(crate) fn view_overview_modal<'a>(
             .style(ghost_btn_style(false)),
         );
     }
+
+    let copy_btn = |label: &'static str, kind| {
+        label_btn(label, 11.0, TEXT_PRIMARY, 28.0)
+            .on_press(Message::CopyFontInfo(kind))
+            .style(ghost_btn_style(false))
+    };
+    let mut copy_actions = row![
+        text("Copy").size(11).color(TEXT_MUTED),
+        copy_btn("Name", CopyKind::Name),
+        copy_btn("CSS", CopyKind::Css),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    if drawer.license_text.is_some() {
+        copy_actions = copy_actions.push(copy_btn("License", CopyKind::License));
+    } else if attribution(drawer, known_license(drawer.license)).is_some() {
+        copy_actions = copy_actions.push(copy_btn("Credits", CopyKind::License));
+    }
+    secondary_actions = secondary_actions
+        .push(space::horizontal().width(4))
+        .push(copy_actions);
 
     if drawer.is_installed {
         secondary_actions = secondary_actions.push(space::horizontal()).push(
@@ -964,6 +1017,11 @@ fn meta_kv<'a>(label: &'static str, value: &'a str) -> Element<'a, Message> {
     .spacing(8)
     .align_y(Alignment::Center)
     .into()
+}
+
+/// The license by name, unless it isn't known.
+pub(crate) fn known_license(kind: LicenseKind) -> Option<&'static str> {
+    (kind != LicenseKind::Unknown).then(|| license_label(kind))
 }
 
 fn license_label(kind: LicenseKind) -> &'static str {
