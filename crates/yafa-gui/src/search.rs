@@ -342,6 +342,7 @@ mod tests {
             popularity_score: None,
             date_added: None,
             updated_at: 0,
+            scripts: Default::default(),
         }
     }
 

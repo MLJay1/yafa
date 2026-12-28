@@ -67,6 +67,7 @@ pub fn merge_catalog_entries(
             };
 
             let mut tags = BTreeSet::new();
+            let mut scripts = BTreeSet::new();
             let mut tag_weights: BTreeMap<String, f32> = BTreeMap::new();
             let mut is_variable = false;
             let mut axes = Vec::new();
@@ -77,6 +78,7 @@ pub fn merge_catalog_entries(
 
             for item in &group {
                 tags.extend(item.tags.iter().cloned());
+                scripts.extend(item.scripts.iter().cloned());
                 for (tag, weight) in &item.tag_weights {
                     tag_weights
                         .entry(tag.clone())
@@ -140,6 +142,7 @@ pub fn merge_catalog_entries(
                 local_status,
                 popularity_score,
                 date_added,
+                scripts,
             });
         }
     }

@@ -35,6 +35,7 @@ use crate::library::{
     LoadOptions, copy_system_family, describe_problem, import_dropped_paths, load_library,
     read_library, recover_library, resolve_collisions, save_edits, uninstall_families,
 };
+use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::state::{
     AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, Message, PreviewFont, ProviderFailure,
     RenderedText, Screen, SpecimenBitmap, SyncScope, apply_message,
@@ -1093,6 +1094,7 @@ impl YafaApp {
             AppEffect::FocusSearchInput => operation::focus(self.search_input_id.clone()),
             AppEffect::FocusCardPreviewInput => focus_and_select(&self.card_preview_input_id),
             AppEffect::FocusRenameInput => focus_and_select(&RENAME_INPUT_ID),
+            AppEffect::FocusBatchTagInput => focus_and_select(&BATCH_TAG_INPUT_ID),
         }
     }
 }

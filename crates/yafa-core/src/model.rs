@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 /// Supported desktop font container/outline formats stored in `library/`.
@@ -193,6 +195,9 @@ pub struct ParsedFontMetadata {
     pub width: f32,
     pub style: FontStyle,
     pub face_index: u32,
+    /// Ids of the writing systems it has letters for.
+    #[serde(default)]
+    pub scripts: BTreeSet<String>,
 }
 
 /// Canonical style identity used for smart dual-format (`.otf` vs `.ttf`) deduplication.

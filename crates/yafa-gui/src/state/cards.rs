@@ -95,8 +95,12 @@ impl AppState {
             self.renaming_collection = None;
         } else if self.confirm_delete_collection.is_some() {
             self.confirm_delete_collection = None;
+        } else if self.show_filters {
+            self.show_filters = false;
         } else if self.active_preview.is_some() {
             self.active_preview = None;
+        } else if self.batch_tag_input.is_some() {
+            self.batch_tag_input = None;
         } else {
             self.clear_selection();
         }
@@ -109,6 +113,9 @@ impl AppState {
         let mut height = 0.0;
         if shows_selection_bar(self) {
             height += 50.0 + GAP;
+            if self.batch_tag_input.is_some() {
+                height += 38.0;
+            }
         }
         if !self.installs.is_empty() {
             let lines = self.install_lines() as f32 * 42.0;

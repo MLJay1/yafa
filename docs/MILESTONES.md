@@ -63,6 +63,14 @@
 
 ## Milestone 2: Categorized Filter & Tag Popover, Main-Bar Filters & Batch/Custom Tagging
 
+**Status: complete.** Decisions that later milestones should know about:
+- `crates/yafa-gui/src/facets.rs` holds the filters (`CardFilters`), what a view offers (`FilterOptions`) and the matching. `filter_panel.rs` draws the panel and the chips in the bar.
+- Status, source, scripts and tags always narrow the list down together. `All (AND)` / `Any (OR)` decides within the chosen tags and within the chosen scripts. Sources are always "one of them".
+- Scripts are a field of their own (`scripts`), not tags. The ids, names and letters that are looked for are in `crates/yafa-core/src/script.rs`. Chinese, Japanese and Korean are separate instead of one `cjk`.
+- Fontsource files hold a single character set, so only that one counts as a script of the font.
+- The cache database has schema version 7. Local fonts get their scripts at the next start, online lists are loaded again.
+- Custom tags work for fonts that are not installed as well.
+
 **Goal:** Add Provider, Install Status, and Script/Language filters plus Custom/Batch Tagging and AND/OR tag logic **without overcrowding the main workspace bar**.
 
 ### Scope

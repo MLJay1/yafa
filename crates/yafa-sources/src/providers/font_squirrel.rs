@@ -142,6 +142,7 @@ pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             tag_weights: BTreeMap::new(),
             popularity_score: None,
             missing_charsets: Vec::new(),
+            scripts: BTreeSet::from(["latin".to_string()]),
             date_added: None,
         });
     }

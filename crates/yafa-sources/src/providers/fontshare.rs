@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
+use yafa_core::{
+    AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, scripts_of_charsets,
+    slugify_family,
+};
 
 use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
@@ -120,6 +123,8 @@ struct FsFont {
     name: String,
     #[serde(default)]
     category: Option<String>,
+    #[serde(default)]
+    script: Option<String>,
     #[serde(default)]
     publisher: Option<FsFoundry>,
     #[serde(default)]
@@ -406,6 +411,7 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
             tag_weights: BTreeMap::new(),
             popularity_score: font.views.map(|v| v as f64),
             missing_charsets: Vec::new(),
+            scripts: scripts_of_charsets(font.script.as_deref().unwrap_or("latin").split(',')),
             date_added,
         });
     }

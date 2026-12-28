@@ -704,3 +704,40 @@ fn ingest_and_settle_source_in_place_handles_skip_prompt_and_overwrite() {
     assert!(!inbox_v2.exists());
     assert_eq!(fs::read(&installed).unwrap(), v2);
 }
+
+#[test]
+fn scripts_are_added_to_an_index_of_an_older_version() {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/");
+    let font = format!("{fixtures}OpenSans-VF.ttf");
+    fs::copy(font, paths.library.join("OpenSans.ttf")).unwrap();
+    let mut state = YafaState::default();
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::KeepBoth).unwrap();
+    let indexed = db.list_all_families().unwrap().remove(0);
+    for script in ["latin", "latin-ext", "cyrillic", "greek"] {
+        assert!(indexed.scripts.contains(script), "{:?}", indexed.scripts);
+    }
+    assert!(!indexed.scripts.contains("japanese"));
+    drop(db);
+
+    rusqlite::Connection::open(&paths.cache_db)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE local_families DROP COLUMN scripts_json;
+             ALTER TABLE local_files DROP COLUMN scripts_json;
+             UPDATE local_families SET updated_at = 5;
+             PRAGMA user_version = 6;",
+        )
+        .unwrap();
+    let mut db = CacheDb::open(&paths.cache_db).unwrap();
+    assert!(db.list_all_families().unwrap()[0].scripts.is_empty());
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::KeepBoth).unwrap();
+    let upgraded = db.list_all_families().unwrap().remove(0);
+    assert_eq!(upgraded.scripts, indexed.scripts);
+    // It is no new font, so its place in a list sorted by date stays the same.
+    assert_eq!(upgraded.updated_at, 5);
+    assert!(db.files_without_scripts().unwrap().is_empty());
+}

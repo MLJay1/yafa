@@ -187,6 +187,7 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
             style_count: 1,
             tags: Default::default(),
             axes: Vec::new(),
+            scripts: Default::default(),
         };
         db.upsert_family(&family, "Regular").unwrap();
         db.upsert_provider_sync_state(&ProviderSyncState {
@@ -203,7 +204,7 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
         .unwrap();
     Connection::open(&path)
         .unwrap()
-        .execute_batch("PRAGMA user_version = 2;")
+        .execute_batch(&format!("{OLDER_THAN_7} PRAGMA user_version = 2;"))
         .unwrap();
 
     let db = CacheDb::open(&path).unwrap();
@@ -212,6 +213,8 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
 }
 
 const OLDER_THAN_5: &str = "DROP TABLE family_manifests; DROP TABLE system_font_files;";
+const OLDER_THAN_7: &str = "ALTER TABLE local_families DROP COLUMN scripts_json;
+                            ALTER TABLE local_files DROP COLUMN scripts_json;";
 
 #[test]
 fn upgrade_from_version_4_keeps_the_catalogs() {
@@ -223,12 +226,26 @@ fn upgrade_from_version_4_keeps_the_catalogs() {
         last_modified: None,
         last_synced_at: 1,
     };
-    CacheDb::open(&path)
-        .unwrap()
-        .upsert_provider_sync_state(&state)
+    let font = yafa_core::CatalogCacheRow {
+        id: "fontshare:satoshi".into(),
+        slug: "satoshi".into(),
+        provider: "fontshare".into(),
+        name: "Satoshi".into(),
+        designer: None,
+        license: LicenseKind::ItfFree,
+        is_variable: false,
+        tags: Default::default(),
+        metadata_json: "{}".into(),
+        fetched_at: 1,
+    };
+    let mut db = CacheDb::open(&path).unwrap();
+    db.upsert_provider_sync_state(&state).unwrap();
+    db.replace_provider_catalog_entries("fontshare", &[font])
         .unwrap();
+    drop(db);
     let old = Connection::open(&path).unwrap();
     old.execute_batch(OLDER_THAN_5).unwrap();
+    old.execute_batch(OLDER_THAN_7).unwrap();
     old.execute_batch("PRAGMA user_version = 4;").unwrap();
     drop(old);
 
@@ -239,7 +256,9 @@ fn upgrade_from_version_4_keeps_the_catalogs() {
         }
     });
     let db = CacheDb::open(&path).unwrap();
-    assert!(db.get_provider_sync_state("fontshare").unwrap().is_some());
+    assert_eq!(db.list_catalog_entries().unwrap().len(), 1);
+    // It is loaded again soon, because the scripts are missing.
+    assert!(db.get_provider_sync_state("fontshare").unwrap().is_none());
     assert!(db.manifest_stamps().unwrap().is_empty());
     assert!(db.system_font_files().unwrap().is_empty());
 }
@@ -262,6 +281,7 @@ fn a_database_reset_by_an_older_version_can_be_opened() {
         .unwrap();
     // Older versions don't know the newest tables and leave them in place.
     let old = Connection::open(&path).unwrap();
+    old.execute_batch(OLDER_THAN_7).unwrap();
     old.execute_batch("PRAGMA user_version = 4;").unwrap();
     drop(old);
     let db = CacheDb::open(&path).unwrap();

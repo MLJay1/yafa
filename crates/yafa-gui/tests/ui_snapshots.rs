@@ -27,9 +27,9 @@ use yafa_core::{
 use yafa_gui::theme::{BG_BASE, app_theme};
 use yafa_gui::view;
 use yafa_gui::{
-    AppEffect, AppState, CopyKind, InstallEnd, LoadStatus, Message, NavView, PendingCollision,
-    Picture, PreviewFont, ProviderFailure, RenderedText, SpecimenBitmap, ToastNotice, UndoAction,
-    apply_message,
+    AppEffect, AppState, BatchAction, CopyKind, InstallEnd, InstallFilter, LoadStatus, Message,
+    NavView, PendingCollision, Picture, PreviewFont, ProviderFailure, RenderedText, SpecimenBitmap,
+    ToastNotice, UndoAction, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -154,6 +154,7 @@ struct Lab {
     ids: [Id; 3],
     cursor: mouse::Cursor,
     scale: f32,
+    window: Size,
     effects: Vec<AppEffect>,
 }
 
@@ -171,6 +172,7 @@ impl Lab {
             ids: [Id::unique(), Id::unique(), Id::unique()],
             cursor: mouse::Cursor::Unavailable,
             scale: 1.0,
+            window: WINDOW,
             effects: Vec::new(),
         }
     }
@@ -181,6 +183,15 @@ impl Lab {
         self.cache = user_interface::Cache::new();
         self.cursor = mouse::Cursor::Unavailable;
         self.scale = 1.0;
+        self.window = WINDOW;
+    }
+
+    fn set_window(&mut self, window: Size) {
+        self.window = window;
+        self.send(Message::WindowResized {
+            width: window.width as u32,
+            height: window.height as u32,
+        });
     }
 
     fn set_scale(&mut self, scale: f32) {
@@ -210,7 +221,7 @@ impl Lab {
             |card_id| handles.compare.get(card_id),
         );
         let cache = std::mem::take(&mut self.cache);
-        let mut ui = UserInterface::build(element, WINDOW, cache, &mut self.renderer);
+        let mut ui = UserInterface::build(element, self.window, cache, &mut self.renderer);
         let result = run(&mut ui, &mut self.renderer, self.cursor);
         self.cache = ui.into_cache();
         result
@@ -401,8 +412,8 @@ impl Lab {
     fn screenshot(&mut self) -> (Size<u32>, Vec<u8>) {
         let (scale, theme) = (self.scale, app_theme());
         let size = Size::new(
-            (WINDOW.width * scale) as u32,
-            (WINDOW.height * scale) as u32,
+            (self.window.width * scale) as u32,
+            (self.window.height * scale) as u32,
         );
         let style = renderer::Style {
             text_color: Color::WHITE,
@@ -453,6 +464,7 @@ fn build_demo_state() -> AppState {
                 max_value: 800.0,
             }],
             updated_at: 300,
+            scripts: Default::default(),
         },
         FamilySummary {
             slug: "jetbrains-mono".into(),
@@ -468,6 +480,7 @@ fn build_demo_state() -> AppState {
             tags: BTreeSet::from(["monospace".into(), "coding".into()]),
             axes: Vec::new(),
             updated_at: 200,
+            scripts: Default::default(),
         },
     ];
     state
@@ -501,6 +514,7 @@ fn build_demo_state() -> AppState {
                 default_value: 400.0,
                 max_value: 800.0,
             }],
+            scripts: Default::default(),
         }],
     );
     state.yafa_state.set_family_active("open-sans", true);
@@ -525,6 +539,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            scripts: Default::default(),
         },
         SystemFontEntry {
             family_name: "JetBrains Mono".into(),
@@ -539,6 +554,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            scripts: Default::default(),
         },
         SystemFontEntry {
             family_name: "Lato".into(),
@@ -553,6 +569,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            scripts: Default::default(),
         },
         SystemFontEntry {
             family_name: "Source Sans 3".into(),
@@ -567,6 +584,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
+            scripts: Default::default(),
         },
     ];
 
@@ -620,6 +638,7 @@ fn online_family(
         date_added: None,
         local_status: LocalStatus::NotInstalled,
         slug,
+        scripts: Default::default(),
     }
 }
 
@@ -1128,7 +1147,7 @@ async fn snapshots_of_selections() {
     lab.show(build_library_state());
     lab.send(Message::SetCompactList(true));
     lab.send(Message::SelectAllCards);
-    lab.send(Message::Batch(yafa_gui::BatchAction::Activate));
+    lab.send(Message::Batch(BatchAction::Activate));
     lab.capture("30_selection_compact.png");
 
     lab.show(build_library_state());
@@ -1302,17 +1321,18 @@ async fn installs_and_notes_leave_the_list_where_it_is() {
     lab.capture("51_last_fonts_above_the_installs.png");
 }
 
-/// A library with more tags than there is room for, and a font to compare.
+/// More filters in use than there is room for, and a font to compare.
 fn build_state_with_many_tags() -> AppState {
     let mut state = build_library_state();
     let tags = "sans-serif serif display monospace handwriting variable modern editorial friendly \
                 vintage sci-fi coding artistic geometric grotesque slab";
     state.local_families[0].tags = tags.split(' ').map(str::to_string).collect();
     state.rebuild_filtered_cards();
-    let _ = apply_message(
-        &mut state,
-        Message::ToggleCompareFont("local:open-sans".into()),
-    );
+    let compare = Message::ToggleCompareFont("local:open-sans".into());
+    let choose = tags.split(' ').map(|tag| Message::ToggleTag(tag.into()));
+    for message in std::iter::once(compare).chain(choose) {
+        let _ = apply_message(&mut state, message);
+    }
     state
 }
 
@@ -1350,10 +1370,6 @@ fn find_tag_bar(lab: &mut Lab) -> Rectangle {
 async fn tags_fade_out_completely_at_every_display_scale() {
     for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
         let mut lab = Lab::new(build_state_with_many_tags()).await;
-        // Selected tags are bright, so that anything left of them stands out.
-        for (tag, _) in lab.state.available_tags.clone() {
-            lab.send(Message::ToggleTag(tag));
-        }
         lab.set_scale(scale);
         let tag_bar = find_tag_bar(&mut lab);
         lab.move_to(tag_bar.center_x(), tag_bar.center_y());
@@ -1394,7 +1410,7 @@ async fn tags_fade_out_completely_at_every_display_scale() {
 #[tokio::test]
 async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
     let mut lab = Lab::new(build_state_with_many_tags()).await;
-    let last_tag = lab.state.available_tags.last().unwrap().0.clone();
+    let last_tag = lab.state.filters.tags.last().unwrap().clone();
     let tag_bar = find_tag_bar(&mut lab);
     let y = tag_bar.center_y();
     let (first, last) = (tag_bar.x + 12.0, tag_bar.x + tag_bar.width - 12.0);
@@ -1413,19 +1429,20 @@ async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
     }
     lab.capture("49_tags_at_the_end.png");
     lab.click(last, y);
-    assert!(lab.state.selected_tags.contains(&last_tag));
+    // A click on a filter in use removes it.
+    assert!(!lab.state.filters.tags.contains(&last_tag));
+    assert_eq!(lab.state.filters.tags.len(), 15);
     assert!(!lab.state.show_compare);
 
     // Back to the start, also with Shift held.
-    lab.send(Message::ToggleTag(last_tag));
     lab.hold(Modifiers::SHIFT);
     for _ in 0..20 {
         lab.event(wheel(1.0));
     }
     lab.hold(Modifiers::empty());
     lab.click(first, y);
-    let first_tag = &lab.state.available_tags[0].0;
-    assert!(lab.state.selected_tags.contains(first_tag));
+    // "Clear all" comes first.
+    assert!(lab.state.filters.tags.is_empty());
 }
 
 #[tokio::test]
@@ -1440,4 +1457,97 @@ async fn snapshots_of_the_type_controls() {
     lab.send(Message::SetModalParagraphMode(true));
     lab.send(Message::ModalLineHeightChanged(1.85));
     lab.capture("45_overview_paragraph_resets.png");
+}
+
+/// Online fonts with scripts, moods, several sources and custom tags.
+fn build_state_with_filters() -> AppState {
+    let mut state = build_online_state();
+    let moods = "modern editorial friendly vintage sci-fi coding artistic geometric grotesque calm \
+                 loud playful technical rounded condensed futuristic elegant \
+                 luxury minimal bold organic cute sincere business magazines posters branding \
+                 stencil pixel brush blackletter wide informal formal happy";
+    let mut moods = moods.split(' ').cycle();
+    let scripts = [
+        "latin",
+        "latin-ext",
+        "cyrillic",
+        "greek",
+        "arabic",
+        "japanese",
+    ];
+    for (idx, family) in state.online_families.iter_mut().enumerate() {
+        family
+            .tags
+            .extend(moods.by_ref().take(20).map(str::to_string));
+        let scripts = scripts.iter().take(2 + idx * 2);
+        family.scripts = scripts.map(|script| script.to_string()).collect();
+    }
+    let slugs: Vec<_> = state
+        .online_families
+        .iter()
+        .map(|f| f.slug.clone())
+        .collect();
+    for (slug, tag) in slugs.iter().zip(["client-a", "client-a", "for-headlines"]) {
+        state.yafa_state.add_custom_tag(slug, tag);
+    }
+    state.rebuild_filtered_cards();
+    let _ = apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    state
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_filters() {
+    let mut lab = Lab::new(build_state_with_filters()).await;
+    lab.send(Message::ToggleFilterPanel);
+    lab.capture("55_filter_panel.png");
+    lab.send(Message::SetMatchAny(true));
+    lab.send(Message::SetInstallFilter(InstallFilter::NotInstalled));
+    lab.send(Message::ToggleSource("Fontshare".into()));
+    lab.send(Message::ToggleScript("latin-ext".into()));
+    lab.send(Message::ToggleTag("client-a".into()));
+    lab.capture("56_filter_panel_in_use.png");
+    lab.send(Message::ToggleFilterPanel);
+    lab.capture("57_filters_in_the_bar.png");
+
+    lab.show(build_library_state());
+    lab.send(Message::ToggleFilterPanel);
+    lab.capture("58_filter_panel_of_the_library.png");
+
+    lab.show(build_library_state());
+    lab.send(Message::SelectAllCards);
+    lab.send(Message::ToggleBatchTags);
+    lab.capture("59_tagging_without_tags.png");
+    let slug = lab.state.local_families[0].slug.clone();
+    lab.state.yafa_state.add_custom_tag(&slug, "client-a");
+    lab.send(Message::Batch(BatchAction::AddTag("Brand Kit".into())));
+    lab.send(Message::DismissToast);
+    lab.capture("60_tagging_selected_fonts.png");
+
+    // The smallest window: the end of the panel is reached by scrolling.
+    lab.show(build_state_with_filters());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::ToggleFilterPanel);
+    lab.move_to(500.0, 450.0);
+    lab.scroll(2000.0);
+    lab.capture("61_filter_panel_scrolled.png");
+}
+
+#[tokio::test]
+async fn the_filter_panel_is_used_with_the_mouse() {
+    let mut lab = Lab::new(build_library_state()).await;
+    let shown = lab.state.filtered_cards().len();
+    let tag_bar_y = 119.0;
+    // Right of the number of fonts.
+    lab.click(340.0, tag_bar_y);
+    assert!(lab.state.show_filters);
+    // A click into the panel does not reach the fonts or close it.
+    lab.click(256.0, 154.0);
+    assert!(lab.state.show_filters);
+    assert!(lab.selected().is_empty());
+    // Beside the panel, it only closes it.
+    lab.click(1200.0, 200.0);
+    assert!(!lab.state.show_filters);
+    assert!(lab.selected().is_empty());
+    assert_eq!(lab.state.filtered_cards().len(), shown);
 }

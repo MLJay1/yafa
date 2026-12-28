@@ -9,9 +9,12 @@ use super::{
     SamplePreset, SortOrder, SystemOriginFilter, ToastNotice, UndoAction, default_sort_for_view,
 };
 
+use crate::facets::{self, CardFilters};
+
 impl AppState {
     pub(super) fn select_view(&mut self, view: NavView, effects: &mut Vec<AppEffect>) {
         self.active_view = view;
+        self.show_filters = false;
         self.choose_start_view = false;
         if !self.sort_order_custom {
             self.sort_order = default_sort_for_view(view);
@@ -151,41 +154,34 @@ impl AppState {
 
     pub(super) fn search_changed(&mut self, q: String, effects: &mut Vec<AppEffect>) {
         self.search_query = q;
-        self.scroll_offset_y = 0.0;
-        self.refilter_cards();
-        effects.push(AppEffect::ScrollToTop);
-        effects.extend(self.schedule_visible_renders());
+        self.filters_changed(effects);
     }
 
     pub(super) fn clear_search(&mut self, effects: &mut Vec<AppEffect>) {
         if !self.search_query.is_empty() {
             self.search_query.clear();
-            self.scroll_offset_y = 0.0;
-            self.refilter_cards();
-            effects.push(AppEffect::ScrollToTop);
-            effects.extend(self.schedule_visible_renders());
+            self.filters_changed(effects);
         }
     }
 
     pub(super) fn toggle_search_exact(&mut self, effects: &mut Vec<AppEffect>) {
         self.search_exact = !self.search_exact;
-        self.scroll_offset_y = 0.0;
-        self.refilter_cards();
-        effects.push(AppEffect::ScrollToTop);
-        effects.extend(self.schedule_visible_renders());
+        self.filters_changed(effects);
     }
 
     pub(super) fn toggle_tag(&mut self, tag: String, effects: &mut Vec<AppEffect>) {
         let norm = normalize_tag(&tag);
         if !norm.is_empty() {
-            if !self.selected_tags.remove(&norm) {
-                self.selected_tags.insert(norm);
-            }
-            self.scroll_offset_y = 0.0;
-            self.refilter_cards();
-            effects.push(AppEffect::ScrollToTop);
-            effects.extend(self.schedule_visible_renders());
+            facets::toggle(&mut self.filters.tags, norm);
+            self.filters_changed(effects);
         }
+    }
+
+    pub(super) fn filters_changed(&mut self, effects: &mut Vec<AppEffect>) {
+        self.scroll_offset_y = 0.0;
+        self.refilter_cards();
+        effects.push(AppEffect::ScrollToTop);
+        effects.extend(self.schedule_visible_renders());
     }
 
     pub(super) fn toggle_commercial_safe(&mut self, effects: &mut Vec<AppEffect>) {
@@ -292,7 +288,7 @@ impl AppState {
         let sample_was_saved = self.yafa_state.preferences.sample_text.is_some();
         self.search_query.clear();
         self.search_exact = false;
-        self.selected_tags.clear();
+        self.filters = CardFilters::default();
         self.favorites_only = false;
         self.selected_collection = None;
         self.renaming_collection = None;

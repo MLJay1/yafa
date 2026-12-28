@@ -16,7 +16,8 @@ use crate::model::{
 /// 5 added [`CHANGE_TRACKING_TABLES`].
 /// 6 aligned `families_fts.rowid` with `local_families.rowid`, indexed `catalog_entries(provider, slug)`,
 /// and tracked indexed custom tags in `family_custom_tags`.
-const SCHEMA_VERSION: i32 = 6;
+/// 7 added the scripts of fonts.
+const SCHEMA_VERSION: i32 = 7;
 
 /// Remember which files were read last, so unchanged ones are not read again.
 /// An older yafa version leaves these tables behind when it resets a newer database.
@@ -113,6 +114,8 @@ pub struct FamilyRecord {
     pub style_count: usize,
     pub tags: BTreeSet<String>,
     pub axes: Vec<AxisInfo>,
+    /// See [`ParsedFontMetadata::scripts`].
+    pub scripts: BTreeSet<String>,
 }
 
 /// Persisted record for a single font file in `local_files`.
@@ -134,6 +137,8 @@ pub struct IndexedFontFile {
     pub style: FontStyle,
     pub is_variable: bool,
     pub axes: Vec<AxisInfo>,
+    /// See [`ParsedFontMetadata::scripts`].
+    pub scripts: BTreeSet<String>,
 }
 
 /// Lightweight family summary returned by list and search queries.
@@ -151,6 +156,8 @@ pub struct FamilySummary {
     pub style_count: usize,
     pub tags: BTreeSet<String>,
     pub axes: Vec<AxisInfo>,
+    /// See [`ParsedFontMetadata::scripts`].
+    pub scripts: BTreeSet<String>,
     pub updated_at: i64,
 }
 
@@ -244,11 +251,18 @@ impl CacheDb {
             return Ok(());
         }
 
-        if matches!(version, 2..=5) {
+        if matches!(version, 2..=6) {
             // Keep the local index: it is how a missing library folder is recognized.
             if version < 4 {
-                tx.execute_batch("DELETE FROM catalog_entries; DELETE FROM provider_sync_state;")?;
+                tx.execute_batch("DELETE FROM catalog_entries;")?;
             }
+            // The font lists are loaded again for their scripts. Until then, the old ones are
+            // shown. Local files get their scripts from `set_file_scripts`.
+            tx.execute_batch(
+                "DELETE FROM provider_sync_state;
+                 ALTER TABLE local_families ADD COLUMN scripts_json TEXT NOT NULL DEFAULT '[]';
+                 ALTER TABLE local_files ADD COLUMN scripts_json TEXT;",
+            )?;
             tx.execute_batch(
                 "CREATE INDEX IF NOT EXISTS idx_catalog_entries_provider_slug
                  ON catalog_entries(provider, slug);",
@@ -319,6 +333,7 @@ impl CacheDb {
                 style_count INTEGER NOT NULL DEFAULT 0,
                 tags_json TEXT NOT NULL DEFAULT '[]',
                 axes_json TEXT NOT NULL DEFAULT '[]',
+                scripts_json TEXT NOT NULL DEFAULT '[]',
                 updated_at INTEGER NOT NULL
             );
 
@@ -338,7 +353,8 @@ impl CacheDb {
                 width REAL NOT NULL,
                 style TEXT NOT NULL,
                 is_variable INTEGER NOT NULL DEFAULT 0,
-                axes_json TEXT NOT NULL DEFAULT '[]'
+                axes_json TEXT NOT NULL DEFAULT '[]',
+                scripts_json TEXT
             );
 
             CREATE INDEX idx_local_files_family_slug ON local_files(family_slug);
@@ -582,7 +598,7 @@ impl CacheDb {
         let mut stmt = self.conn.prepare(
             "SELECT rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
                     format, subfamily, full_name, postscript_name, weight, width, style,
-                    is_variable, axes_json
+                    is_variable, axes_json, scripts_json
              FROM local_files WHERE sha256 = ?1 LIMIT 1",
         )?;
         stmt.query_row([sha256], row_to_indexed_file)
@@ -595,6 +611,7 @@ impl CacheDb {
     pub fn upsert_family(&mut self, family: &FamilyRecord, subfamilies_text: &str) -> Result<()> {
         let tags_json = serde_json::to_string(&family.tags)?;
         let axes_json = serde_json::to_string(&family.axes)?;
+        let scripts_json = serde_json::to_string(&family.scripts)?;
         let tags_text = family.tags.iter().cloned().collect::<Vec<_>>().join(" ");
         let now = unix_now_secs();
 
@@ -603,8 +620,8 @@ impl CacheDb {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO local_families (
                     slug, name, designer, foundry, source, source_url, license, license_text_file,
-                    is_variable, style_count, tags_json, axes_json, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                    is_variable, style_count, tags_json, axes_json, updated_at, scripts_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(slug) DO UPDATE SET
                     name = excluded.name,
                     designer = excluded.designer,
@@ -616,7 +633,8 @@ impl CacheDb {
                     is_variable = excluded.is_variable,
                     style_count = excluded.style_count,
                     tags_json = excluded.tags_json,
-                    axes_json = excluded.axes_json",
+                    axes_json = excluded.axes_json,
+                    scripts_json = excluded.scripts_json",
             )?;
             upsert.execute(params![
                 family.slug,
@@ -632,6 +650,7 @@ impl CacheDb {
                 tags_json,
                 axes_json,
                 now,
+                scripts_json,
             ])?;
 
             let mut rowid_stmt =
@@ -670,12 +689,13 @@ impl CacheDb {
     /// Inserts or updates a single font file record in `local_files`.
     pub fn upsert_file(&mut self, file: &IndexedFontFile) -> Result<()> {
         let axes_json = serde_json::to_string(&file.axes)?;
+        let scripts_json = serde_json::to_string(&file.scripts)?;
         let mut stmt = self.conn.prepare_cached(
             "INSERT INTO local_files (
                 rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
                 format, subfamily, full_name, postscript_name, weight, width, style,
-                is_variable, axes_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                is_variable, axes_json, scripts_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(rel_path) DO UPDATE SET
                 family_slug = excluded.family_slug,
                 filename = excluded.filename,
@@ -691,7 +711,8 @@ impl CacheDb {
                 width = excluded.width,
                 style = excluded.style,
                 is_variable = excluded.is_variable,
-                axes_json = excluded.axes_json",
+                axes_json = excluded.axes_json,
+                scripts_json = excluded.scripts_json",
         )?;
         stmt.execute(params![
             file.rel_path,
@@ -710,7 +731,24 @@ impl CacheDb {
             file.style.as_str(),
             i32::from(file.is_variable),
             axes_json,
+            scripts_json,
         ])?;
+        Ok(())
+    }
+
+    /// Files indexed by an older version, which did not look for scripts.
+    pub fn files_without_scripts(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT rel_path FROM local_files WHERE scripts_json IS NULL")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_file_scripts(&mut self, rel_path: &str, scripts: &BTreeSet<String>) -> Result<()> {
+        self.conn
+            .prepare_cached("UPDATE local_files SET scripts_json = ?2 WHERE rel_path = ?1")?
+            .execute(params![rel_path, serde_json::to_string(scripts)?])?;
         Ok(())
     }
 
@@ -772,7 +810,7 @@ impl CacheDb {
         let mut stmt = self.conn.prepare_cached(
             "SELECT rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
                     format, subfamily, full_name, postscript_name, weight, width, style,
-                    is_variable, axes_json
+                    is_variable, axes_json, scripts_json
              FROM local_files
              WHERE family_slug = ?1
              ORDER BY weight ASC, style ASC, filename ASC",
@@ -800,7 +838,7 @@ impl CacheDb {
             let sql = format!(
                 "SELECT rel_path, family_slug, filename, size, mtime_secs, mtime_nanos, sha256,
                         format, subfamily, full_name, postscript_name, weight, width, style,
-                        is_variable, axes_json
+                        is_variable, axes_json, scripts_json
                  FROM local_files
                  WHERE family_slug IN ({placeholders})
                  ORDER BY weight ASC, style ASC, filename ASC"
@@ -824,7 +862,7 @@ impl CacheDb {
             .conn
             .query_row(
                 "SELECT slug, name, designer, foundry, source, source_url, license, license_text_file,
-                        is_variable, style_count, tags_json, axes_json, updated_at
+                        is_variable, style_count, tags_json, axes_json, updated_at, scripts_json
                  FROM local_families WHERE slug = ?1",
                 [slug],
                 row_to_family_summary,
@@ -851,7 +889,7 @@ impl CacheDb {
             let mut stmt = self.conn.prepare(
                 "SELECT f.slug, f.name, f.designer, f.foundry, f.source, f.source_url, f.license,
                         f.license_text_file, f.is_variable, f.style_count, f.tags_json, f.axes_json,
-                        f.updated_at
+                        f.updated_at, f.scripts_json
                  FROM families_fts
                  JOIN local_families f ON f.slug = families_fts.slug
                  WHERE families_fts MATCH ?1
@@ -869,7 +907,8 @@ impl CacheDb {
         } else {
             let mut stmt = self.conn.prepare(
                 "SELECT slug, name, designer, foundry, source, source_url, license,
-                        license_text_file, is_variable, style_count, tags_json, axes_json, updated_at
+                        license_text_file, is_variable, style_count, tags_json, axes_json, updated_at,
+                        scripts_json
                  FROM local_families
                  ORDER BY name COLLATE NOCASE ASC",
             )?;
@@ -1088,6 +1127,7 @@ fn row_to_family_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<FamilySumm
     let license_str: String = row.get(6)?;
     let tags_json: String = row.get(10)?;
     let axes_json: String = row.get(11)?;
+    let scripts_json: String = row.get(13)?;
 
     let tags: BTreeSet<String> = serde_json::from_str(&tags_json).unwrap_or_default();
     let axes: Vec<AxisInfo> = serde_json::from_str(&axes_json).unwrap_or_default();
@@ -1105,6 +1145,7 @@ fn row_to_family_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<FamilySumm
         style_count: row.get::<_, i64>(9)? as usize,
         tags,
         axes,
+        scripts: serde_json::from_str(&scripts_json).unwrap_or_default(),
         updated_at: row.get(12)?,
     })
 }
@@ -1113,6 +1154,7 @@ fn row_to_indexed_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedFontF
     let format_str: String = row.get(7)?;
     let style_str: String = row.get(13)?;
     let axes_json: String = row.get(15)?;
+    let scripts_json: Option<String> = row.get(16)?;
     let axes: Vec<AxisInfo> = serde_json::from_str(&axes_json).unwrap_or_default();
 
     Ok(IndexedFontFile {
@@ -1132,6 +1174,9 @@ fn row_to_indexed_file(row: &rusqlite::Row<'_>) -> rusqlite::Result<IndexedFontF
         style: FontStyle::from_str_lossy(&style_str),
         is_variable: row.get::<_, i32>(14)? != 0,
         axes,
+        scripts: scripts_json
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default(),
     })
 }
 

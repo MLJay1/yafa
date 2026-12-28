@@ -17,6 +17,7 @@ use super::{
     SamplePreset, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
 };
 use crate::copy::CopyKind;
+use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
 use crate::library::{Recovery, UninstallReport};
 use crate::selection::BatchAction;
@@ -51,6 +52,17 @@ pub enum Message {
     ClearSearch,
     ToggleSearchExact,
     ToggleTag(String),
+    ToggleScript(String),
+    ToggleSource(String),
+    SetInstallFilter(InstallFilter),
+    /// Whether one of the chosen tags is enough.
+    SetMatchAny(bool),
+    ClearTags,
+    ClearFilters,
+    ToggleFilterPanel,
+    /// Opens or closes the field for tagging all selected fonts.
+    ToggleBatchTags,
+    BatchTagInputChanged(String),
     ToggleCommercialSafe,
     SelectSamplePreset(SamplePreset),
     SampleTextChanged(String),
@@ -471,4 +483,5 @@ pub enum AppEffect {
     FocusSearchInput,
     FocusCardPreviewInput,
     FocusRenameInput,
+    FocusBatchTagInput,
 }

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use yafa_core::{AxisInfo, FontFormat, FontStyle};
@@ -110,6 +111,8 @@ pub struct SystemFontEntry {
     pub weight: u16,
     pub style: FontStyle,
     pub origin: SystemFontOrigin,
+    /// Ids of the writing systems it has letters for.
+    pub scripts: BTreeSet<String>,
 }
 
 /// Cross-platform OS font activation and read-only system font discovery interface.

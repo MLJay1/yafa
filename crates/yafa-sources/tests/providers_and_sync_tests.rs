@@ -846,13 +846,15 @@ fn google_previews_work_without_a_regular_weight_and_offer_the_variable_font() {
 
     let entries = parse_metadata_json(
         r#"{"familyMetadataList": [
-          {"family": "Buda", "fonts": {"300": {}}},
+          {"family": "Buda", "subsets": ["menu", "latin", "cyrillic-ext"], "fonts": {"300": {}}},
           {"family": "Molle", "fonts": {"400i": {}}},
           {"family": "Dosis", "fonts": {"200": {}, "400": {}},
            "axes": [{"tag": "wght", "min": 200, "max": 800, "defaultValue": 400}]}
         ]}"#,
     )
     .unwrap();
+    let scripts: Vec<_> = entries[0].scripts.iter().collect();
+    assert_eq!(scripts, ["cyrillic", "latin"]);
     let preview = |i: usize| entries[i].preview_font_url.as_deref().unwrap();
     assert!(preview(0).ends_with("family=Buda:wght@300"));
     assert!(preview(1).ends_with("family=Molle:ital,wght@1,400"));

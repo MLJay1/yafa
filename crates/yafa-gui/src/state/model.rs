@@ -374,6 +374,8 @@ pub struct FontCardItem {
     /// Zero if the source doesn't say.
     pub style_count: usize,
     pub tags: BTreeSet<String>,
+    /// Ids of the writing systems it can be used for.
+    pub scripts: BTreeSet<String>,
     pub local_status: LocalStatus,
     pub is_favorite: bool,
     pub local_preview_path: Option<PathBuf>,

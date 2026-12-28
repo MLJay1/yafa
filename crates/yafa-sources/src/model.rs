@@ -234,6 +234,9 @@ pub struct CatalogEntry {
     /// Character sets the provider lists but leaves out of its desktop files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_charsets: Vec<String>,
+    /// Ids of the writing systems its desktop files have letters for.
+    #[serde(default)]
+    pub scripts: BTreeSet<String>,
 }
 
 /// Downloadable source offer attached to a merged catalog family.
@@ -299,6 +302,9 @@ pub struct MergedCatalogFamily {
     pub popularity_score: Option<f64>,
     #[serde(default)]
     pub date_added: Option<String>,
+    /// See [`CatalogEntry::scripts`].
+    #[serde(default)]
+    pub scripts: BTreeSet<String>,
 }
 
 /// Filter parameters for browsing merged online catalog families.

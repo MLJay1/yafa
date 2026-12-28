@@ -26,6 +26,7 @@ fn local(slug: &str) -> FamilySummary {
         tags: BTreeSet::new(),
         axes: Vec::new(),
         updated_at: 0,
+        scripts: Default::default(),
     }
 }
 
@@ -57,6 +58,7 @@ fn online(slug: &str) -> MergedCatalogFamily {
         local_status: LocalStatus::NotInstalled,
         popularity_score: None,
         date_added: None,
+        scripts: Default::default(),
     }
 }
 
@@ -463,4 +465,45 @@ fn a_toast_only_expires_if_it_is_still_the_same() {
         Message::ToastExpired(ToastNotice::info("second")),
     );
     assert!(state.toast.is_none());
+}
+
+#[test]
+fn several_fonts_are_tagged_at_once() {
+    let mut state = AppState::workspace(YafaPaths::from_roots("C:/lib".into(), "C:/c".into()));
+    state.local_families = vec![local("a"), local("b"), local("c")];
+    state.online_families = vec![online("d")];
+    state.rebuild_filtered_cards();
+    let batch = |state: &mut AppState, action| apply_message(state, Message::Batch(action));
+    let tags = |state: &AppState, tag: &str| -> String {
+        let tagged = state.yafa_state.custom_tags.iter();
+        let tagged = tagged.filter(|(_, tags)| tags.contains(tag));
+        tagged.map(|(slug, _)| slug.as_str()).collect()
+    };
+
+    apply_message(&mut state, Message::SelectAllCards);
+    let opened = apply_message(&mut state, Message::ToggleBatchTags);
+    assert_eq!(opened, [AppEffect::FocusBatchTagInput]);
+    apply_message(&mut state, Message::BatchTagInputChanged("Client A".into()));
+    let effects = batch(&mut state, BatchAction::AddTag("Client A".into()));
+    assert!(effects.contains(&AppEffect::SaveStateOnly));
+    assert_eq!(tags(&state, "client-a"), "abc");
+    assert_eq!(state.batch_tag_input.as_deref(), Some(""));
+    assert_eq!(state.filter_options.custom_tags, [("client-a".into(), 3)]);
+    assert!(batch(&mut state, BatchAction::AddTag("  ".into())).is_empty());
+
+    // The index knows the tag as well by now.
+    for family in &mut state.local_families {
+        family.tags.insert("client-a".into());
+    }
+    batch(&mut state, BatchAction::RemoveTag("client-a".into()));
+    assert_eq!(tags(&state, "client-a"), "");
+    assert!(state.filtered_cards().iter().all(|c| c.tags.is_empty()));
+
+    // Fonts that are not installed can be tagged and found by it, too.
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    assert_eq!(state.batch_tag_input, None);
+    apply_message(&mut state, Message::SelectAllCards);
+    batch(&mut state, BatchAction::AddTag("later".into()));
+    apply_message(&mut state, Message::ToggleTag("later".into()));
+    assert_eq!(state.filtered_cards().len(), 1);
 }

@@ -11,7 +11,7 @@ mod reducer;
 mod render;
 mod settings;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,6 +25,7 @@ use yafa_sources::{CacheStats, MergedCatalogFamily};
 
 use crate::cards::CardPool;
 use crate::edits::EditLog;
+use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
 use crate::selection::{ConfirmAction, SelectionSummary};
 use model::{
@@ -87,8 +88,12 @@ pub struct AppState {
     pub selected_collection: Option<String>,
     pub search_query: String,
     pub search_exact: bool,
-    pub selected_tags: BTreeSet<String>,
-    pub available_tags: Vec<(String, usize)>,
+    pub filters: CardFilters,
+    /// What the fonts of the current view can be filtered by.
+    pub filter_options: FilterOptions,
+    pub show_filters: bool,
+    /// The tag being typed for all selected fonts, while that is open.
+    pub batch_tag_input: Option<String>,
     pub commercial_safe_only: bool,
     pub sample_preset: SamplePreset,
     pub sample_text: String,
@@ -210,8 +215,10 @@ impl AppState {
             selected_collection: None,
             search_query: String::new(),
             search_exact: false,
-            selected_tags: BTreeSet::new(),
-            available_tags: Vec::new(),
+            filters: CardFilters::default(),
+            filter_options: FilterOptions::default(),
+            show_filters: false,
+            batch_tag_input: None,
             commercial_safe_only: true,
             sample_preset: SamplePreset::Names,
             sample_text: String::new(),
@@ -490,7 +497,7 @@ impl AppState {
     /// Returns true when the user has narrowed the current view via search, tags, or origin filter.
     pub fn has_active_filters(&self) -> bool {
         !self.search_query.trim().is_empty()
-            || !self.selected_tags.is_empty()
+            || self.effective_filters().count() > 0
             || (self.active_view == NavView::System
                 && !self.favorites_only
                 && self.selected_collection.is_none()

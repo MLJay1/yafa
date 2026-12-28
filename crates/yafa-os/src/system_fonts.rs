@@ -60,6 +60,7 @@ pub fn scan_system_fonts<O: OsFontManager + ?Sized>(
             weight: face.weight,
             style: face.style,
             origin,
+            scripts: face.scripts,
         }));
     }
 

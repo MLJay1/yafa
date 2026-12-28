@@ -1,13 +1,15 @@
 //! Highlighting font cards the way a file manager does, and acting on all of them at once.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use iced::widget::{column, container, opaque, pick_list, row, text};
+use iced::widget::{Id, column, container, opaque, pick_list, row, text, text_input};
 use iced::{Alignment, Element, Length};
+use yafa_core::normalize_tag;
 use yafa_sources::{FontSourceOffer, LocalStatus};
 
+use crate::filter_panel::chip;
 use crate::installs::{InstallJob, plural};
 use crate::state::{
     AppEffect, AppState, CompareFontItem, FontCardItem, MAX_COMPARE_FONTS, Message, NavView,
@@ -15,10 +17,10 @@ use crate::state::{
 };
 use crate::theme::{
     CREAM, DANGER_RED, INK_DARK, TEXT_PRIMARY, cream_btn_style, danger_btn_style, dropdown_style,
-    floating_style, ghost_btn_style, menu_style,
+    floating_style, ghost_btn_style, menu_style, minimal_input_style,
 };
 
-use crate::widgets::label_btn;
+use crate::widgets::{label_btn, slim_scrollable};
 
 /// Installing more fonts than this at once has to be confirmed.
 const MAX_UNCONFIRMED_INSTALLS: usize = 10;
@@ -34,6 +36,8 @@ pub enum BatchAction {
     /// Opens the new collection, so that it can be named.
     AddToNewCollection,
     RemoveFromCollection(String),
+    AddTag(String),
+    RemoveTag(String),
     Compare,
     Export,
     Uninstall,
@@ -187,6 +191,7 @@ impl AppState {
         self.selected_cards.clear();
         self.selection_anchor = None;
         self.focused_card_idx = None;
+        self.batch_tag_input = None;
         self.selection_summary_cached = SelectionSummary::default();
     }
 
@@ -288,6 +293,32 @@ impl AppState {
                     self.notify(ToastNotice::info(format!("Removed {fonts} from '{name}'.")));
                     effects.push(AppEffect::SaveStateOnly);
                 }
+            }
+            BatchAction::AddTag(tag) => {
+                let tag = normalize_tag(&tag);
+                if tag.is_empty() || selected.is_empty() {
+                    return effects;
+                }
+                for card in &selected {
+                    self.yafa_state.add_custom_tag(&card.slug, &tag);
+                }
+                if let Some(input) = &mut self.batch_tag_input {
+                    input.clear();
+                }
+                self.update_cards(&mut effects);
+                let fonts = plural(selected.len(), "font");
+                self.notify(ToastNotice::info(format!("Tagged {fonts} with '{tag}'.")));
+                effects.push(AppEffect::SaveStateOnly);
+            }
+            BatchAction::RemoveTag(tag) => {
+                for card in &selected {
+                    self.remove_custom_tag(&card.slug, &tag);
+                }
+                self.update_cards(&mut effects);
+                let fonts = plural(selected.len(), "font");
+                let message = format!("Removed the tag '{tag}' from {fonts}.");
+                self.notify(ToastNotice::info(message));
+                effects.push(AppEffect::SaveStateOnly);
             }
             BatchAction::Compare => {
                 self.compare_items.clear();
@@ -447,6 +478,12 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
         .style(dropdown_style(TEXT_PRIMARY))
         .menu_style(menu_style),
     );
+    let is_tagging = state.batch_tag_input.is_some();
+    bar = bar.push(
+        label_btn("Tag…", 12.0, TEXT_PRIMARY, BAR_BUTTON_HEIGHT)
+            .on_press(Message::ToggleBatchTags)
+            .style(ghost_btn_style(is_tagging)),
+    );
     if let Some(name) = &state.selected_collection {
         let remove = BatchAction::RemoveFromCollection(name.clone());
         bar = bar.push(action("Remove from collection".to_string(), remove, false));
@@ -480,10 +517,71 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
     );
 
     Some(opaque(
-        container(column![bar.wrap().vertical_spacing(6)])
-            .padding(10)
-            .style(|_| floating_style(CREAM)),
+        container(
+            column![bar.wrap().vertical_spacing(6)]
+                .push(
+                    state
+                        .batch_tag_input
+                        .as_ref()
+                        .map(|input| view_tags(state, input)),
+                )
+                .spacing(8),
+        )
+        .padding(10)
+        .style(|_| floating_style(CREAM)),
     ))
 }
+
+/// A field for a new tag, and the custom tags there are. Those of all selected fonts are marked.
+fn view_tags<'a>(state: &'a AppState, input: &'a str) -> Element<'a, Message> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for tags in state.yafa_state.custom_tags.values() {
+        counts.extend(tags.iter().map(|tag| (tag.as_str(), 0)));
+    }
+    let selected = state.filtered_cards().iter();
+    for card in selected.filter(|card| state.is_selected(&card.id)) {
+        let tags = state.yafa_state.custom_tags.get(&card.slug);
+        for tag in tags.into_iter().flatten() {
+            *counts.entry(tag).or_default() += 1;
+        }
+    }
+    let total = state.selection_summary().total;
+    let chips = counts.into_iter().map(|(tag, count)| {
+        let on_all = count == total;
+        let (label, action) = if on_all {
+            (format!("{tag} ×"), BatchAction::RemoveTag(tag.to_string()))
+        } else {
+            (format!("+ {tag}"), BatchAction::AddTag(tag.to_string()))
+        };
+        chip(label, on_all, Message::Batch(action))
+    });
+
+    let add = Message::Batch(BatchAction::AddTag(input.to_string()));
+    let field = row![
+        text_input("New tag…", input)
+            .id(BATCH_TAG_INPUT_ID)
+            .on_input(Message::BatchTagInputChanged)
+            .on_submit(add.clone())
+            .size(12)
+            .padding([6, 10])
+            .width(Length::Fixed(150.0))
+            .style(minimal_input_style),
+        label_btn("Add", 12.0, TEXT_PRIMARY, BAR_BUTTON_HEIGHT)
+            .on_press(add)
+            .style(ghost_btn_style(false)),
+    ]
+    .spacing(6);
+    let chips = container(slim_scrollable(
+        row(chips).spacing(5).wrap().vertical_spacing(5),
+    ))
+    .max_height(82);
+    row![field, chips]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+/// The field for tagging all selected fonts. It has the focus as soon as it appears.
+pub(crate) const BATCH_TAG_INPUT_ID: Id = Id::new("batch-tag");
 
 const BAR_BUTTON_HEIGHT: f32 = 30.0;

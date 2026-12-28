@@ -9,6 +9,7 @@ use skrifa::{FontRef, MetadataProvider};
 
 use crate::error::{Result, YafaError};
 use crate::model::{AxisInfo, FontFormat, FontStyle, ParsedFontMetadata};
+use crate::script::scripts_with_letters;
 
 /// Parses OpenType metadata from raw `.ttf`, `.otf`, or `.ttc` bytes.
 ///
@@ -92,6 +93,9 @@ fn extract_face_metadata(font: &FontRef<'_>, face_index: u32) -> Result<ParsedFo
         Style::Oblique(_) => FontStyle::Oblique,
     };
 
+    let charmap = font.charmap();
+    let scripts = scripts_with_letters(|letter| charmap.map(letter).is_some());
+
     Ok(ParsedFontMetadata {
         family_name,
         subfamily_name,
@@ -109,6 +113,7 @@ fn extract_face_metadata(font: &FontRef<'_>, face_index: u32) -> Result<ParsedFo
         width,
         style,
         face_index,
+        scripts,
     })
 }
 

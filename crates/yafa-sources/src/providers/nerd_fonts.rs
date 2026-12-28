@@ -176,6 +176,7 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             tag_weights: BTreeMap::new(),
             popularity_score: Some(420.0),
             missing_charsets: Vec::new(),
+            scripts: BTreeSet::from(["latin".to_string()]),
             date_added: None,
         });
     }

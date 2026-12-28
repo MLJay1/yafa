@@ -7,8 +7,8 @@ use yafa_core::{
 };
 use yafa_gui::{
     AppEffect, AppState, CanvasTheme, CardSpecimen, CatalogSyncResult, CopyKind, InstallEnd,
-    InstallOutcome, InstallStatus, Message, NavView, PreviewFont, ProviderFailure, SamplePreset,
-    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, apply_message,
+    InstallFilter, InstallOutcome, InstallStatus, Message, NavView, PreviewFont, ProviderFailure,
+    SamplePreset, Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{
@@ -40,6 +40,7 @@ fn sample_workspace() -> AppState {
                 max_value: 900.0,
             }],
             updated_at: 200,
+            scripts: Default::default(),
         },
         FamilySummary {
             slug: "demo-only".into(),
@@ -55,6 +56,7 @@ fn sample_workspace() -> AppState {
             tags: BTreeSet::from(["display".into()]),
             axes: Vec::new(),
             updated_at: 100,
+            scripts: Default::default(),
         },
     ];
     state.local_preview_files.insert(
@@ -81,6 +83,7 @@ fn sample_workspace() -> AppState {
                 style: FontStyle::Normal,
                 is_variable: true,
                 axes: Vec::new(),
+                scripts: Default::default(),
             },
             IndexedFontFile {
                 rel_path: "inter/Inter-Bold.ttf".into(),
@@ -99,6 +102,7 @@ fn sample_workspace() -> AppState {
                 style: FontStyle::Normal,
                 is_variable: false,
                 axes: Vec::new(),
+                scripts: Default::default(),
             },
         ],
     );
@@ -133,6 +137,7 @@ fn sample_workspace() -> AppState {
             local_status: LocalStatus::NotInstalled,
             popularity_score: Some(9000.0),
             date_added: Some("2021-04-01".into()),
+            scripts: Default::default(),
         },
         MergedCatalogFamily {
             id: "bona-nova".into(),
@@ -163,6 +168,7 @@ fn sample_workspace() -> AppState {
             local_status: LocalStatus::NotInstalled,
             popularity_score: Some(1500.0),
             date_added: Some("2023-09-15".into()),
+            scripts: Default::default(),
         },
         MergedCatalogFamily {
             id: "nova-sans".into(),
@@ -191,6 +197,7 @@ fn sample_workspace() -> AppState {
             local_status: LocalStatus::NotInstalled,
             popularity_score: Some(100.0),
             date_added: Some("2015-01-01".into()),
+            scripts: Default::default(),
         },
     ];
 
@@ -539,9 +546,10 @@ fn inline_card_live_preview_and_floating_overview_modal_behaviors() {
     apply_message(&mut state, Message::EscapePressed);
     assert!(state.drawer.is_none());
 
-    // Data-driven available_tags only lists tags with >0 matches in current view.
-    assert!(state.available_tags.iter().all(|(_, count)| *count > 0));
-    assert!(state.available_tags.iter().any(|(t, _)| t == "serif"));
+    // Only tags that occur in the current view are offered.
+    let offered = &state.filter_options.classifications;
+    assert!(offered.iter().all(|(_, count)| *count > 0));
+    assert!(offered.iter().any(|(t, _)| t == "serif"));
 }
 
 #[test]
@@ -638,6 +646,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
+            scripts: Default::default(),
         },
         SystemFontEntry {
             family_name: "Segoe UI".into(),
@@ -652,6 +661,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 700,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
+            scripts: Default::default(),
         },
         SystemFontEntry {
             family_name: "Geoform".into(),
@@ -666,6 +676,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            scripts: Default::default(),
         },
     ];
     state.rebuild_filtered_cards();
@@ -1072,7 +1083,7 @@ fn search_and_tags_narrow_down_the_same_cards_as_a_full_rebuild() {
         let mut rebuilt = state.clone();
         rebuilt.rebuild_filtered_cards();
         assert_eq!(slugs(&state), slugs(&rebuilt), "{message:?}");
-        assert_eq!(state.available_tags, rebuilt.available_tags, "{message:?}");
+        assert_eq!(state.filter_options, rebuilt.filter_options, "{message:?}");
         assert!(!state.filtered_cards().is_empty(), "{message:?}");
     }
     assert_eq!(slugs(&state).len(), all.len());
@@ -1482,6 +1493,7 @@ fn a_system_font_is_copied_once_with_all_its_files() {
         weight: 400,
         style: FontStyle::Normal,
         origin: SystemFontOrigin::UserInstalled,
+        scripts: Default::default(),
     };
     let fonts = vec![
         entry("Own Sans", "C:/Fonts/own-bold.ttf", 0),
@@ -1544,4 +1556,119 @@ fn the_overview_copies_name_css_and_credits() {
         copied(&mut state, CopyKind::License).as_deref(),
         Some("The whole license")
     );
+}
+
+#[test]
+fn filters_of_different_categories_narrow_the_fonts_down_together() {
+    let mut state = browse_online();
+    let font = |slug: &str, provider, scripts: &[&str], tags: &[&str], local_status| {
+        let mut family = state.online_families[0].clone();
+        family.id = slug.into();
+        family.slug = slug.into();
+        family.name = slug.into();
+        family.is_variable = false;
+        family.license = LicenseKind::Ofl;
+        family.primary_source.license = LicenseKind::Ofl;
+        family.primary_source.provider = provider;
+        family.alternative_sources.clear();
+        family.scripts = scripts.iter().map(|s| s.to_string()).collect();
+        family.tags = tags.iter().map(|s| s.to_string()).collect();
+        family.local_status = local_status;
+        family
+    };
+    let (new, installed) = (LocalStatus::NotInstalled, LocalStatus::InLibrary);
+    let google = ProviderKind::GoogleFonts;
+    state.online_families = vec![
+        font("a", google.clone(), &["latin", "greek"], &["serif"], new),
+        font(
+            "b",
+            google.clone(),
+            &["latin"],
+            &["serif", "calm"],
+            installed,
+        ),
+        font("c", ProviderKind::Fontshare, &["latin"], &["display"], new),
+        font("d", google, &["latin", "cyrillic"], &["display"], new),
+    ];
+    state.yafa_state.custom_tags.clear();
+    state.yafa_state.add_custom_tag("c", "Client A");
+    state.yafa_state.add_custom_tag("elsewhere", "unused");
+    state.rebuild_filtered_cards();
+
+    let mut shown = |messages: Vec<Message>| -> String {
+        apply_message(&mut state, Message::ClearFilters);
+        for message in messages {
+            apply_message(&mut state, message);
+        }
+        let mut slugs: Vec<_> = state.filtered_cards().iter().map(|c| &*c.slug).collect();
+        slugs.sort();
+        slugs.concat()
+    };
+    let tag = |tag: &str| Message::ToggleTag(tag.into());
+    let script = |script: &str| Message::ToggleScript(script.into());
+    let source = |source: &str| Message::ToggleSource(source.into());
+    let status = Message::SetInstallFilter;
+
+    assert_eq!(shown(vec![]), "abcd");
+    assert_eq!(shown(vec![status(InstallFilter::Installed)]), "b");
+    assert_eq!(shown(vec![source("Fontshare")]), "c");
+    // A font hardly ever has two sources, so one of them is always enough.
+    assert_eq!(
+        shown(vec![source("Fontshare"), source("Google Fonts")]),
+        "abcd"
+    );
+    assert_eq!(shown(vec![tag("client-a")]), "c");
+    assert_eq!(shown(vec![tag("serif"), tag("display")]), "");
+    assert_eq!(shown(vec![script("greek"), script("latin")]), "a");
+
+    let any = || Message::SetMatchAny(true);
+    assert_eq!(shown(vec![any(), tag("calm"), tag("client-a")]), "bc");
+    assert_eq!(
+        shown(vec![any(), script("greek"), script("cyrillic")]),
+        "ad"
+    );
+    // The categories themselves still belong together.
+    let all_kinds = vec![
+        any(),
+        tag("serif"),
+        tag("display"),
+        script("greek"),
+        script("cyrillic"),
+        source("Google Fonts"),
+        status(InstallFilter::NotInstalled),
+    ];
+    assert_eq!(shown(all_kinds), "ad");
+    assert!(state.filters.match_any);
+    assert_eq!(state.filters.count(), 6);
+
+    let custom = &state.filter_options.custom_tags;
+    assert_eq!(custom[..], [("client-a".into(), 1), ("unused".into(), 0)]);
+    let moods = &state.filter_options.moods;
+    assert_eq!(moods[..], [("calm".into(), 1)]);
+    let scripts = &state.filter_options.scripts;
+    let scripts: Vec<_> = scripts.iter().map(|(script, _)| &**script).collect();
+    assert_eq!(scripts, ["latin", "cyrillic", "greek"]);
+
+    // Filters a view doesn't offer have no effect there.
+    apply_message(&mut state, Message::ClearFilters);
+    apply_message(&mut state, status(InstallFilter::NotInstalled));
+    apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
+    assert!(!state.has_active_filters());
+    assert_eq!(state.filtered_cards().len(), state.local_families.len());
+    apply_message(&mut state, Message::ResetFilters);
+    assert_eq!(state.filters, Default::default());
+}
+
+#[test]
+fn the_filter_panel_closes_with_escape_and_with_another_view() {
+    let mut state = sample_workspace();
+    apply_message(&mut state, Message::ToggleFilterPanel);
+    apply_message(&mut state, Message::ToggleTag("serif".into()));
+    assert!(state.show_filters);
+    apply_message(&mut state, Message::EscapePressed);
+    assert!(!state.show_filters);
+    assert_eq!(state.filters.count(), 1);
+    apply_message(&mut state, Message::ToggleFilterPanel);
+    apply_message(&mut state, Message::SelectView(NavView::System));
+    assert!(!state.show_filters);
 }

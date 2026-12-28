@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use yafa_core::{AxisInfo, slugify_family};
+use yafa_core::{AxisInfo, normalize_tag, slugify_family};
 use yafa_render::{FontInspection, TextCoverage};
 use yafa_sources::FontSourceOffer;
 
@@ -499,6 +499,15 @@ impl AppState {
                 self.update_cards(effects);
                 effects.push(AppEffect::SaveStateOnly);
             }
+        }
+    }
+
+    pub(crate) fn remove_custom_tag(&mut self, slug: &str, tag: &str) {
+        let tag = normalize_tag(tag);
+        self.yafa_state.remove_custom_tag(slug, &tag);
+        // The index has it as well until the library is read again.
+        for family in self.local_families.iter_mut().filter(|f| f.slug == slug) {
+            family.tags.remove(&tag);
         }
     }
 

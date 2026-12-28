@@ -436,6 +436,7 @@ fn an_empty_library_opens_with_the_online_fonts() {
             local_status: yafa_sources::LocalStatus::NotInstalled,
             popularity_score: None,
             date_added: None,
+            scripts: Default::default(),
         }]))
     };
 

@@ -2,6 +2,7 @@
 //! whatever has to be done is returned as a list of effects.
 
 use super::{AppEffect, AppState, LoadStatus, Message, Screen, ToastNotice};
+use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
 use crate::library::Recovery;
 use crate::selection::ConfirmAction;
@@ -90,6 +91,42 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ClearSearch => state.clear_search(&mut effects),
         Message::ToggleSearchExact => state.toggle_search_exact(&mut effects),
         Message::ToggleTag(tag) => state.toggle_tag(tag, &mut effects),
+        Message::ToggleScript(script) => {
+            facets::toggle(&mut state.filters.scripts, script);
+            state.filters_changed(&mut effects);
+        }
+        Message::ToggleSource(source) => {
+            facets::toggle(&mut state.filters.sources, source);
+            state.filters_changed(&mut effects);
+        }
+        Message::SetInstallFilter(filter) => {
+            state.filters.install = filter;
+            state.filters_changed(&mut effects);
+        }
+        Message::SetMatchAny(match_any) => {
+            state.filters.match_any = match_any;
+            state.filters_changed(&mut effects);
+        }
+        Message::ClearTags => {
+            state.filters.tags.clear();
+            state.filters_changed(&mut effects);
+        }
+        Message::ClearFilters => {
+            state.filters.clear();
+            state.filters_changed(&mut effects);
+        }
+        Message::ToggleFilterPanel => state.show_filters = !state.show_filters,
+        Message::ToggleBatchTags => {
+            if state.batch_tag_input.take().is_none() {
+                state.batch_tag_input = Some(String::new());
+                effects.push(AppEffect::FocusBatchTagInput);
+            }
+        }
+        Message::BatchTagInputChanged(val) => {
+            if let Some(input) = &mut state.batch_tag_input {
+                *input = val;
+            }
+        }
         Message::ToggleCommercialSafe => state.toggle_commercial_safe(&mut effects),
         Message::SelectSamplePreset(preset) => state.select_sample_preset(preset, &mut effects),
         Message::SampleTextChanged(text) => state.sample_text_changed(text, &mut effects),
@@ -445,7 +482,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::AddCustomTag => state.add_custom_tag(&mut effects),
         Message::RemoveCustomTag { slug, tag } => {
-            state.yafa_state.remove_custom_tag(&slug, &tag);
+            state.remove_custom_tag(&slug, &tag);
             state.update_cards(&mut effects);
             effects.push(AppEffect::SaveStateOnly);
         }

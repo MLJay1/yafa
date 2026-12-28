@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
+use yafa_core::{
+    AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, scripts_of_charsets,
+    slugify_family,
+};
 
 use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
@@ -121,6 +124,8 @@ struct GfFamily {
     stroke: Option<String>,
     #[serde(default)]
     classifications: Vec<String>,
+    #[serde(default)]
+    subsets: Vec<String>,
     #[serde(default)]
     designers: Vec<String>,
     #[serde(default)]
@@ -315,6 +320,7 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             tag_weights: BTreeMap::new(),
             popularity_score,
             missing_charsets: Vec::new(),
+            scripts: scripts_of_charsets(fam.subsets.iter().map(String::as_str)),
             date_added: fam.date_added.filter(|s| !s.trim().is_empty()),
         });
     }

@@ -34,6 +34,7 @@ fn entry(
         popularity_score: None,
         date_added: None,
         missing_charsets: Vec::new(),
+        scripts: Default::default(),
     }
 }
 
@@ -168,6 +169,7 @@ fn sets_local_status_badges_and_filters_commercial_safe_by_default() {
             tags: BTreeSet::new(),
             axes: Vec::new(),
             updated_at: 0,
+            scripts: Default::default(),
         },
         FamilySummary {
             slug: "library-font".to_string(),
@@ -183,6 +185,7 @@ fn sets_local_status_badges_and_filters_commercial_safe_by_default() {
             tags: BTreeSet::new(),
             axes: Vec::new(),
             updated_at: 0,
+            scripts: Default::default(),
         },
     ];
 

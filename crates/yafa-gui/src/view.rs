@@ -14,6 +14,7 @@ use crate::dialogs::{
     view_collection_bar, view_collision_modal, view_confirm_modal, view_drag_drop_overlay,
     view_toast,
 };
+use crate::filter_panel::{bar_chips, chip, view_filter_button, view_filter_panel};
 use crate::grid::view_grid;
 use crate::installs::{InstallJob, InstallStatus};
 use crate::library::describe_problem;
@@ -174,7 +175,7 @@ fn view_workspace<'a>(
         .width(Length::Fill);
 
     let center_pane = column![controls, meta_bar, notes]
-        .push(stack![grid, view_floating(state)])
+        .push(stack![grid, view_floating(state)].push(view_filter_panel(state)))
         .width(Length::Fill)
         .height(Length::Fill);
 
@@ -1194,9 +1195,10 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     };
     let count = or_dots(state.filtered_cards().len());
 
-    // Stays where it is while the tags beside it are scrolled.
+    // Wide enough for thousands of fonts, so that nothing beside it moves with every filter.
     let count = text(count)
         .size(16)
+        .width(Length::Fixed(38.0))
         .color(TEXT_PRIMARY)
         .wrapping(Wrapping::None);
     let mut chips = row![].spacing(5).align_y(Alignment::Center);
@@ -1223,45 +1225,12 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
             ),
         ] {
             let active = state.system_origin_filter == filter;
-            chips = chips.push(
-                button(
-                    container(
-                        text(label)
-                            .size(11)
-                            .color(if active { INK_DARK } else { TEXT_PRIMARY })
-                            .wrapping(Wrapping::None),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .height(Length::Fixed(24.0))
-                .padding([0, 9])
-                .on_press(Message::SetSystemOriginFilter(filter))
-                .style(choice_btn_style(active)),
-            );
+            chips = chips.push(chip(label, active, Message::SetSystemOriginFilter(filter)));
         }
         chips = chips.push(space::horizontal().width(8));
     }
 
-    // Data-driven populated tags with real counts — zero dead 0-font tags!
-    for (tag, tag_count) in &state.available_tags {
-        let active = state.selected_tags.contains(tag.as_str());
-        let label = format!("{tag} · {tag_count}");
-        chips = chips.push(
-            button(
-                container(
-                    text(label)
-                        .size(11)
-                        .color(if active { INK_DARK } else { TEXT_MUTED })
-                        .wrapping(Wrapping::None),
-                )
-                .center_y(Length::Fill),
-            )
-            .height(Length::Fixed(24.0))
-            .padding([0, 8])
-            .on_press(Message::ToggleTag(tag.clone()))
-            .style(choice_btn_style(active)),
-        );
-    }
+    chips = chips.extend(bar_chips(state));
 
     let mut sort_row = row![].spacing(4).align_y(Alignment::Center);
     if !state.compare_items.is_empty() {
@@ -1344,9 +1313,14 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     );
 
     container(
-        row![count, SideScroll::new(chips, BG_BASE), sort_row]
-            .spacing(16)
-            .align_y(Alignment::Center),
+        row![
+            count,
+            view_filter_button(state),
+            SideScroll::new(chips, BG_BASE),
+            sort_row
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([9, 16])

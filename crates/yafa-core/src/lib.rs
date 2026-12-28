@@ -12,6 +12,7 @@ pub mod metadata;
 pub mod model;
 pub mod paths;
 pub mod reconcile;
+mod script;
 pub mod state_guard;
 
 pub use config::{
@@ -39,6 +40,7 @@ pub use reconcile::{
     ingest_and_settle_source, ingest_and_settle_source_with_woff2, reconcile_library,
     reconcile_startup,
 };
+pub use script::{script_label, script_position, scripts_of_charsets};
 pub use state_guard::{
     LibraryProblem, StateBackup, latest_state_backup, open_library_state, record_state_backup,
     replace_library_state,

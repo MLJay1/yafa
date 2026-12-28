@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
-use yafa_core::{FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
+use yafa_core::{
+    FontFormat, FontStyle, LicenseKind, normalize_tag, scripts_of_charsets, slugify_family,
+};
 
 use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
@@ -225,6 +227,7 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             tag_weights: BTreeMap::new(),
             popularity_score: Some(250.0),
             missing_charsets,
+            scripts: scripts_of_charsets([def_subset.as_str()]),
             date_added: item.last_modified.filter(|s| s.len() >= 10),
         });
     }

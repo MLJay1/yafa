@@ -4,42 +4,22 @@
 //! field only filters and sorts them.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use yafa_core::{FamilySummary, LicenseKind, slugify_family};
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
+use crate::facets::ValueCounts;
 use crate::search::{CompiledQuery, SearchTerms};
 use crate::state::{AppState, FontCardItem, NavView, SortOrder, SystemOriginFilter};
-
-/// Preferred ordering of high-signal tags shown in the dynamic tag filter bar
-/// (only tags actually populated in the current view are displayed).
-pub const PREFERRED_TAG_ORDER: &[&str] = &[
-    "sans-serif",
-    "serif",
-    "display",
-    "monospace",
-    "handwriting",
-    "variable",
-    "modern",
-    "editorial",
-    "friendly",
-    "vintage",
-    "sci-fi",
-    "coding",
-    "artistic",
-    "geometric",
-    "grotesque",
-    "slab",
-];
 
 /// Every card of the current view, before search and tags are applied.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CardPool {
     entries: Vec<PoolEntry>,
-    tag_counts: HashMap<String, usize>,
+    counts: ValueCounts,
 }
 
 #[derive(Debug, Clone)]
@@ -56,28 +36,23 @@ impl CardPool {
                 card: Arc::new(card),
             })
             .collect();
-        let mut tag_counts: HashMap<String, usize> = HashMap::new();
-        for PoolEntry { card, .. } in &entries {
-            for tag in &card.tags {
-                match tag_counts.get_mut(tag) {
-                    Some(count) => *count += 1,
-                    None => {
-                        tag_counts.insert(tag.clone(), 1);
-                    }
-                }
-            }
-            if card.is_variable && !card.tags.contains("variable") {
-                *tag_counts.entry("variable".to_string()).or_insert(0) += 1;
-            }
+        let mut counts = ValueCounts::default();
+        for entry in &entries {
+            counts.add(&entry.card);
         }
-        Self {
-            entries,
-            tag_counts,
-        }
+        Self { entries, counts }
     }
 }
 
 impl AppState {
+    fn with_custom_tags(&self, slug: &str, tags: &BTreeSet<String>) -> BTreeSet<String> {
+        let custom = self.yafa_state.custom_tags.get(slug);
+        tags.iter()
+            .chain(custom.into_iter().flatten())
+            .cloned()
+            .collect()
+    }
+
     fn build_online_card(&self, fam: &MergedCatalogFamily) -> Option<FontCardItem> {
         let disabled = &self.yafa_state.preferences.disabled_providers;
         let mut all_offers =
@@ -114,7 +89,8 @@ impl AppState {
                 0 => active_offer.styles.len(),
                 fixed_styles => fixed_styles,
             },
-            tags: fam.tags.clone(),
+            tags: self.with_custom_tags(&fam.slug, &fam.tags),
+            scripts: fam.scripts.clone(),
             local_status: fam.local_status,
             is_favorite: self.yafa_state.favorites.contains(&fam.slug),
             local_preview_path,
@@ -134,10 +110,6 @@ impl AppState {
 
     fn build_local_card(&self, fam: &FamilySummary, source_view: NavView) -> FontCardItem {
         let is_active = self.yafa_state.active.contains_key(&fam.slug);
-        let mut tags = fam.tags.clone();
-        if let Some(custom) = self.yafa_state.custom_tags.get(&fam.slug) {
-            tags.extend(custom.iter().cloned());
-        }
         let src_name = fam
             .source
             .as_deref()
@@ -157,7 +129,8 @@ impl AppState {
             is_variable: fam.is_variable,
             axes: fam.axes.clone(),
             style_count: fam.style_count,
-            tags,
+            tags: self.with_custom_tags(&fam.slug, &fam.tags),
+            scripts: fam.scripts.clone(),
             local_status: if is_active {
                 LocalStatus::Active
             } else {
@@ -229,9 +202,8 @@ impl AppState {
                 if is_variable {
                     tags.insert("variable".to_string());
                 }
-                if let Some(custom) = self.yafa_state.custom_tags.get(&slug) {
-                    tags.extend(custom.iter().cloned());
-                }
+                let tags = self.with_custom_tags(&slug, &tags);
+                let scripts = entries.iter().flat_map(|e| e.scripts.clone()).collect();
                 FontCardItem {
                     id: format!("system:{slug}"),
                     slug: slug.clone(),
@@ -243,6 +215,7 @@ impl AppState {
                     axes,
                     style_count: entries.len(),
                     tags,
+                    scripts,
                     local_status: LocalStatus::InLibrary,
                     is_favorite: self.yafa_state.favorites.contains(&slug),
                     local_preview_path: Some(preview.path.clone()),
@@ -354,18 +327,15 @@ impl AppState {
 
     /// Applies search, tags and sort order to the cards of the current view.
     pub(crate) fn refilter_cards(&mut self) {
-        self.available_tags = self.tags_worth_showing();
+        let filters = self.effective_filters();
+        self.filter_options = self.card_pool.counts.options(&filters, &self.yafa_state);
 
         let query = CompiledQuery::parse(&self.search_query, self.search_exact);
         let mut scored: Vec<(u32, &PoolEntry)> = self
             .card_pool
             .entries
             .iter()
-            .filter(|entry| {
-                self.selected_tags.iter().all(|tag| {
-                    entry.card.tags.contains(tag) || (tag == "variable" && entry.card.is_variable)
-                })
-            })
+            .filter(|entry| filters.accepts(&entry.card))
             .filter_map(|entry| Some((query.score(&entry.terms)?, entry)))
             .collect();
         // Without a query all scores are zero.
@@ -386,52 +356,6 @@ impl AppState {
         {
             self.active_preview = None;
         }
-    }
-
-    fn tags_worth_showing(&self) -> Vec<(String, usize)> {
-        // Minimum threshold avoids showing sparse 1-2 font tags on large catalogs while still
-        // surfacing tags in small local libraries.
-        let min_count = if self.card_pool.entries.len() >= 40 {
-            5
-        } else {
-            1
-        };
-        let mut dynamic_tags: Vec<(String, usize)> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
-
-        for &pref in PREFERRED_TAG_ORDER {
-            let cnt = self.card_pool.tag_counts.get(pref).copied().unwrap_or(0);
-            if cnt >= min_count || self.selected_tags.contains(pref) {
-                dynamic_tags.push((pref.to_string(), cnt));
-                seen.insert(pref.to_string());
-            }
-        }
-        // Always retain any manually selected tag so the user can toggle it off.
-        for sel in &self.selected_tags {
-            if !seen.contains(sel) {
-                let cnt = self.card_pool.tag_counts.get(sel).copied().unwrap_or(0);
-                dynamic_tags.push((sel.clone(), cnt));
-                seen.insert(sel.clone());
-            }
-        }
-        // Fill up to 12 tags with the most populated remaining tags if fewer than 10 preferred matched.
-        if dynamic_tags.len() < 10 {
-            let mut extras: Vec<(String, usize)> = self
-                .card_pool
-                .tag_counts
-                .iter()
-                .filter(|(t, c)| !seen.contains(*t) && **c >= min_count)
-                .map(|(t, c)| (t.clone(), *c))
-                .collect();
-            extras.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            for pair in extras
-                .into_iter()
-                .take(12usize.saturating_sub(dynamic_tags.len()))
-            {
-                dynamic_tags.push(pair);
-            }
-        }
-        dynamic_tags
     }
 }
 

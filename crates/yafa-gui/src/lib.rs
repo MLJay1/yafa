@@ -5,6 +5,8 @@ mod compare;
 mod copy;
 mod dialogs;
 pub mod edits;
+mod facets;
+mod filter_panel;
 mod grid;
 pub mod installs;
 pub mod library;
@@ -22,6 +24,7 @@ pub mod watcher;
 mod widgets;
 
 pub use copy::CopyKind;
+pub use facets::{CardFilters, FilterOptions, InstallFilter};
 pub use installs::{InstallEnd, InstallJob, InstallOutcome, InstallStatus};
 pub use library::{
     LoadOptions, Recovery, UninstallReport, copy_system_family, import_dropped_paths, load_library,

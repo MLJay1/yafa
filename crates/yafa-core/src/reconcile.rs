@@ -309,6 +309,7 @@ pub fn reconcile_library(
                 style: face.style,
                 is_variable: face.is_variable,
                 axes: face.axes.clone(),
+                scripts: face.scripts.clone(),
             };
 
             new_files.push((indexed, face));
@@ -387,9 +388,26 @@ pub fn reconcile_library(
         }
     }
 
+    // An index of an older version lacks the scripts of files that have not changed since.
+    let mut scripts_to_add = Vec::new();
+    for rel in db.files_without_scripts()? {
+        // Without the file, the next start tries again.
+        if let Ok(bytes) = fs::read(paths.library.join(&rel)) {
+            let faces = parse_font_bytes(&bytes).unwrap_or_default();
+            let scripts = faces.into_iter().next().map(|face| face.scripts);
+            if let Some((slug, _)) = rel.split_once('/') {
+                dirty_families.insert(slug.to_string());
+            }
+            scripts_to_add.push((rel, scripts.unwrap_or_default()));
+        }
+    }
+
     // Everything is written at once, which is much faster than one write per font.
     let issues = &mut report.issues;
     let removed_families = db.batch(|db| {
+        for (rel, scripts) in &scripts_to_add {
+            db.set_file_scripts(rel, scripts)?;
+        }
         let mut updated_families = BTreeSet::new();
         for (file, face) in &new_files {
             // The family row must exist first (foreign key constraint).
@@ -948,6 +966,7 @@ fn placeholder_record(file: &IndexedFontFile, face: &ParsedFontMetadata) -> Fami
         style_count: 1,
         tags: BTreeSet::new(),
         axes: face.axes.clone(),
+        scripts: face.scripts.clone(),
     }
 }
 
@@ -1033,6 +1052,7 @@ fn refresh_family_record(
         style_count: files.len(),
         tags,
         axes,
+        scripts: files.iter().flat_map(|f| f.scripts.clone()).collect(),
     };
 
     db.upsert_family(&record, &subfamilies_text)?;
