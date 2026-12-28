@@ -122,11 +122,10 @@ fn write_families_zip(
 
         let mut family_files_written = 0usize;
         for (entry_name, file_path) in files {
-            let bytes = fs::read(&file_path).map_err(|e| YafaError::io(&file_path, e))?;
+            let mut src = File::open(&file_path).map_err(|e| YafaError::io(&file_path, e))?;
             let zip_entry = format!("{root_slug}/{slug}/{entry_name}");
             zip.start_file(zip_entry, options)?;
-            zip.write_all(&bytes)
-                .map_err(|e| YafaError::io(tmp_path, e))?;
+            std::io::copy(&mut src, &mut zip).map_err(|e| YafaError::io(tmp_path, e))?;
             family_files_written += 1;
         }
 
@@ -261,15 +260,5 @@ fn is_safe_slug(slug: &str) -> bool {
 }
 
 fn replace_file(tmp_path: &Path, target: &Path) -> Result<()> {
-    match fs::rename(tmp_path, target) {
-        Ok(()) => Ok(()),
-        Err(first_err) if target.exists() => {
-            if fs::remove_file(target).is_ok() {
-                fs::rename(tmp_path, target).map_err(|e| YafaError::io(target, e))
-            } else {
-                Err(YafaError::io(target, first_err))
-            }
-        }
-        Err(err) => Err(YafaError::io(target, err)),
-    }
+    fs::rename(tmp_path, target).map_err(|e| YafaError::io(target, e))
 }

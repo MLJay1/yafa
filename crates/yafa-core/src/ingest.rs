@@ -136,7 +136,11 @@ enum FontData {
 }
 
 impl FontData {
-    fn load(&self, display_path: &str) -> Result<Cow<'_, [u8]>> {
+    fn load(
+        &self,
+        display_path: &str,
+        zip_cache: &mut Option<(PathBuf, ZipArchive<File>)>,
+    ) -> Result<Cow<'_, [u8]>> {
         match self {
             Self::Memory(bytes) => Ok(Cow::Borrowed(bytes)),
             Self::File(path) => fs::read(path)
@@ -150,15 +154,13 @@ impl FontData {
                 Ok(Cow::Owned(out))
             }
             Self::ZipEntry { archive, index } => {
-                let file = File::open(archive).map_err(|e| YafaError::io(archive, e))?;
-                let mut zip = ZipArchive::new(file)?;
+                let zip = cached_zip(zip_cache, archive)?;
                 let entry = zip.by_index(*index)?;
                 let bytes = read_limited(entry, MAX_ZIP_ENTRY_BYTES, display_path)?;
                 Ok(Cow::Owned(bytes))
             }
             Self::Woff2ZipEntry { archive, index } => {
-                let file = File::open(archive).map_err(|e| YafaError::io(archive, e))?;
-                let mut zip = ZipArchive::new(file)?;
+                let zip = cached_zip(zip_cache, archive)?;
                 let entry = zip.by_index(*index)?;
                 let raw = read_limited(entry, MAX_ZIP_ENTRY_BYTES, display_path)?;
                 let out = wuff::decompress_woff2(&raw).map_err(|e| {
@@ -170,6 +172,21 @@ impl FontData {
     }
 }
 
+fn cached_zip<'a>(
+    cache: &'a mut Option<(PathBuf, ZipArchive<File>)>,
+    archive: &Path,
+) -> Result<&'a mut ZipArchive<File>> {
+    let needs_open = cache
+        .as_ref()
+        .is_none_or(|(opened_path, _)| opened_path != archive);
+    if needs_open {
+        let file = File::open(archive).map_err(|e| YafaError::io(archive, e))?;
+        let zip = ZipArchive::new(file)?;
+        *cache = Some((archive.to_path_buf(), zip));
+    }
+    Ok(&mut cache.as_mut().expect("zip just opened").1)
+}
+
 struct CandidateFont {
     display_path: String,
     filename: String,
@@ -177,6 +194,9 @@ struct CandidateFont {
     sha256: String,
     metadata: ParsedFontMetadata,
     dedupe_key: StyleDedupeKey,
+    /// Multi-face font collections (`.ttc`) hold multiple styles and must not be dropped in
+    /// favor of a single-style file during dual-format deduplication.
+    is_collection: bool,
 }
 
 struct CandidateLicense {
@@ -340,9 +360,10 @@ pub fn ingest_with_options(
     let best_license = select_best_license(&licenses);
 
     // 4. File each family cleanly into `library/<family-slug>/`.
+    let mut zip_cache: Option<(PathBuf, ZipArchive<File>)> = None;
     for (slug, candidates) in by_family {
         let family_dir = paths.family_dir(&slug);
-        let mut family_hashes = collect_existing_dir_hashes(&family_dir);
+        let (mut family_hashes, existing_by_name) = collect_existing_dir_hashes(&family_dir);
         let mut family_installed_any = false;
         let first_meta = candidates[0].metadata.clone();
 
@@ -364,35 +385,44 @@ pub fn ingest_with_options(
         }
 
         // Under `Prompt`, pre-check all incoming files against existing library files before
-        // mutating `family_dir` so a late collision never leaves partial writes behind.
+        // mutating `family_dir` so a late collision or read failure never leaves partial writes.
         if policy == CollisionPolicy::Prompt {
             let mut prompt_collisions = Vec::new();
+            let mut precheck_failed = false;
             let mut seen_target_names = HashSet::new();
             for candidate in &pending {
                 let lower = candidate.filename.to_ascii_lowercase();
-                if !seen_target_names.insert(lower) {
+                if !seen_target_names.insert(lower.clone()) {
                     // Intra-batch duplicate filename is disambiguated on write rather than
                     // triggering a spurious self-collision.
                     continue;
                 }
                 let target_path = family_dir.join(&candidate.filename);
                 if target_path.exists() {
-                    match fs::read(&target_path) {
-                        Ok(bytes) => prompt_collisions.push(FamilyCollision {
+                    let existing_sha = existing_by_name
+                        .get(&lower)
+                        .cloned()
+                        .map(Ok)
+                        .unwrap_or_else(|| fs::read(&target_path).map(|b| sha256_hex(&b)));
+                    match existing_sha {
+                        Ok(existing_sha256) => prompt_collisions.push(FamilyCollision {
                             family_slug: slug.clone(),
                             incoming_source: source.to_path_buf(),
                             target_path,
                             incoming_sha256: candidate.sha256.clone(),
-                            existing_sha256: sha256_hex(&bytes),
+                            existing_sha256,
                         }),
-                        Err(err) => report.notices.push(IngestNotice::WriteFailed {
-                            path: candidate.display_path.clone(),
-                            reason: YafaError::io(&target_path, err).to_string(),
-                        }),
+                        Err(err) => {
+                            precheck_failed = true;
+                            report.notices.push(IngestNotice::WriteFailed {
+                                path: candidate.display_path.clone(),
+                                reason: YafaError::io(&target_path, err).to_string(),
+                            });
+                        }
                     }
                 }
             }
-            if !prompt_collisions.is_empty() {
+            if !prompt_collisions.is_empty() || precheck_failed {
                 report.collisions.extend(prompt_collisions);
                 continue;
             }
@@ -423,7 +453,7 @@ pub fn ingest_with_options(
 
             let written = candidate
                 .data
-                .load(&candidate.display_path)
+                .load(&candidate.display_path, &mut zip_cache)
                 .and_then(|bytes| write_atomic(&target_path, &bytes));
             if let Err(err) = written {
                 report.notices.push(IngestNotice::WriteFailed {
@@ -888,6 +918,7 @@ fn add_woff2_candidate(
         }
     };
 
+    let is_collection = faces.len() > 1;
     let metadata = faces[0].clone();
     let dedupe_key = metadata.style_dedupe_key();
     let sha256 = sha256_hex(&decompressed);
@@ -900,6 +931,7 @@ fn add_woff2_candidate(
         sha256,
         metadata,
         dedupe_key,
+        is_collection,
     });
 }
 
@@ -929,6 +961,7 @@ fn add_font_candidate(
         }
     };
 
+    let is_collection = faces.len() > 1;
     let metadata = faces[0].clone();
     let dedupe_key = metadata.style_dedupe_key();
     let sha256 = sha256_hex(&bytes);
@@ -940,6 +973,7 @@ fn add_font_candidate(
         sha256,
         metadata,
         dedupe_key,
+        is_collection,
     });
 }
 
@@ -986,7 +1020,7 @@ fn dedupe_dual_formats(
         let mut preferred_items = Vec::new();
         let mut skipped_items = Vec::new();
         for item in group.drain(..) {
-            if item.metadata.format == preferred {
+            if item.metadata.format == preferred || item.is_collection {
                 preferred_items.push(item);
             } else {
                 skipped_items.push(item);
@@ -1024,7 +1058,8 @@ fn drop_web_builds(fonts: &mut Vec<CandidateFont>) {
 }
 
 /// Drops static files covered by a variable build, or the other way round. Files only count as
-/// covered by the same family in the same slope, so nothing disappears without a replacement.
+/// covered by the same family in the same slope (and weight range for variable fonts), so nothing
+/// disappears without a replacement.
 fn keep_preferred_builds(fonts: &mut Vec<CandidateFont>, preference: FormatPreference) {
     let style_group = |font: &CandidateFont| {
         // Foundries often name the variable build "Clash Display Variable" or "Inter VF".
@@ -1038,14 +1073,38 @@ fn keep_preferred_builds(fonts: &mut Vec<CandidateFont>, preference: FormatPrefe
         (family, font.metadata.style != FontStyle::Normal)
     };
     let prefer_variable = preference == FormatPreference::VariablePreferred;
-    let covered: HashSet<_> = fonts
-        .iter()
-        .filter(|font| font.metadata.is_variable == prefer_variable)
-        .map(style_group)
-        .collect();
-    fonts.retain(|font| {
-        font.metadata.is_variable == prefer_variable || !covered.contains(&style_group(font))
-    });
+    if prefer_variable {
+        let mut var_coverage: HashMap<(String, bool), Vec<(f32, f32)>> = HashMap::new();
+        for font in fonts.iter().filter(|f| f.metadata.is_variable) {
+            let range = font
+                .metadata
+                .axes
+                .iter()
+                .find(|a| a.tag == "wght")
+                .map(|a| (a.min_value, a.max_value))
+                .unwrap_or((font.metadata.weight as f32, font.metadata.weight as f32));
+            var_coverage
+                .entry(style_group(font))
+                .or_default()
+                .push(range);
+        }
+        fonts.retain(|font| {
+            if font.metadata.is_variable {
+                return true;
+            }
+            let w = font.metadata.weight as f32;
+            !var_coverage
+                .get(&style_group(font))
+                .is_some_and(|ranges| ranges.iter().any(|&(min, max)| w >= min && w <= max))
+        });
+    } else {
+        let covered: HashSet<_> = fonts
+            .iter()
+            .filter(|font| !font.metadata.is_variable)
+            .map(style_group)
+            .collect();
+        fonts.retain(|font| !font.metadata.is_variable || !covered.contains(&style_group(font)));
+    }
 }
 
 fn select_best_license(licenses: &[CandidateLicense]) -> Option<&CandidateLicense> {
@@ -1058,19 +1117,26 @@ fn select_best_license(licenses: &[CandidateLicense]) -> Option<&CandidateLicens
         .or_else(|| licenses.first())
 }
 
-fn collect_existing_dir_hashes(family_dir: &Path) -> HashSet<String> {
+fn collect_existing_dir_hashes(family_dir: &Path) -> (HashSet<String>, HashMap<String, String>) {
     let Ok(entries) = fs::read_dir(family_dir) else {
-        return HashSet::new();
+        return (HashSet::new(), HashMap::new());
     };
-    entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.is_file() && FontFormat::is_supported_font_extension(&path_extension(path))
-        })
-        .filter_map(|path| fs::read(path).ok())
-        .map(|bytes| sha256_hex(&bytes))
-        .collect()
+    let mut hashes = HashSet::new();
+    let mut by_name = HashMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || !FontFormat::is_supported_font_extension(&path_extension(&path)) {
+            continue;
+        }
+        if let Ok(bytes) = fs::read(&path) {
+            let sha = sha256_hex(&bytes);
+            if let Some(name) = path.file_name() {
+                by_name.insert(name.to_string_lossy().to_ascii_lowercase(), sha.clone());
+            }
+            hashes.insert(sha);
+        }
+    }
+    (hashes, by_name)
 }
 
 fn read_limited<R: Read>(mut reader: R, limit: u64, name: &str) -> Result<Vec<u8>> {

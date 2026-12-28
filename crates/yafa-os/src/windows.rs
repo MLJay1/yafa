@@ -4,6 +4,7 @@ use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::OnceLock;
 
 use directories::BaseDirs;
 use walkdir::WalkDir;
@@ -15,9 +16,11 @@ use windows_sys::Win32::Graphics::Gdi::{
     RemoveFontResourceW, TEXTMETRICW,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+    ConvertStringSidToSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
-use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
+use windows_sys::Win32::Security::{
+    EqualSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+};
 use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
@@ -238,13 +241,16 @@ impl WindowsFontManager {
             unsafe {
                 RemoveFontResourceW(wide_path.as_ptr());
             }
+            let mut removed_reg = false;
             if let Some(hkey) = reg_key
                 && let Some(names) = reg_names_by_path.remove(&normalize_win_path(&active_path))
             {
                 for name in names {
                     let wide_name = to_wide_null(&name);
                     let status = unsafe { RegDeleteValueW(hkey, wide_name.as_ptr()) };
-                    if status != ERROR_SUCCESS && status != ERROR_FILE_NOT_FOUND {
+                    if status == ERROR_SUCCESS {
+                        removed_reg = true;
+                    } else if status != ERROR_FILE_NOT_FOUND {
                         report.failed.push(ActivationFailure {
                             family_slug: family_slug.clone(),
                             filename: filename.clone(),
@@ -272,7 +278,7 @@ impl WindowsFontManager {
                 any_changed = true;
             } else {
                 let _ = remove_dir_if_empty(&family_dir);
-                any_changed = true;
+                any_changed |= removed_reg;
             }
         }
 
@@ -310,6 +316,22 @@ impl OsFontManager for WindowsFontManager {
             return Ok(entries);
         }
 
+        // Open HKCU once so `sync_active_fonts` can detect on-disk copies whose registry entry
+        // is missing (e.g. after a `cache.db` reset or failed reactivation).
+        let registered_paths: HashSet<String> =
+            open_reg_key(HKEY_CURRENT_USER, &self.registry_subkey, KEY_READ)
+                .ok()
+                .flatten()
+                .map(|hkey| {
+                    let _guard = RegKeyGuard(hkey);
+                    enum_reg_string_values(hkey)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(_, val)| normalize_win_path(Path::new(&val)))
+                        .collect()
+                })
+                .unwrap_or_default();
+
         for fam_entry in
             fs::read_dir(&self.yafa_fonts_dir).map_err(|e| OsError::io(&self.yafa_fonts_dir, e))?
         {
@@ -337,10 +359,12 @@ impl OsFontManager for WindowsFontManager {
                 else {
                     continue;
                 };
+                let is_registered = registered_paths.contains(&normalize_win_path(&active_path));
                 entries.push(ManagedActiveFont {
                     family_slug: family_slug.clone(),
                     filename,
                     active_path,
+                    is_registered,
                 });
             }
         }
@@ -357,7 +381,7 @@ impl OsFontManager for WindowsFontManager {
         let mut candidate_paths: Vec<PathBuf> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
 
-        let mut push_path = |path: PathBuf| {
+        let mut push_path = |path: PathBuf, known_file: bool| {
             let norm = normalize_win_path(&path);
             if norm == excluded_prefix || norm.starts_with(&excluded_prefix_sep) {
                 return;
@@ -370,7 +394,7 @@ impl OsFontManager for WindowsFontManager {
             if !FontFormat::is_supported_font_extension(&ext) {
                 return;
             }
-            if seen.insert(norm) && path.is_file() {
+            if seen.insert(norm) && (known_file || path.is_file()) {
                 candidate_paths.push(path);
             }
         };
@@ -381,7 +405,7 @@ impl OsFontManager for WindowsFontManager {
                 if let Ok(e) = entry
                     && e.file_type().is_file()
                 {
-                    push_path(e.into_path());
+                    push_path(e.into_path(), true);
                 }
             }
         }
@@ -398,7 +422,7 @@ impl OsFontManager for WindowsFontManager {
                     if let Ok(e) = entry
                         && e.file_type().is_file()
                     {
-                        push_path(e.into_path());
+                        push_path(e.into_path(), true);
                     }
                 }
             }
@@ -416,7 +440,7 @@ impl OsFontManager for WindowsFontManager {
                         } else {
                             windows_fonts_dir.join(p)
                         };
-                        push_path(resolved);
+                        push_path(resolved, false);
                     }
                 }
             }
@@ -684,7 +708,27 @@ fn classify_windows_font_origin(path: &Path, windows_fonts_sep: &str) -> SystemF
     }
 }
 
+/// Process-lifetime parsed binary SID for `NT SERVICE\TrustedInstaller`, avoiding per-file
+/// UTF-16/UTF-8 string allocations during `%WINDIR%\Fonts` ownership checks.
+struct CachedSid(usize);
+
+fn trusted_installer_sid() -> Option<PSID> {
+    static SID: OnceLock<Option<CachedSid>> = OnceLock::new();
+    let cached = SID.get_or_init(|| {
+        let wide = to_wide_null(TRUSTED_INSTALLER_SID);
+        let mut sid: PSID = ptr::null_mut();
+        let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) };
+        if ok != 0 && !sid.is_null() {
+            Some(CachedSid(sid as usize))
+        } else {
+            None
+        }
+    });
+    cached.as_ref().map(|s| s.0 as PSID)
+}
+
 fn is_owned_by_trusted_installer(path: &Path) -> Option<bool> {
+    let ti_sid = trusted_installer_sid()?;
     let wide = to_wide_null(path);
     let mut owner_sid: PSID = ptr::null_mut();
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -705,24 +749,7 @@ fn is_owned_by_trusted_installer(path: &Path) -> Option<bool> {
     }
 
     let result = if !owner_sid.is_null() {
-        let mut sid_str_ptr: *mut u16 = ptr::null_mut();
-        let ok = unsafe { ConvertSidToStringSidW(owner_sid, &mut sid_str_ptr) };
-        if ok != 0 && !sid_str_ptr.is_null() {
-            let mut len = 0usize;
-            unsafe {
-                while *sid_str_ptr.add(len) != 0 {
-                    len += 1;
-                }
-            }
-            let slice = unsafe { std::slice::from_raw_parts(sid_str_ptr, len) };
-            let sid_str = String::from_utf16_lossy(slice);
-            unsafe {
-                LocalFree(sid_str_ptr as _);
-            }
-            Some(sid_str.eq_ignore_ascii_case(TRUSTED_INSTALLER_SID))
-        } else {
-            None
-        }
+        Some(unsafe { EqualSid(owner_sid, ti_sid) } != 0)
     } else {
         None
     };

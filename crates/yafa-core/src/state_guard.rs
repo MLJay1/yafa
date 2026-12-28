@@ -123,13 +123,28 @@ pub fn replace_library_state(paths: &YafaPaths, state: &YafaState) -> Result<Opt
     } else {
         None
     };
-    state.save(file)?;
+    if let Err(err) = state.save(file) {
+        if let Some(backup) = &moved_to {
+            let _ = fs::rename(backup, file);
+        }
+        return Err(err);
+    }
     Ok(moved_to)
 }
 
 /// Backups are kept per library root so switching libraries never mixes them up.
 fn backup_dir(paths: &YafaPaths) -> PathBuf {
-    let key = sha256_hex(paths.root.to_string_lossy().as_bytes());
+    let mut normalized = paths.root.to_string_lossy().replace('\\', "/");
+    while normalized.ends_with('/') && normalized.len() > 1 {
+        // Preserve Windows drive roots like `C:/`.
+        if normalized.len() == 3 && normalized.as_bytes().get(1) == Some(&b':') {
+            break;
+        }
+        normalized.pop();
+    }
+    #[cfg(windows)]
+    normalized.make_ascii_lowercase();
+    let key = sha256_hex(normalized.as_bytes());
     paths.cache_dir.join("state-backups").join(&key[..16])
 }
 

@@ -53,6 +53,7 @@ pub fn scan_system_fonts<O: OsFontManager + ?Sized>(
             designer: face.designer,
             foundry: face.manufacturer,
             path: path.clone(),
+            face_index: face.face_index,
             format: face.format,
             is_variable: face.is_variable,
             axes: face.axes,

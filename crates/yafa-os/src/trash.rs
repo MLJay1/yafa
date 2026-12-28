@@ -105,6 +105,158 @@ fn move_to_trash_platform(path: &Path) -> Result<()> {
     };
 
     fn recycle_with_ifile_operation(path_str: &str) -> Result<()> {
+        use std::sync::{Arc, Mutex};
+        use windows::Win32::Foundation::E_ABORT;
+        use windows::Win32::UI::Shell::{
+            IFileOperationProgressSink, IFileOperationProgressSink_Impl,
+            TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        };
+        use windows::core::{HRESULT, PCWSTR, Ref, implement};
+
+        #[derive(Default)]
+        struct SinkState {
+            refused_permanent: bool,
+            delete_hr: Option<HRESULT>,
+        }
+
+        #[implement(IFileOperationProgressSink)]
+        struct RecycleOnlySink {
+            state: Arc<Mutex<SinkState>>,
+        }
+
+        impl IFileOperationProgressSink_Impl for RecycleOnlySink_Impl {
+            fn StartOperations(&self) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn FinishOperations(&self, _hrresult: HRESULT) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PreRenameItem(
+                &self,
+                _dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PostRenameItem(
+                &self,
+                _dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+                _hrrename: HRESULT,
+                _psinewlycreated: Ref<IShellItem>,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PreMoveItem(
+                &self,
+                _dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+                _psidestinationfolder: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PostMoveItem(
+                &self,
+                _dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+                _psidestinationfolder: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+                _hrmove: HRESULT,
+                _psinewlycreated: Ref<IShellItem>,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PreCopyItem(
+                &self,
+                _dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+                _psidestinationfolder: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PostCopyItem(
+                &self,
+                _dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+                _psidestinationfolder: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+                _hrcopy: HRESULT,
+                _psinewlycreated: Ref<IShellItem>,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PreDeleteItem(
+                &self,
+                dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+            ) -> windows::core::Result<()> {
+                // Refuse permanent deletion on volumes without a Recycle Bin (UNC/USB/disabled).
+                if (dwflags & (TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32)) == 0 {
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .refused_permanent = true;
+                    return Err(E_ABORT.into());
+                }
+                Ok(())
+            }
+            fn PostDeleteItem(
+                &self,
+                _dwflags: u32,
+                _psiitem: Ref<IShellItem>,
+                hrdelete: HRESULT,
+                _psinewlycreated: Ref<IShellItem>,
+            ) -> windows::core::Result<()> {
+                if hrdelete.is_err() {
+                    self.state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .delete_hr = Some(hrdelete);
+                }
+                Ok(())
+            }
+            fn PreNewItem(
+                &self,
+                _dwflags: u32,
+                _psidestinationfolder: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PostNewItem(
+                &self,
+                _dwflags: u32,
+                _psidestinationfolder: Ref<IShellItem>,
+                _psznewname: &PCWSTR,
+                _psztemplatename: &PCWSTR,
+                _dwfileattributes: u32,
+                _hrnew: HRESULT,
+                _psinewitem: Ref<IShellItem>,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn UpdateProgress(
+                &self,
+                _iworktotal: u32,
+                _iworksofar: u32,
+            ) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn ResetTimer(&self) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PauseTimer(&self) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn ResumeTimer(&self) -> windows::core::Result<()> {
+                Ok(())
+            }
+        }
+
         let wide_path = HSTRING::from(path_str);
         let item: IShellItem =
             unsafe { SHCreateItemFromParsingName(&wide_path, None) }.map_err(|e| {
@@ -119,6 +271,12 @@ fn move_to_trash_platform(path: &Path) -> Result<()> {
                 code: e.code().0 as u32,
             })?;
 
+        let sink_state = Arc::new(Mutex::new(SinkState::default()));
+        let sink: IFileOperationProgressSink = RecycleOnlySink {
+            state: Arc::clone(&sink_state),
+        }
+        .into();
+
         let flags = FOF_ALLOWUNDO
             | FOF_NOCONFIRMATION
             | FOF_NOERRORUI
@@ -130,11 +288,25 @@ fn move_to_trash_platform(path: &Path) -> Result<()> {
             operation: "IFileOperation::SetOperationFlags",
             code: e.code().0 as u32,
         })?;
-        unsafe { op.DeleteItem(&item, None) }.map_err(|e| OsError::Win32 {
+        unsafe { op.DeleteItem(&item, Some(&sink)) }.map_err(|e| OsError::Win32 {
             operation: "IFileOperation::DeleteItem",
             code: e.code().0 as u32,
         })?;
-        unsafe { op.PerformOperations() }.map_err(|e| OsError::Win32 {
+        let perform_res = unsafe { op.PerformOperations() };
+
+        let outcome = sink_state.lock().unwrap_or_else(|e| e.into_inner());
+        if outcome.refused_permanent {
+            return Err(OsError::Config(format!(
+                "refused to permanently delete '{path_str}' because this drive has no Recycle Bin"
+            )));
+        }
+        if let Some(hr) = outcome.delete_hr {
+            return Err(OsError::Win32 {
+                operation: "IFileOperation::PostDeleteItem",
+                code: hr.0 as u32,
+            });
+        }
+        perform_res.map_err(|e| OsError::Win32 {
             operation: "IFileOperation::PerformOperations",
             code: e.code().0 as u32,
         })?;

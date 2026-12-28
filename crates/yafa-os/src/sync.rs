@@ -134,7 +134,9 @@ pub fn sync_active_fonts(
     let mut outdated: Vec<ActivationTarget> = Vec::new();
     for (key, target) in &desired {
         match current_map.get(key) {
-            Some(_) if reactivated_from_pending.contains(key) => to_activate.push(target.clone()),
+            Some(active) if reactivated_from_pending.contains(key) || !active.is_registered => {
+                to_activate.push(target.clone());
+            }
             Some(active) if !manager.is_up_to_date(target, active) => outdated.push(target.clone()),
             Some(_) => {}
             None => to_activate.push(target.clone()),

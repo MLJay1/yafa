@@ -203,7 +203,7 @@ pub struct CacheDb {
 impl CacheDb {
     /// Opens or creates `cache.db` at `path`, rebuilding tables if schema version mismatches.
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent).map_err(|e| YafaError::io(parent, e))?;
         }
         let conn = Connection::open(path)?;
@@ -298,6 +298,7 @@ impl CacheDb {
         tx.execute_batch(
             "
             DROP TABLE IF EXISTS family_manifests;
+            DROP TABLE IF EXISTS family_custom_tags;
             DROP TABLE IF EXISTS families_fts;
             DROP TABLE IF EXISTS local_files;
             DROP TABLE IF EXISTS local_families;
@@ -983,7 +984,7 @@ impl CacheDb {
         provider: &str,
         entries: &[CatalogCacheRow],
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.savepoint()?;
         tx.execute(
             "DELETE FROM catalog_entries WHERE provider = ?1",
             [provider],

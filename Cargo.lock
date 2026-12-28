@@ -5101,6 +5101,7 @@ dependencies = [
  "url",
  "walkdir",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.101.0",
  "yafa-core",
 ]
@@ -5127,6 +5128,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tar",
  "tempfile",
  "thiserror 2.0.21",

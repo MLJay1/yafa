@@ -223,24 +223,51 @@ impl YafaState {
             custom_tags,
         } = after;
         merge_set(&mut self.favorites, &before.favorites, favorites);
-        merge_map(
-            &mut self.active,
-            &before.active,
-            active,
-            |to, old, new| match (to, old, new) {
+        // Merge per-file activations without clobbering concurrent additions/removals in `self`,
+        // including transitions between absent (inactive) and `Files(...)`.
+        let none = BTreeSet::new();
+        for slug in before.active.keys().chain(active.keys()) {
+            let old = before.active.get(slug);
+            let new = active.get(slug);
+            if old == new {
+                continue;
+            }
+            match (self.active.get_mut(slug), old, new) {
                 (
-                    ActiveSelection::Files(to_files),
+                    Some(ActiveSelection::Files(to_files)),
                     Some(ActiveSelection::Files(old_files)),
-                    ActiveSelection::Files(new_files),
+                    Some(ActiveSelection::Files(new_files)),
                 ) => {
                     merge_set(to_files, old_files, new_files);
+                    if to_files.is_empty() {
+                        self.active.remove(slug);
+                    }
                 }
-                (to, _, new) => *to = new.clone(),
-            },
-        );
-        self.active
-            .retain(|_, sel| !matches!(sel, ActiveSelection::Files(files) if files.is_empty()));
-        let none = BTreeSet::new();
+                (
+                    Some(ActiveSelection::Files(to_files)),
+                    None,
+                    Some(ActiveSelection::Files(new_files)),
+                ) => {
+                    merge_set(to_files, &none, new_files);
+                }
+                (
+                    Some(ActiveSelection::Files(to_files)),
+                    Some(ActiveSelection::Files(old_files)),
+                    None,
+                ) => {
+                    merge_set(to_files, old_files, &none);
+                    if to_files.is_empty() {
+                        self.active.remove(slug);
+                    }
+                }
+                (_, _, Some(new_sel)) => {
+                    self.active.insert(slug.clone(), new_sel.clone());
+                }
+                (_, _, None) => {
+                    self.active.remove(slug);
+                }
+            }
+        }
         merge_map(
             &mut self.collections,
             &before.collections,

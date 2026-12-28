@@ -175,6 +175,7 @@ impl OsFontManager for LinuxFontManager {
                     family_slug: family_slug.clone(),
                     filename,
                     active_path,
+                    is_registered: true,
                 });
             }
         }
@@ -184,7 +185,9 @@ impl OsFontManager for LinuxFontManager {
 
     /// Links always show the current library file; only a link to another place is outdated.
     fn is_up_to_date(&self, target: &ActivationTarget, active: &ManagedActiveFont) -> bool {
-        fs::read_link(&active.active_path).is_ok_and(|to| to == target.source_path)
+        let expected =
+            std::path::absolute(&target.source_path).unwrap_or_else(|_| target.source_path.clone());
+        fs::read_link(&active.active_path).is_ok_and(|to| to == expected)
     }
 
     fn system_font_files(&self) -> Result<Vec<(PathBuf, SystemFontOrigin)>> {

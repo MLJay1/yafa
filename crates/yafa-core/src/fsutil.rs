@@ -12,7 +12,10 @@ static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
 /// Writes `bytes` to a temporary sibling, flushes it to disk, then renames it over `path`,
 /// so an interrupted write never leaves a truncated file behind.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| YafaError::io(parent, e))?;
 
     let filename = path

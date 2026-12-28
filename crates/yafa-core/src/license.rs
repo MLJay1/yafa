@@ -192,8 +192,7 @@ impl LicenseKind {
     }
 
     fn from_spdx_id(id: &str) -> Self {
-        let id = id.split(" with ").next().unwrap_or(id).trim();
-        match id {
+        match id.trim() {
             "ofl" | "ofl-1.0" | "ofl-1.1" => Self::Ofl,
             _ if id.starts_with("ofl-1.0-") || id.starts_with("ofl-1.1-") => Self::Ofl,
             "apache" | "apache-2.0" => Self::Apache,
@@ -232,6 +231,7 @@ enum SpdxToken {
     RParen,
     And,
     Or,
+    With,
     Word(String),
 }
 
@@ -246,6 +246,7 @@ fn tokenize_spdx(expression: &str) -> Vec<SpdxToken> {
         match word.as_str() {
             "and" => tokens.push(SpdxToken::And),
             "or" => tokens.push(SpdxToken::Or),
+            "with" => tokens.push(SpdxToken::With),
             _ => tokens.push(SpdxToken::Word(word)),
         }
     };
@@ -264,6 +265,23 @@ fn tokenize_spdx(expression: &str) -> Vec<SpdxToken> {
     }
     flush(&mut current, &mut tokens);
     tokens
+}
+
+fn is_known_permissive_spdx_exception(exception: &str) -> bool {
+    matches!(
+        exception,
+        "font-exception-2.0"
+            | "gcc-exception-3.1"
+            | "llvm-exception"
+            | "classpath-exception-2.0"
+            | "u-boot-exception-2.0"
+            | "mif-exception"
+            | "bison-exception-2.2"
+            | "autoconf-exception-2.0"
+            | "autoconf-exception-3.0"
+            | "libtool-exception"
+            | "wxwindows-exception-3.1"
+    )
 }
 
 fn parse_spdx_or(tokens: &[SpdxToken], pos: &mut usize) -> Option<LicenseKind> {
@@ -298,15 +316,19 @@ fn parse_spdx_atom(tokens: &[SpdxToken], pos: &mut usize) -> Option<LicenseKind>
             Some(inner)
         }
         SpdxToken::Word(first) => {
-            let mut phrase = first.clone();
+            let mut kind = LicenseKind::from_spdx_id(first);
             *pos += 1;
-            // Handle `<id> WITH <exception>` clauses as a single atom.
-            while let Some(SpdxToken::Word(next)) = tokens.get(*pos) {
-                phrase.push(' ');
-                phrase.push_str(next);
+            if matches!(tokens.get(*pos), Some(SpdxToken::With)) {
                 *pos += 1;
+                let Some(SpdxToken::Word(exception)) = tokens.get(*pos) else {
+                    return None;
+                };
+                *pos += 1;
+                if !is_known_permissive_spdx_exception(exception) {
+                    kind = LicenseKind::Unknown;
+                }
             }
-            Some(LicenseKind::from_spdx_id(&phrase))
+            Some(kind)
         }
         _ => None,
     }
@@ -394,6 +416,12 @@ mod tests {
                 LicenseKind::Unknown,
             ),
             ("MIT OR (OFL-1.1 AND CC-BY-NC-4.0)", LicenseKind::Mit),
+            (
+                "GPL-2.0-only WITH Font-exception-2.0",
+                LicenseKind::OpenSource,
+            ),
+            ("MIT with no commercial use", LicenseKind::Unknown),
+            ("OFL-1.1 WITH LicenseRef-PersonalOnly", LicenseKind::Unknown),
             ("(OFL-1.1", LicenseKind::Unknown),
             ("", LicenseKind::Unknown),
         ] {

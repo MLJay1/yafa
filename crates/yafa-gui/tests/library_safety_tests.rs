@@ -55,6 +55,7 @@ impl OsFontManager for FakeOs {
                 family_slug: slug.clone(),
                 filename: name.clone(),
                 active_path: Path::new(slug).join(name),
+                is_registered: true,
             })
             .collect())
     }

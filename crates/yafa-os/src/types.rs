@@ -22,6 +22,8 @@ pub struct ManagedActiveFont {
     pub family_slug: String,
     pub filename: String,
     pub active_path: PathBuf,
+    /// Whether the OS registry / activation table currently references this file.
+    pub is_registered: bool,
 }
 
 /// A single font the OS could not activate, deactivate or update.
@@ -101,6 +103,7 @@ pub struct SystemFontEntry {
     pub designer: Option<String>,
     pub foundry: Option<String>,
     pub path: PathBuf,
+    pub face_index: u32,
     pub format: FontFormat,
     pub is_variable: bool,
     pub axes: Vec<AxisInfo>,
