@@ -7,10 +7,11 @@ use yafa_core::{
     NerdFontVariant, YafaPaths, YafaState,
 };
 use yafa_sources::{
-    BoxFuture, FontProvider, FontSourceOffer, FontSquirrelProvider, FontshareProvider,
-    GoogleFontsProvider, HttpClient, HttpRequestHeaders, HttpResponse, IndieFoundriesProvider,
-    InstallRequest, ProviderKind, ProviderSyncStatus, Result, SyncOptions, install_offer,
-    load_merged_catalog, sync_all_providers, sync_provider,
+    BoxFuture, CatalogEntry, FontLibraryProvider, FontProvider, FontSourceOffer,
+    FontSquirrelProvider, FontshareProvider, GoogleFontsProvider, HttpClient, HttpRequestHeaders,
+    HttpResponse, IndieFoundriesProvider, InstallRequest, PreviewCache, ProviderFetchResult,
+    ProviderKind, ProviderSyncStatus, Result, SyncOptions, install_offer, load_merged_catalog,
+    sync_all_providers, sync_provider,
 };
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -275,7 +276,7 @@ async fn syncs_all_providers_and_handles_ttl_and_304() {
     let gf = GoogleFontsProvider::with_urls(gf_meta_url, gf_csv_url);
     let fs_prov = FontshareProvider::with_url(fs_url);
     let sq = FontSquirrelProvider::with_url(sq_url);
-    let indie = IndieFoundriesProvider::new();
+    let indie = IndieFoundriesProvider::bundled();
 
     let providers: Vec<&dyn FontProvider> = vec![&gf, &fs_prov, &sq, &indie];
     let mut db = CacheDb::open_in_memory().unwrap();
@@ -1144,4 +1145,164 @@ async fn copies_meant_for_websites_are_left_out() {
         .unwrap();
     assert_eq!(report.installed_files.len(), 1);
     assert!(library_files(&paths, "sporting").contains(&"Sporting-Bold.ttf".to_string()));
+}
+
+async fn fetch(provider: &dyn FontProvider, http: &MockHttp) -> Vec<CatalogEntry> {
+    let headers = HttpRequestHeaders::default();
+    match provider.fetch_catalog(http, &headers).await.unwrap() {
+        ProviderFetchResult::Updated { entries, .. } => entries,
+        ProviderFetchResult::NotModified => panic!("nothing was cached"),
+    }
+}
+
+#[tokio::test]
+async fn font_library_lists_all_pages_and_previews_the_regular_style() {
+    let http = MockHttp::default();
+    let page = |number: usize, families: &str| {
+        let url = format!("https://fl.test/api/catalogue?page={number}&limit=60&order=name");
+        let body = format!(r#"{{"page":{number},"total":61,"families":[{families}]}}"#);
+        http.insert(&url, ok(body));
+    };
+    page(
+        1,
+        r#"{"family_name":"Old Standard Plus","project_name":"old-standard-plus",
+            "category":"Serif","license":"OFL (SIL Open Font License)",
+            "license_url":"http://scripts.sil.org/OFL","font_count":3,
+            "created_at":"2026-12-26T13:15:56.346Z",
+            "designer":"Alexey Kryukov <someone@example.org>"},
+           {"family_name":"Odd","project_name":"../odd","license":"CC-0"}"#,
+    );
+    page(
+        2,
+        r#"{"family_name":"Arrows","project_name":"arrows","category":"Dingbat",
+            "license":"Freeware","license_url":"","font_count":1,"designer":null}"#,
+    );
+
+    let entries = fetch(&FontLibraryProvider::with_url("https://fl.test"), &http).await;
+    let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Old Standard Plus", "Arrows"]);
+    let [serif, arrows] = &entries[..] else {
+        unreachable!()
+    };
+    assert_eq!(serif.provider, ProviderKind::FontLibrary);
+    assert_eq!(serif.license, LicenseKind::Ofl);
+    assert_eq!(serif.designer.as_deref(), Some("Alexey Kryukov"));
+    assert_eq!(serif.date_added.as_deref(), Some("2026-12-26"));
+    assert_eq!(serif.styles.len(), 3);
+    assert_eq!(
+        serif.download_url.as_deref(),
+        Some("https://fl.test/api/catalogue/old-standard-plus/download")
+    );
+    assert_eq!(arrows.license, LicenseKind::Unknown);
+    assert_eq!(arrows.license_url, None);
+    assert!(arrows.scripts.is_empty());
+
+    // Its stylesheet starts with other styles and has addresses without the site.
+    http.insert(
+        "https://fl.test/face/old-standard-plus",
+        ok(r#"
+@font-face { font-family: "Old"; font-style: normal; font-weight: bold;
+  src: url("/assets/bold.otf") format("opentype"); }
+@font-face { font-family: "Old"; font-style: italic; font-weight: normal;
+  src: url("/assets/italic.otf") format("opentype"); }
+@font-face { font-family: "Old"; font-style: normal; font-weight: normal;
+  src: url("/assets/regular.otf") format("opentype"); }"#),
+    );
+    let font = minimal_ttf("Old Standard Plus", "Regular");
+    http.insert("https://fl.test/assets/regular.otf", ok(font.clone()));
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cache = PreviewCache::from_mb(tmp.path().to_path_buf(), 1);
+    let preview = cache
+        .get_or_fetch_preview(serif.preview_font_url.as_deref().unwrap(), &http)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(preview).unwrap(), font);
+}
+
+#[tokio::test]
+async fn the_bundled_foundry_catalog_is_complete_and_used_offline() {
+    let http = MockHttp::default();
+    // Nothing answers at the address of the latest version.
+    let entries = fetch(&IndieFoundriesProvider::new(), &http).await;
+    assert_eq!(http.calls().len(), 1);
+    assert!(entries.len() >= 80, "{}", entries.len());
+
+    let mut slugs = BTreeSet::new();
+    for entry in &entries {
+        let name = &entry.name;
+        assert!(slugs.insert(&entry.slug), "{name} is there twice");
+        assert!(entry.license.is_commercial_safe(), "{name}");
+        assert!(entry.tags.len() >= 2, "{name}: {:?}", entry.tags);
+        assert!(!entry.scripts.is_empty(), "{name}");
+        assert!(entry.preview_font_url.is_some(), "{name}");
+        let folder = entry.download_url.as_deref().unwrap();
+        assert!(folder.starts_with("https://") && folder.ends_with('/'));
+        assert!(entry.license_url.as_deref().unwrap().starts_with(folder));
+        assert!(!entry.styles.is_empty(), "{name}");
+        for style in &entry.styles {
+            assert!(style.download_url.as_deref().unwrap().starts_with(folder));
+        }
+        assert_eq!(entry.is_variable, !entry.axes.is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn foundry_fonts_are_installed_file_by_file_with_their_license() {
+    let folder = "https://cdn.test/gh/someone/sample@1234/";
+    let catalog = format!(
+        r#"[{{"name":"Sample","foundry":"Someone","license":"ofl","homepage":"https://someone.test",
+              "tags":["serif"],"scripts":["latin"],"base":"{folder}","license_file":"OFL.txt",
+              "axes":[{{"tag":"wght","min_value":100,"default_value":400,"max_value":900}}],
+              "styles":[
+                {{"name":"Regular","weight":400,"style":"normal","file":"ttf/Sample-Regular.ttf"}},
+                {{"name":"Bold","weight":700,"style":"normal","file":"ttf/Sample-Bold.ttf"}},
+                {{"name":"Variable","weight":400,"style":"normal","variable":true,
+                  "file":"variable/Sample%5Bwght%5D.ttf"}}]}},
+            {{"name":"Unsafe","foundry":"Someone","license":"ofl","homepage":"","tags":[],
+              "scripts":[],"base":"http://cdn.test/","styles":[]}}]"#
+    );
+    let http = MockHttp::default();
+    http.insert("https://catalog.test", ok(catalog));
+    let font = |name| ok(minimal_ttf("Sample", name));
+    http.insert(&format!("{folder}ttf/Sample-Regular.ttf"), font("Regular"));
+    http.insert(&format!("{folder}ttf/Sample-Bold.ttf"), font("Bold"));
+    http.insert(
+        &format!("{folder}variable/Sample%5Bwght%5D.ttf"),
+        font("Variable"),
+    );
+    http.insert(&format!("{folder}OFL.txt"), ok("SIL Open Font License"));
+
+    let provider = IndieFoundriesProvider::with_url("https://catalog.test");
+    let entries = fetch(&provider, &http).await;
+    assert_eq!(entries.len(), 1);
+    let offer = FontSourceOffer::from(&entries[0]);
+    assert!(offer.is_variable);
+    assert_eq!(
+        offer.preview_font_url.as_deref(),
+        Some(format!("{folder}ttf/Sample-Regular.ttf").as_str())
+    );
+
+    for (preference, expected) in [
+        (
+            FormatPreference::VariablePreferred,
+            vec!["Sample[wght].ttf"],
+        ),
+        (
+            FormatPreference::StaticPreferred,
+            vec!["Sample-Bold.ttf", "Sample-Regular.ttf"],
+        ),
+    ] {
+        let (_tmp, paths, db) = test_library();
+        let request = InstallRequest {
+            format_preference: preference,
+            ..request(&offer, "sample", "Sample")
+        };
+        install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+            .await
+            .unwrap();
+        let files = library_files(&paths, "sample");
+        let fonts: Vec<_> = files.iter().filter(|f| f.ends_with(".ttf")).collect();
+        assert_eq!(fonts, expected.iter().collect::<Vec<_>>());
+        assert!(files.iter().any(|f| f == "LICENSE.txt"), "{files:?}");
+    }
 }

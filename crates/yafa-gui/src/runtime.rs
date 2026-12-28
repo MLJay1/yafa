@@ -23,11 +23,12 @@ use yafa_os::{
 };
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
 use yafa_sources::{
-    ALL_PROVIDERS, DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle, FontProvider,
-    FontSourceOffer, FontSquirrelProvider, FontshareProvider, FontsourceProvider,
-    GoogleFontsProvider, HttpRequestHeaders, IndieFoundriesProvider, InstallRequest,
-    NerdFontsProvider, PreviewCache, ReqwestHttpClient, commit_provider_fetch_result,
-    download_offer_bundle, ingest_downloaded_bundle, load_merged_catalog,
+    ALL_PROVIDERS, DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle,
+    FontLibraryProvider, FontProvider, FontSourceOffer, FontSquirrelProvider, FontshareProvider,
+    FontsourceProvider, GoogleFontsProvider, HttpRequestHeaders, IndieFoundriesProvider,
+    InstallRequest, NerdFontsProvider, PreviewCache, ReqwestHttpClient,
+    commit_provider_fetch_result, download_offer_bundle, ingest_downloaded_bundle,
+    load_merged_catalog,
 };
 
 use crate::dialogs::RENAME_INPUT_ID;
@@ -1764,6 +1765,7 @@ fn all_providers() -> Vec<Arc<dyn FontProvider>> {
         Arc::new(FontsourceProvider::new()),
         Arc::new(NerdFontsProvider::new()),
         Arc::new(FontSquirrelProvider::new()),
+        Arc::new(FontLibraryProvider::new()),
         Arc::new(IndieFoundriesProvider::new()),
     ]
 }

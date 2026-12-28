@@ -875,6 +875,20 @@ impl DrawerState {
         }
     }
 
+    /// The offer that shows what `offer` looks like: another one, if it has no preview itself.
+    pub(super) fn previewed_offer<'a>(&'a self, offer: &'a FontSourceOffer) -> &'a FontSourceOffer {
+        std::iter::once(offer)
+            .chain(&self.offers)
+            .find(|offer| offer.preview_font_url.is_some())
+            .unwrap_or(offer)
+    }
+
+    /// Lets the user pick from the styles `offer` has.
+    pub(super) fn offer_styles(&mut self, offer: &FontSourceOffer) {
+        self.styles = online_style_options(self.previewed_offer(offer));
+        self.selected_style_idx = default_style_index(&self.styles);
+    }
+
     pub fn selected_offer(&self) -> Option<&FontSourceOffer> {
         self.offers.get(self.selected_source_idx)
     }

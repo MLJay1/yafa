@@ -77,7 +77,8 @@ impl DownloadedBundle {
 
 /// Downloads everything `request` needs, reporting to `progress` along the way.
 ///
-/// Handles Google Fonts download lists, Fontsource font details, archives and single fonts.
+/// Handles Google Fonts download lists, Fontsource font details, folders, archives and single
+/// fonts.
 /// Fails if any file is missing, so an install is never silently incomplete.
 pub async fn download_offer_bundle(
     request: &InstallRequest<'_>,
@@ -96,6 +97,11 @@ pub async fn download_offer_bundle(
     }
     if url.contains("api.fontsource.org/v1/fonts/") {
         return download_fontsource_files(url, http, progress).await;
+    }
+
+    // A folder: every style names its own file.
+    if url.ends_with('/') {
+        return download_style_files(request, url, http, progress).await;
     }
 
     let mut bundle = DownloadedBundle::new(BundleKind::Zip)?;
@@ -426,6 +432,65 @@ async fn download_fontsource_files(
         }
     }
     download_files(fonts, http, progress).await
+}
+
+/// Downloads the files of an offer in the folder `folder`, and its license.
+async fn download_style_files(
+    request: &InstallRequest<'_>,
+    folder: &str,
+    http: &dyn HttpClient,
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> Result<DownloadedBundle> {
+    let offer = request.offer;
+    let (variable, fixed): (Vec<_>, Vec<_>) = offer.styles.iter().partition(|s| s.is_variable);
+    let prefers_fixed = request.format_preference == FormatPreference::StaticPreferred;
+    let selected = if variable.is_empty() || (prefers_fixed && !fixed.is_empty()) {
+        fixed
+    } else {
+        variable
+    };
+    let fonts = selected
+        .into_iter()
+        .filter_map(|style| {
+            let url = style.download_url.as_deref()?;
+            Some(FontFile {
+                name: safe_leaf_filename(&percent_decode(url.strip_prefix(folder)?)),
+                url: url.to_string(),
+                may_be_missing: false,
+            })
+        })
+        .collect();
+
+    let bundle = download_files(fonts, http, progress).await?;
+    if let Some(url) = offer
+        .license_url
+        .as_deref()
+        .filter(|url| url.starts_with(folder))
+    {
+        let license = http
+            .get(url, &HttpRequestHeaders::default())
+            .await?
+            .require_ok(url)?;
+        let path = bundle.files_dir().join("LICENSE.txt");
+        fs::write(&path, license.body).map_err(|e| SourceError::io(&path, e))?;
+    }
+    Ok(bundle)
+}
+
+/// Turns `%20` in a web address back into a space, and so on.
+fn percent_decode(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let escaped = tail
+            .get(..2)
+            .filter(|_| *first == b'%')
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        bytes.push(escaped.unwrap_or(*first));
+        rest = if escaped.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Web address of one Fontsource font file.

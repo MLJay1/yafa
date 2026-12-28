@@ -6,7 +6,7 @@
 
 <p align="center">
   Yet Another Font App: a fast font manager for designers, for Windows and Linux.<br>
-  Browse free fonts from six sources, try them with your own text, and install them with one click.
+  Browse free fonts from seven sources, try them with your own text, and install them with one click.
 </p>
 
 <p align="center">
@@ -56,10 +56,11 @@
 | [Fontshare](https://www.fontshare.com) | Free fonts by the Indian Type Foundry |
 | [Fontsource](https://fontsource.org) | Open-source fonts that are not on Google Fonts |
 | [Nerd Fonts](https://www.nerdfonts.com) | Coding fonts with extra icons |
-| Indie Open Foundries | A selection from [Velvetyne](https://velvetyne.fr), [The League of Moveable Type](https://www.theleagueofmoveabletype.com) and [Uncut.wtf](https://uncut.wtf) |
+| Indie Open Foundries | Over 90 hand-picked fonts from [Velvetyne](https://velvetyne.fr), [Collletttivo](https://www.collletttivo.it), [The League of Moveable Type](https://www.theleagueofmoveabletype.com), GitHub projects and more |
 | [Font Squirrel](https://www.fontsquirrel.com) | Fonts that are free for commercial use |
+| [Font Library](https://fontlibrary.org) | Free fonts, published by the designers themselves |
 
-A font offered by several sources appears once, and you can choose where it comes from. Each source can be switched off in the settings.
+A font offered by several sources appears once. Yafa suggests the source with the most complete files, and you can choose another. Each source can be switched off in the settings.
 
 Yafa is not affiliated with these sources. The fonts belong to their authors and come with their own licenses. The commercial filter relies on what the sources say, so read a font's license before you use it in your work.
 

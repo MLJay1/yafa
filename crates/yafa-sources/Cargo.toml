@@ -20,4 +20,5 @@ yafa-core.workspace = true
 
 [dev-dependencies]
 lzma-rust2 = { workspace = true, features = ["encoder"] }
+toml.workspace = true
 zip.workspace = true

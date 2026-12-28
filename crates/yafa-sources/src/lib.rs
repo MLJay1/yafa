@@ -24,13 +24,13 @@ pub use install::{
 pub use model::{
     ALL_PROVIDERS, CatalogEntry, CatalogFilter, CatalogStyle, FontSourceOffer, LocalStatus,
     MergedCatalogFamily, ProviderInfo, ProviderKind, ProviderTagSupport, canonicalize_tags,
-    provider_info, source_priority,
+    provider_info,
 };
 pub use preview_cache::{CacheStats, PreviewCache};
 pub use provider::{FontProvider, ProviderFetchResult};
 pub use providers::{
-    FontSquirrelProvider, FontshareProvider, FontsourceProvider, GoogleFontsProvider,
-    IndieFoundriesProvider, NerdFontsProvider,
+    FontLibraryProvider, FontSquirrelProvider, FontshareProvider, FontsourceProvider,
+    GoogleFontsProvider, IndieFoundriesProvider, NerdFontsProvider,
 };
 pub use sync::{
     DEFAULT_CATALOG_TTL_SECS, ProviderSyncOutcome, ProviderSyncStatus, SyncOptions,

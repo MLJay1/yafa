@@ -12,6 +12,10 @@ use crate::providers::parse_items;
 pub const DEFAULT_FONT_SQUIRREL_API_URL: &str = "https://www.fontsquirrel.com/api/fontlist/all";
 
 /// Client-side Font Squirrel public JSON API provider.
+///
+/// The website sorts fonts by mood as well, but the API doesn't say so (checked in December 2026):
+/// lists and family details have only one of 17 categories, `/api/taglist` answers with nothing
+/// but "test", and `/api/fontlist/<tag>` is empty for every tag.
 #[derive(Debug, Clone)]
 pub struct FontSquirrelProvider {
     api_url: String,

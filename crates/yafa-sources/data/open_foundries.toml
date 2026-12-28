@@ -1,0 +1,962 @@
+# Repositories behind the "Indie Open Foundries" source.
+#
+# After a change here, or to pick up new versions of the fonts, run
+#   cargo run -p yafa-sources --example update_open_foundries
+# It reads the fonts themselves and writes `open_foundries.json`.
+#
+# [[repo]]
+#   url       repository on github.com or gitlab.com
+#   foundry   who publishes the fonts
+#   license   license file in the repository
+# [[repo.font]]
+#   dirs      folders with the desktop fonts, "" for the top one
+#   only      only files whose names start like this
+#   skip      leave out files with one of these in their names
+#   name      name of the font, if the files disagree with each other or say it oddly
+#   designer  designer, if the files don't say or say it oddly
+#   page      website of the font, if not the repository
+#   added     day it came out or was added to uncut.wtf
+#   tags      see `canonicalize_tags` in `src/model.rs`
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/anthony"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["serif", "display", "experimental"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/backout"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["sans-serif", "display", "wide", "loud"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/basteleur"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/ttf"]
+added = "2022-06-22"
+tags = ["serif", "display", "vintage", "soft", "medieval"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/cantique"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["sans-serif", "display", "experimental", "medieval"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/compagnon"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+added = "2021-04-17"
+tags = ["monospace", "typewriter", "vintage"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/Facade-font"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/Static/TTF", "fonts/Variable"]
+tags = ["sans-serif", "display", "condensed", "vintage"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/feroniapi"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/otf"]
+tags = ["serif", "display", "experimental", "calligraphic"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/flor-des-ruina"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Flor de Ruina"
+dirs = ["fonts/ttf"]
+tags = ["display", "decorative", "experimental", "art-nouveau"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/fungal"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/_variable"]
+tags = ["serif", "display", "experimental", "organic"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/grotesk"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+designer = "Frank Adebiaye"
+dirs = ["fonts/_ttf", "fonts/_variable"]
+tags = ["sans-serif", "grotesque", "display", "quirky"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/Gulax"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/otf"]
+added = "2021-04-11"
+tags = ["display", "experimental", "playful", "retro"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/Happy-Times-at-the-IKOB"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Happy Times at the IKOB"
+dirs = ["fonts/otf"]
+added = "2021-04-27"
+tags = ["serif", "transitional", "editorial", "quirky"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/imago-mundi-mei"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+designer = "Velvetyne"
+dirs = ["fonts"]
+tags = ["symbols", "decorative"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/interlope"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["font/ttf"]
+tags = ["display", "experimental", "futuristic"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/jgs"
+foundry = "Velvetyne"
+license = "LICENSE"
+
+[[repo.font]]
+name = "jgs"
+designer = "Adel Faure"
+dirs = ["fonts"]
+tags = ["monospace", "pixel", "retro", "artistic"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/kaerukaeru"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["display", "playful", "experimental"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/letters"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["display", "decorative", "experimental"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/lineal"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/Static/TTF", "fonts/Variable"]
+tags = ["sans-serif", "humanist", "elegant", "modern"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/Mess"
+foundry = "Velvetyne"
+license = "licence.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["display", "experimental", "distressed"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/murmure"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+added = "2021-05-06"
+tags = ["sans-serif", "display", "condensed", "elegant", "editorial"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/ouroboros"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+added = "2021-04-13"
+tags = ["display", "experimental", "decorative"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/sligoil"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+designer = "Ariel Martín Pérez"
+dirs = ["fonts/ttf", "fonts/variable"]
+added = "2022-05-20"
+tags = ["monospace", "coding", "modern"]
+
+[[repo]]
+url = "https://gitlab.com/velvetyne/vg5000"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["pixel", "retro", "futuristic", "display"]
+
+[[repo]]
+url = "https://github.com/velvetyne/BluuNext"
+foundry = "Velvetyne"
+license = "OFL_BluuNext.txt"
+
+[[repo.font]]
+name = "Bluu Next"
+dirs = ["Fonts"]
+tags = ["serif", "display", "editorial", "angular"]
+
+[[repo]]
+url = "https://github.com/velvetyne/Boeticher"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/Boeticher_Desktop_OTF"]
+tags = ["display", "geometric", "experimental"]
+
+[[repo]]
+url = "https://github.com/velvetyne/Commune-Nuit-Debout"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Commune Nuit Debout"
+dirs = ["fonts"]
+tags = ["sans-serif", "display", "stencil", "loud"]
+
+[[repo]]
+url = "https://github.com/velvetyne/courrrier"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["monospace", "typewriter", "quirky"]
+
+[[repo]]
+url = "https://github.com/velvetyne/Daubenton"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["serif", "display", "vintage"]
+
+[[repo]]
+url = "https://github.com/velvetyne/Format_1452"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Format 1452"
+designer = "Frank Adebiaye"
+dirs = ["fonts/format_1452_Desktop_OTF"]
+added = "2021-05-06"
+tags = ["sans-serif", "geometric", "technical", "retro"]
+
+[[repo]]
+url = "https://github.com/velvetyne/Mourier"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+tags = ["display", "geometric", "experimental"]
+
+[[repo]]
+url = "https://github.com/velvetyne/saintjean"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/saintjean_Desktop_OTF"]
+tags = ["serif", "display", "quirky"]
+
+[[repo]]
+url = "https://github.com/velvetyne/Sporting-Grotesque"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+designer = "Lucas Le Bihan"
+dirs = ["fonts"]
+tags = ["sans-serif", "grotesque", "wide", "modern"]
+
+[[repo]]
+url = "https://github.com/velvetyne/Trickster"
+foundry = "Velvetyne"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+added = "2021-04-11"
+tags = ["serif", "display", "quirky", "medieval"]
+
+[[repo]]
+url = "https://github.com/collletttivo/apfel-grotezk"
+foundry = "Collletttivo"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+page = "https://www.collletttivo.it/typefaces/apfel-grotezk"
+added = "2021-04-11"
+tags = ["sans-serif", "grotesque", "modern", "friendly"]
+
+[[repo]]
+url = "https://github.com/collletttivo/aujournuit"
+foundry = "Collletttivo"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+page = "https://www.collletttivo.it/typefaces/aujournuit"
+tags = ["sans-serif", "display", "wide", "experimental"]
+
+[[repo]]
+url = "https://github.com/collletttivo/mazius-display"
+foundry = "Collletttivo"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+page = "https://www.collletttivo.it/typefaces/mazius-display"
+tags = ["serif", "display", "elegant", "editorial"]
+
+[[repo]]
+url = "https://github.com/collletttivo/necto-mono"
+foundry = "Collletttivo"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+page = "https://www.collletttivo.it/typefaces/necto-mono"
+added = "2023-04-03"
+tags = ["monospace", "coding", "minimal"]
+
+[[repo]]
+url = "https://github.com/collletttivo/ortica"
+foundry = "Collletttivo"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Ortica"
+dirs = ["fonts"]
+page = "https://www.collletttivo.it/typefaces/ortica"
+added = "2021-04-15"
+tags = ["serif", "display", "elegant", "calligraphic"]
+
+[[repo]]
+url = "https://github.com/collletttivo/ribes"
+foundry = "Collletttivo"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+page = "https://www.collletttivo.it/typefaces/ribes"
+added = "2021-04-28"
+tags = ["sans-serif", "display", "quirky"]
+
+[[repo]]
+url = "https://github.com/collletttivo/sprat"
+foundry = "Collletttivo"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+page = "https://www.collletttivo.it/typefaces/sprat"
+added = "2021-04-28"
+tags = ["serif", "display", "vintage", "editorial"]
+
+[[repo]]
+url = "https://github.com/theleagueof/blackout"
+foundry = "The League of Moveable Type"
+license = "Open Font License.markdown"
+
+[[repo.font]]
+name = "Blackout"
+dirs = [""]
+skip = ["2 AM"]
+page = "https://www.theleagueofmoveabletype.com/blackout"
+tags = ["sans-serif", "display", "stencil", "loud"]
+
+[[repo]]
+url = "https://github.com/theleagueof/chunk"
+foundry = "The League of Moveable Type"
+license = "Open Font License.markdown"
+
+[[repo.font]]
+dirs = [""]
+only = "ChunkFive"
+page = "https://www.theleagueofmoveabletype.com/chunk"
+tags = ["slab-serif", "display", "vintage", "loud"]
+
+[[repo]]
+url = "https://github.com/theleagueof/fanwood"
+foundry = "The League of Moveable Type"
+license = "Open Font License.markdown"
+
+[[repo.font]]
+designer = "Barry Schwartz"
+dirs = [""]
+skip = ["Text"]
+page = "https://www.theleagueofmoveabletype.com/fanwood"
+tags = ["serif", "old-style", "book", "editorial"]
+
+[[repo]]
+url = "https://github.com/theleagueof/junction"
+foundry = "The League of Moveable Type"
+license = "Open Font License.markdown"
+
+[[repo.font]]
+dirs = [""]
+page = "https://www.theleagueofmoveabletype.com/junction"
+tags = ["sans-serif", "humanist", "friendly"]
+
+[[repo]]
+url = "https://github.com/theleagueof/league-script-number-one"
+foundry = "The League of Moveable Type"
+license = "Open Font License.markdown"
+
+[[repo.font]]
+name = "League Script"
+designer = "Haley Fiege"
+dirs = [""]
+page = "https://www.theleagueofmoveabletype.com/league-script"
+tags = ["script", "handwriting", "elegant", "feminine"]
+
+[[repo]]
+url = "https://github.com/theleagueof/league-spartan"
+foundry = "The League of Moveable Type"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/ttf", "fonts/variable"]
+page = "https://www.theleagueofmoveabletype.com/league-spartan"
+added = "2020-01-15"
+tags = ["sans-serif", "geometric", "display", "modern"]
+
+[[repo]]
+url = "https://github.com/theleagueof/ostrich-sans"
+foundry = "The League of Moveable Type"
+license = "Open Font License.markdown"
+
+[[repo.font]]
+name = "Ostrich Sans"
+dirs = [""]
+page = "https://www.theleagueofmoveabletype.com/ostrich-sans"
+tags = ["sans-serif", "display", "condensed", "vintage"]
+
+[[repo]]
+url = "https://github.com/indestructible-type/Cooper"
+foundry = "indestructible type*"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/ttf", "fonts/variable"]
+tags = ["serif", "display", "soft", "vintage", "warm"]
+
+[[repo]]
+url = "https://github.com/indestructible-type/Drafting"
+foundry = "indestructible type*"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/ttf", "fonts/variable"]
+only = "DraftingMono"
+skip = ["SC"]
+tags = ["monospace", "typewriter", "coding", "vintage"]
+
+[[repo]]
+url = "https://github.com/indestructible-type/Jones"
+foundry = "indestructible type*"
+license = "LICENSE.md"
+
+[[repo.font]]
+designer = "Owen Earl"
+dirs = ["Finished/Light", "Finished/Book", "Finished/Medium", "Finished/Bold", "Finished/Black"]
+tags = ["sans-serif", "geometric", "warm", "friendly"]
+
+[[repo]]
+url = "https://github.com/indestructible-type/MFEK-Sans"
+foundry = "indestructible type*"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/variable"]
+tags = ["sans-serif", "rounded", "variable", "technical"]
+
+[[repo]]
+url = "https://github.com/noirblancrouge/LilGrotesk"
+foundry = "NoirBlancRouge"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/ttf", "fonts/variable"]
+added = "2021-04-11"
+tags = ["sans-serif", "grotesque", "quirky", "friendly"]
+
+[[repo]]
+url = "https://github.com/noirblancrouge/Panamera"
+foundry = "NoirBlancRouge"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/ttf", "fonts/variable"]
+added = "2021-04-11"
+tags = ["sans-serif", "display", "elegant", "art-deco"]
+
+[[repo]]
+url = "https://github.com/evilmartians/grotesk"
+foundry = "Evil Martians"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/variable"]
+page = "https://evilmartians.com/products/martian-grotesk"
+tags = ["sans-serif", "grotesque", "ui", "modern"]
+
+[[repo]]
+url = "https://github.com/RandomMaerks/Overused-Grotesk"
+foundry = "RandomMaerks"
+license = "LICENSE.txt"
+
+[[repo.font]]
+dirs = ["fonts/ttf", "fonts/variable"]
+added = "2023-08-17"
+tags = ["sans-serif", "neo-grotesque", "minimal", "ui"]
+
+[[repo]]
+url = "https://github.com/WCYS-Co/Hauora-Sans"
+foundry = "WCYS & Co"
+license = "OFL.txt"
+
+[[repo.font]]
+name = "Hauora Sans"
+dirs = ["fonts/ttf", "fonts/variable"]
+added = "2021-04-25"
+tags = ["sans-serif", "geometric", "friendly", "ui"]
+
+[[repo]]
+url = "https://github.com/ivodolenc/aspekta"
+foundry = "Ivo Dolenc"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Aspekta"
+dirs = ["packages/fonts/ttf", "packages/fonts/variable"]
+added = "2022-08-26"
+tags = ["sans-serif", "neo-grotesque", "modern", "ui"]
+
+[[repo]]
+url = "https://github.com/kaspernordkvist/uncut_sans"
+foundry = "Uncut.wtf"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Uncut Sans"
+designer = "Kasper Nordkvist"
+dirs = ["Static", "Variable"]
+page = "https://uncut.wtf/sans-serif/uncut-sans/"
+added = "2022-01-12"
+tags = ["sans-serif", "neo-grotesque", "modern"]
+
+[[repo]]
+url = "https://github.com/kaspernordkvist/uncut_plan8"
+foundry = "Uncut.wtf"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Uncut Plan8"
+designer = "Kasper Nordkvist"
+dirs = ["Static", "Variable"]
+added = "2023-12-12"
+tags = ["display", "futuristic", "retro"]
+
+[[repo]]
+url = "https://github.com/Corne2Plum3/Giphurs"
+foundry = "Corne2Plum3"
+license = "OFL.txt"
+
+[[repo.font]]
+name = "Giphurs"
+dirs = ["fonts/ttf", "fonts/variable"]
+skip = ["SC"]
+added = "2023-05-16"
+tags = ["sans-serif", "geometric", "rounded", "friendly"]
+
+[[repo]]
+url = "https://github.com/anewtypeofinterference/Optician-Sans"
+foundry = "ANTI Hamar"
+license = "LICENSE.md"
+
+[[repo.font]]
+dirs = ["OpenType-TT"]
+page = "https://optician-sans.com/"
+added = "2021-04-25"
+tags = ["sans-serif", "display", "geometric", "technical"]
+
+[[repo]]
+url = "https://github.com/antijingoist/opendyslexic"
+foundry = "OpenDyslexic"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["compiled"]
+only = "OpenDyslexic-"
+skip = ["Bold-Italic"]
+page = "https://opendyslexic.org/"
+tags = ["sans-serif", "legible", "accessible", "friendly"]
+
+[[repo]]
+url = "https://github.com/blobject/agave"
+foundry = "Type Agaric"
+license = "LICENSE"
+
+[[repo.font]]
+dirs = ["dist"]
+skip = ["parenbulged", "zeroslashed"]
+tags = ["monospace", "coding", "rounded"]
+
+[[repo]]
+url = "https://github.com/madmalik/mononoki"
+foundry = "Matthias Tellen"
+license = "LICENSE"
+
+[[repo.font]]
+dirs = ["export"]
+tags = ["monospace", "coding", "modern"]
+
+[[repo]]
+url = "https://github.com/source-foundry/Hack"
+foundry = "Source Foundry"
+license = "LICENSE.md"
+
+[[repo.font]]
+dirs = ["build/ttf"]
+page = "https://sourcefoundry.org/hack/"
+tags = ["monospace", "coding", "legible"]
+
+[[repo]]
+url = "https://github.com/rektdeckard/departure-mono"
+foundry = "Helena Zhang"
+license = "LICENSE"
+
+[[repo.font]]
+dirs = ["public/assets"]
+only = "DepartureMono-Regular"
+page = "https://departuremono.com/"
+tags = ["monospace", "pixel", "retro", "coding"]
+
+[[repo]]
+url = "https://github.com/sun-typeface/SUIT"
+foundry = "SUNN YOUN"
+license = "LICENSE"
+
+[[repo.font]]
+name = "SUIT"
+designer = "SUNN YOUN"
+dirs = ["fonts/static/ttf", "fonts/variable/ttf"]
+tags = ["sans-serif", "geometric", "ui", "minimal"]
+
+[[repo]]
+url = "https://github.com/eliheuer/micro-grotesk"
+foundry = "Eli Heuer"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts"]
+added = "2021-04-19"
+tags = ["sans-serif", "grotesque", "display"]
+
+[[repo]]
+url = "https://github.com/hckiang/font-new-heterodox-mono"
+foundry = "Hao Chi Kiang"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = [""]
+skip = ["MonoA"]
+added = "2023-09-14"
+tags = ["monospace", "coding", "quirky"]
+
+[[repo]]
+url = "https://github.com/violetoffice/violet_sans"
+foundry = "Violet Office"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/TTF"]
+added = "2021-04-11"
+tags = ["sans-serif", "modern", "friendly"]
+
+[[repo]]
+url = "https://github.com/weiweihuanghuang/Prodigy-Sans"
+foundry = "Wei Huang"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/desktop"]
+added = "2021-04-25"
+tags = ["sans-serif", "grotesque", "vintage"]
+
+[[repo]]
+url = "https://github.com/dennisgrauel/Rag"
+foundry = "Dennis Grauel"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["fonts/otf"]
+added = "2023-07-21"
+tags = ["serif", "editorial", "newspapers"]
+
+[[repo]]
+url = "https://github.com/dennisgrauel/Frick"
+foundry = "Dennis Grauel"
+license = "OFL.txt"
+
+[[repo.font]]
+name = "Frick"
+dirs = ["fonts/otf"]
+added = "2023-07-21"
+tags = ["sans-serif", "display", "quirky"]
+
+[[repo]]
+url = "https://github.com/dennisgrauel/The-Sunday-Paper-fonts"
+foundry = "Dennis Grauel"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["Sunday Masthead/fonts/otf"]
+tags = ["blackletter", "display", "newspapers"]
+
+[[repo.font]]
+dirs = ["Sunday Protest Marker/fonts/otf"]
+tags = ["handwriting", "marker", "display"]
+
+[[repo.font]]
+dirs = ["Sunday Collaborative Alphabet/fonts/otf"]
+tags = ["display", "experimental", "handdrawn"]
+
+[[repo]]
+url = "https://github.com/Interstices-/GapSans"
+foundry = "Interstices"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Gap Sans"
+dirs = ["fonts"]
+added = "2024-06-06"
+tags = ["sans-serif", "humanist", "friendly"]
+
+[[repo]]
+url = "https://github.com/Interstices-/Manifont-Grotesk"
+foundry = "Interstices"
+license = "LICENSE.txt"
+
+[[repo.font]]
+name = "Manifont Grotesk"
+dirs = ["fontes/TTF"]
+added = "2021-04-11"
+tags = ["sans-serif", "grotesque", "quirky"]
+
+[[repo]]
+url = "https://github.com/cssobral2013/Bertioga-Sans"
+foundry = "Cristiano Sobral"
+license = "OFL.txt"
+
+[[repo.font]]
+name = "Bertioga Sans"
+dirs = ["ttf", "vf"]
+only = "BertiogaSans-"
+tags = ["sans-serif", "humanist", "ui"]
+
+[[repo]]
+url = "https://github.com/hatsumatsu/Lab-Mono"
+foundry = "Martin Wecke"
+license = "LICENSE.txt"
+
+[[repo.font]]
+designer = "Martin Wecke"
+dirs = [""]
+added = "2021-04-25"
+tags = ["monospace", "minimal", "technical"]
+
+[[repo]]
+url = "https://github.com/NathanLaurent/Liga-Sans"
+foundry = "Nathan Laurent"
+license = "LICENCE.txt"
+
+[[repo.font]]
+dirs = [""]
+added = "2023-10-17"
+tags = ["sans-serif", "display", "experimental"]
+
+[[repo]]
+url = "https://github.com/jhudson100/Solitus-font"
+foundry = "jhudson100"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = [""]
+added = "2022-04-22"
+tags = ["serif", "display"]
+
+[[repo]]
+url = "https://github.com/lorene-cn/zarathustra-typeface"
+foundry = "Lorène Ceccon"
+license = "LICENSE.md"
+
+[[repo.font]]
+dirs = ["ZAR_font"]
+added = "2021-04-27"
+tags = ["display", "experimental", "calligraphic"]
+
+[[repo]]
+url = "https://github.com/StefanPeev/Perun"
+foundry = "Stefan Peev"
+license = "OFL.txt"
+
+[[repo.font]]
+designer = "Stefan Peev"
+dirs = ["fontra_alternative_build/Normal/instance_ttf", "fontra_alternative_build/Italic/instance_ttf", "fontra_alternative_build/Normal/variable_ttf", "fontra_alternative_build/Italic/variable_ttf"]
+tags = ["sans-serif", "humanist", "modern"]
+
+[[repo]]
+url = "https://github.com/carlenlund/helmet"
+foundry = "Carl Enlund"
+license = "LICENSE"
+
+[[repo.font]]
+designer = "Carl Enlund"
+dirs = [""]
+only = "HelmetNeue"
+added = "2021-04-11"
+tags = ["sans-serif", "neo-grotesque", "minimal"]
+
+[[repo]]
+url = "https://github.com/bBoxType/FiraGO"
+foundry = "bBox Type"
+license = "OFL.txt"
+
+[[repo.font]]
+dirs = ["Fonts/FiraGO_TTF_1001/Roman", "Fonts/FiraGO_TTF_1001/Italic"]
+skip = ["Two", "Four", "Eight", "Hair", "UltraLight"]
+tags = ["sans-serif", "humanist", "ui", "legible"]
+
+[[repo]]
+url = "https://github.com/githubnext/monaspace"
+foundry = "GitHub Next"
+license = "LICENSE"
+
+[[repo.font]]
+name = "Monaspace Argon"
+dirs = ["fonts/Static Fonts/Monaspace Argon", "fonts/Variable Fonts/Monaspace Argon"]
+skip = ["Wide"]
+page = "https://monaspace.githubnext.com/"
+tags = ["monospace", "coding", "humanist"]
+
+[[repo.font]]
+name = "Monaspace Krypton"
+dirs = ["fonts/Static Fonts/Monaspace Krypton", "fonts/Variable Fonts/Monaspace Krypton"]
+skip = ["Wide"]
+page = "https://monaspace.githubnext.com/"
+tags = ["monospace", "coding", "technical"]
+
+[[repo.font]]
+name = "Monaspace Neon"
+dirs = ["fonts/Static Fonts/Monaspace Neon", "fonts/Variable Fonts/Monaspace Neon"]
+skip = ["Wide"]
+page = "https://monaspace.githubnext.com/"
+tags = ["monospace", "coding", "neo-grotesque"]
+
+[[repo.font]]
+name = "Monaspace Radon"
+dirs = ["fonts/Static Fonts/Monaspace Radon", "fonts/Variable Fonts/Monaspace Radon"]
+skip = ["Wide"]
+page = "https://monaspace.githubnext.com/"
+tags = ["monospace", "coding", "handwritten", "playful"]
+
+[[repo.font]]
+name = "Monaspace Xenon"
+dirs = ["fonts/Static Fonts/Monaspace Xenon", "fonts/Variable Fonts/Monaspace Xenon"]
+skip = ["Wide"]
+page = "https://monaspace.githubnext.com/"
+tags = ["monospace", "coding", "slab-serif"]
+
+[[repo]]
+url = "https://github.com/github/mona-sans"
+foundry = "GitHub"
+license = "LICENSE"
+
+[[repo.font]]
+name = "Mona Sans Mono"
+dirs = ["fonts/variable"]
+only = "MonaSansMonoVF[wdth"
+page = "https://github.com/mona-sans"
+tags = ["monospace", "coding", "modern"]
+
+[[repo]]
+url = "https://github.com/orioncactus/pretendard"
+foundry = "Kil Hyung-jin"
+license = "LICENSE"
+
+[[repo.font]]
+name = "Pretendard"
+designer = "Kil Hyung-jin"
+dirs = ["packages/pretendard/dist/public/static", "packages/pretendard/dist/public/variable"]
+tags = ["sans-serif", "neo-grotesque", "ui", "modern"]
+
+[[repo]]
+url = "https://gitlab.com/Alune/snap-it-mono-font"
+foundry = "Alune"
+license = "license.md"
+
+[[repo.font]]
+name = "Snap-it Mono"
+dirs = ["font-files"]
+tags = ["monospace", "display"]

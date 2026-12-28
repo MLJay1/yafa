@@ -1,3 +1,4 @@
+pub mod font_library;
 pub mod font_squirrel;
 pub mod fontshare;
 pub mod fontsource;
@@ -5,6 +6,7 @@ pub mod google_fonts;
 pub mod indie_foundries;
 pub mod nerd_fonts;
 
+pub use font_library::FontLibraryProvider;
 pub use font_squirrel::FontSquirrelProvider;
 pub use fontshare::FontshareProvider;
 pub use fontsource::FontsourceProvider;

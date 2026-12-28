@@ -12,8 +12,8 @@ use yafa_sources::FontSourceOffer;
 use super::{
     AppEffect, AppState, DEFAULT_HEADLINE_TEXT, DEFAULT_PARAGRAPH_TEXT, DetailsEditor, DrawerState,
     FontCardItem, GlyphTile, LibrarySnapshot, NavView, OverviewMode, PreviewFont, SpecimenBitmap,
-    ToastNotice, WATERFALL_SIZES_PX, default_style_index, local_style_options,
-    online_style_options, same_style_index, to_render_align,
+    ToastNotice, WATERFALL_SIZES_PX, default_style_index, local_style_options, same_style_index,
+    to_render_align,
 };
 use crate::cards::source_name;
 use crate::copy::{self, CopyKind};
@@ -169,8 +169,7 @@ impl AppState {
                 drawer.license_text = None;
                 if let Some(offer) = drawer.selected_offer().cloned() {
                     drawer.license = offer.license;
-                    drawer.styles = online_style_options(&offer);
-                    drawer.selected_style_idx = default_style_index(&drawer.styles);
+                    drawer.offer_styles(&offer);
                     drawer.reset_for_new_font();
                     effects.extend(self.drawer_render_effect());
                     effects.extend(self.drawer_inspect_effect());
@@ -751,11 +750,11 @@ impl AppState {
             drawer.has_chosen_source = true;
             drawer.source_name = offer.provider.display_name().to_string();
             drawer.source_url = offer.homepage_url.clone();
-            drawer.online_preview_url = offer.preview_font_url.clone();
+            let preview_url = drawer.previewed_offer(&offer).preview_font_url.clone();
+            drawer.online_preview_url = preview_url;
             if !drawer.is_installed {
                 drawer.license = offer.license;
-                drawer.styles = online_style_options(&offer);
-                drawer.selected_style_idx = default_style_index(&drawer.styles);
+                drawer.offer_styles(&offer);
                 drawer.reset_for_new_font();
             }
             drawer.font()

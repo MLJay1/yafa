@@ -39,7 +39,7 @@ fn entry(
 }
 
 #[test]
-fn merges_duplicates_by_priority_and_preserves_alternatives() {
+fn merges_duplicates_and_keeps_the_other_offers() {
     let entries = vec![
         entry(
             ProviderKind::FontSquirrel,
@@ -73,11 +73,11 @@ fn merges_duplicates_by_priority_and_preserves_alternatives() {
     let merged = merge_catalog_entries(entries, &[], &YafaState::default());
     assert_eq!(merged.len(), 1);
     let fam = &merged[0];
-    assert_eq!(fam.primary_source.provider, ProviderKind::IndieFoundries);
+    assert_eq!(fam.primary_source.provider, ProviderKind::GoogleFonts);
     assert_eq!(fam.alternative_sources.len(), 2);
     assert_eq!(
         fam.alternative_sources[0].provider,
-        ProviderKind::GoogleFonts
+        ProviderKind::IndieFoundries
     );
     assert_eq!(
         fam.alternative_sources[1].provider,
@@ -87,6 +87,99 @@ fn merges_duplicates_by_priority_and_preserves_alternatives() {
     assert!(fam.tags.contains("modern"));
     assert!(fam.tags.contains("editorial"));
     assert!(fam.tags.contains("sans-serif"));
+}
+
+/// Providers of the merged offers for one font, best first.
+fn ranking(offers: Vec<CatalogEntry>) -> Vec<ProviderKind> {
+    let merged = merge_catalog_entries(offers, &[], &YafaState::default());
+    assert_eq!(merged.len(), 1);
+    std::iter::once(&merged[0].primary_source)
+        .chain(&merged[0].alternative_sources)
+        .map(|offer| offer.provider.clone())
+        .collect()
+}
+
+/// An offer with everything one could wish for.
+fn complete(provider: ProviderKind) -> CatalogEntry {
+    CatalogEntry {
+        preview_font_url: Some("https://example.com/regular.ttf".into()),
+        ..entry(
+            provider,
+            "Sample",
+            "sample",
+            Some("Someone"),
+            true,
+            LicenseKind::Ofl,
+            &["sans-serif", "modern", "friendly"],
+        )
+    }
+}
+
+#[test]
+fn the_most_useful_offer_comes_first() {
+    use ProviderKind::*;
+
+    // League Spartan: the same at both, so the more reliable one wins.
+    assert_eq!(
+        ranking(vec![complete(IndieFoundries), complete(GoogleFonts)]),
+        [GoogleFonts, IndieFoundries]
+    );
+
+    // Inter: Fontsource has every character set in its own file.
+    let partial = CatalogEntry {
+        missing_charsets: vec!["cyrillic".into()],
+        ..complete(Fontsource)
+    };
+    assert_eq!(
+        ranking(vec![partial.clone(), complete(GoogleFonts)]),
+        [GoogleFonts, Fontsource]
+    );
+    // Even a source without previews has the better files then.
+    let plain = CatalogEntry {
+        preview_font_url: None,
+        is_variable: false,
+        ..complete(FontSquirrel)
+    };
+    assert_eq!(
+        ranking(vec![partial, plain.clone()]),
+        [FontSquirrel, Fontsource]
+    );
+    assert_eq!(
+        ranking(vec![plain, complete(Fontshare)]),
+        [Fontshare, FontSquirrel]
+    );
+
+    // Nothing helps if it can't be downloaded.
+    let unavailable = CatalogEntry {
+        download_url: None,
+        ..complete(GoogleFonts)
+    };
+    assert_eq!(
+        ranking(vec![unavailable, complete(FontLibrary)]),
+        [FontLibrary, GoogleFonts]
+    );
+
+    // A variable build beats a fixed one, and known details beat unknown ones.
+    let fixed = CatalogEntry {
+        is_variable: false,
+        ..complete(GoogleFonts)
+    };
+    assert_eq!(
+        ranking(vec![fixed.clone(), complete(IndieFoundries)]),
+        [IndieFoundries, GoogleFonts]
+    );
+    let vague = CatalogEntry {
+        license: LicenseKind::Unknown,
+        ..fixed
+    };
+    let described = CatalogEntry {
+        is_variable: false,
+        ..complete(IndieFoundries)
+    };
+    assert_eq!(
+        ranking(vec![vague, described]),
+        [IndieFoundries, GoogleFonts]
+    );
 }
 
 #[test]

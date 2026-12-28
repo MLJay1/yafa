@@ -11,7 +11,7 @@ pub enum SourceError {
     #[error("{host} did not respond in time")]
     Timeout { host: String },
 
-    #[error("{host} answered with error {status}")]
+    #[error("{}", status_message(host, *status))]
     Status { host: String, status: u16 },
 
     #[error("{0}")]
@@ -49,6 +49,13 @@ impl SourceError {
 impl From<yafa_core::YafaError> for SourceError {
     fn from(err: yafa_core::YafaError) -> Self {
         Self::Core(Box::new(err))
+    }
+}
+
+fn status_message(host: &str, status: u16) -> String {
+    match status {
+        429 => format!("{host} allows no more downloads right now; try again later"),
+        _ => format!("{host} answered with error {status}"),
     }
 }
 

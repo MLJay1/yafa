@@ -13,6 +13,7 @@ pub enum ProviderKind {
     Fontsource,
     NerdFonts,
     FontSquirrel,
+    FontLibrary,
     Other(String),
 }
 
@@ -25,6 +26,7 @@ impl ProviderKind {
             Self::Fontsource => "fontsource",
             Self::NerdFonts => "nerd_fonts",
             Self::FontSquirrel => "font_squirrel",
+            Self::FontLibrary => "font_library",
             Self::Other(s) => s.as_str(),
         }
     }
@@ -37,6 +39,7 @@ impl ProviderKind {
             "fontsource" => Self::Fontsource,
             "nerd_fonts" => Self::NerdFonts,
             "font_squirrel" => Self::FontSquirrel,
+            "font_library" => Self::FontLibrary,
             other => Self::Other(other.to_string()),
         }
     }
@@ -49,6 +52,7 @@ impl ProviderKind {
             Self::Fontsource => "Fontsource Open",
             Self::NerdFonts => "Nerd Fonts",
             Self::FontSquirrel => "Font Squirrel",
+            Self::FontLibrary => "Font Library",
             Self::Other(s) => s.as_str(),
         }
     }
@@ -109,14 +113,21 @@ pub const ALL_PROVIDERS: &[ProviderInfo] = &[
         display_name: "Indie Open Foundries",
         website_url: "https://velvetyne.fr",
         tag_support: ProviderTagSupport::Curated,
-        tag_support_note: "Curated category and vibe tags across Velvetyne, LOMT, and Uncut.wtf.",
+        tag_support_note: "Hand-picked fonts of Velvetyne, Collletttivo, The League, and more, each with vibe tags.",
     },
     ProviderInfo {
         id: "font_squirrel",
         display_name: "Font Squirrel",
         website_url: "https://www.fontsquirrel.com",
         tag_support: ProviderTagSupport::CategoryOnly,
-        tag_support_note: "Category only: API does not supply mood/personality tags.",
+        tag_support_note: "Category only: its API has no mood or style tags.",
+    },
+    ProviderInfo {
+        id: "font_library",
+        display_name: "Font Library",
+        website_url: "https://fontlibrary.org",
+        tag_support: ProviderTagSupport::CategoryOnly,
+        tag_support_note: "Category only: 1,400+ free fonts, published by their designers.",
     },
 ];
 
@@ -137,6 +148,7 @@ pub fn canonicalize_tags(tags: &mut BTreeSet<String>) {
             "slab" | "slab-serif" | "old-style" | "old-style-garalde" | "transitional"
             | "didone" | "humanist-venetian" | "scotch" | "clarendon" => &["serif"],
             "mono" | "monospaced" | "typewriter" => &["monospace"],
+            "programming" => &["coding", "monospace"],
             "code" | "coding" | "nerd-font" | "developer" => &["coding"],
             "posters" | "banners" | "decorative" | "novelty" | "headline" | "headlines"
             | "titling" | "condensed" | "blackletter" | "loud" | "fat-face" | "stencil"
@@ -149,7 +161,7 @@ pub fn canonicalize_tags(tags: &mut BTreeSet<String>) {
                 &["sci-fi"]
             }
             "playful" | "rounded" | "warm" | "quirky" | "friendly" | "cute" | "fun" | "happy"
-            | "childlike" | "excited" => &["friendly"],
+            | "childlike" | "excited" | "comic" => &["friendly"],
             "minimal" | "clean" | "contemporary" | "geometric" | "sleek" | "ui" | "modern"
             | "innovative" | "calm" => &["modern"],
             "vintage" | "retro" | "medieval" | "art-deco" | "art-nouveau" => &["vintage"],
@@ -169,18 +181,47 @@ pub fn canonicalize_tags(tags: &mut BTreeSet<String>) {
     }
 }
 
-/// Priority order for cross-source deduplication (lower wins):
-/// `Original Foundry > Google Fonts (Variable TTF) > Fontshare > Google Fonts (Static) > Fontsource > Nerd Fonts > Font Squirrel > Secondary`
-pub fn source_priority(provider: &ProviderKind, is_variable: bool) -> u8 {
-    match (provider, is_variable) {
-        (ProviderKind::IndieFoundries, _) => 0,
-        (ProviderKind::GoogleFonts, true) => 1,
-        (ProviderKind::Fontshare, _) => 2,
-        (ProviderKind::GoogleFonts, false) => 3,
-        (ProviderKind::Fontsource, _) => 4,
-        (ProviderKind::NerdFonts, _) => 5,
-        (ProviderKind::FontSquirrel, _) => 6,
-        (ProviderKind::Other(_), _) => 7,
+/// How good an offer is compared to others for the same font. The smallest one is the best.
+///
+/// What a user gets counts first: whether it can be downloaded at all, whether letters are
+/// missing, whether it can be previewed, and whether it is variable. Only then follow the details
+/// the source knows, and last how reliable the source is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OfferRank {
+    no_download: bool,
+    letters_missing: bool,
+    no_preview: bool,
+    no_variable: bool,
+    details_missing: u8,
+    provider: u8,
+}
+
+impl OfferRank {
+    pub fn of(entry: &CatalogEntry) -> Self {
+        let is_blank = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+        let details_missing = [
+            entry.license == LicenseKind::Unknown,
+            is_blank(&entry.designer) && is_blank(&entry.foundry),
+            // One or two are just the category.
+            entry.tags.len() < 3,
+        ];
+        Self {
+            no_download: is_blank(&entry.download_url),
+            letters_missing: !entry.missing_charsets.is_empty(),
+            no_preview: is_blank(&entry.preview_font_url),
+            no_variable: !entry.is_variable,
+            details_missing: details_missing.into_iter().map(u8::from).sum(),
+            provider: match entry.provider {
+                ProviderKind::GoogleFonts => 0,
+                ProviderKind::Fontshare => 1,
+                ProviderKind::IndieFoundries => 2,
+                ProviderKind::Fontsource => 3,
+                ProviderKind::NerdFonts => 4,
+                ProviderKind::FontSquirrel => 5,
+                ProviderKind::FontLibrary => 6,
+                ProviderKind::Other(_) => 7,
+            },
+        }
     }
 }
 

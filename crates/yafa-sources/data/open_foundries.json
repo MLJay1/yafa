@@ -1,0 +1,1788 @@
+[
+  {
+    "base": "https://cdn.jsdelivr.net/gh/blobject/agave@8c34d424dfeab4aaa39d89204587214d576589a6/",
+    "designer": "type agaric",
+    "foundry": "Type Agaric",
+    "homepage": "https://github.com/blobject/agave",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Agave",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","rounded"],
+    "styles": [
+      {"file":"dist/Agave-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"dist/Agave-Bold.ttf","name":"Bold","style":"normal","weight":700}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/anthony/-/raw/bf84739794cf48ff661f3ba6cee2dc38f3bc4710/",
+    "designer": "Sun Young Oh",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/anthony",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Anthony",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/anthony@latest/latin-400-normal.woff2",
+    "scripts": ["latin"],
+    "tags": ["serif","display","experimental"],
+    "styles": [
+      {"file":"fonts/Anthony.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "base": "https://cdn.jsdelivr.net/gh/collletttivo/apfel-grotezk@f245716309ac7f4e6228fb994102252bd660510d/",
+    "designer": "Luigi Gorlero",
+    "foundry": "Collletttivo",
+    "homepage": "https://www.collletttivo.it/typefaces/apfel-grotezk",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Apfel Grotezk",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","grotesque","modern","friendly"],
+    "styles": [
+      {"file":"fonts/ApfelGrotezk-Brukt.otf","name":"Brukt","style":"normal","weight":300},
+      {"file":"fonts/ApfelGrotezk-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ApfelGrotezk-Mittel.otf","name":"Mittel","style":"normal","weight":500},
+      {"file":"fonts/ApfelGrotezk-Fett.otf","name":"Fett","style":"normal","weight":700},
+      {"file":"fonts/ApfelGrotezk-Satt.otf","name":"Satt","style":"normal","weight":900}
+    ]
+  },
+  {
+    "added": "2022-08-26",
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/ivodolenc/aspekta@cd08efde1a0484c3626818ac59a6933e59f71531/",
+    "designer": "Ivo Dolenc",
+    "foundry": "Ivo Dolenc",
+    "homepage": "https://github.com/ivodolenc/aspekta",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Aspekta",
+    "scripts": ["latin"],
+    "tags": ["sans-serif","neo-grotesque","modern","ui"],
+    "styles": [
+      {"file":"packages/fonts/ttf/Aspekta-50.ttf","name":"50","style":"normal","weight":50},
+      {"file":"packages/fonts/ttf/Aspekta-100.ttf","name":"100","style":"normal","weight":100},
+      {"file":"packages/fonts/ttf/Aspekta-150.ttf","name":"150","style":"normal","weight":150},
+      {"file":"packages/fonts/ttf/Aspekta-200.ttf","name":"200","style":"normal","weight":200},
+      {"file":"packages/fonts/ttf/Aspekta-250.ttf","name":"250","style":"normal","weight":250},
+      {"file":"packages/fonts/ttf/Aspekta-300.ttf","name":"300","style":"normal","weight":300},
+      {"file":"packages/fonts/ttf/Aspekta-350.ttf","name":"350","style":"normal","weight":350},
+      {"file":"packages/fonts/ttf/Aspekta-400.ttf","name":"400","style":"normal","weight":400},
+      {"file":"packages/fonts/ttf/Aspekta-450.ttf","name":"450","style":"normal","weight":450},
+      {"file":"packages/fonts/ttf/Aspekta-500.ttf","name":"500","style":"normal","weight":500},
+      {"file":"packages/fonts/ttf/Aspekta-550.ttf","name":"550","style":"normal","weight":550},
+      {"file":"packages/fonts/ttf/Aspekta-600.ttf","name":"600","style":"normal","weight":600},
+      {"file":"packages/fonts/ttf/Aspekta-650.ttf","name":"650","style":"normal","weight":650},
+      {"file":"packages/fonts/ttf/Aspekta-700.ttf","name":"700","style":"normal","weight":700},
+      {"file":"packages/fonts/ttf/Aspekta-750.ttf","name":"750","style":"normal","weight":750},
+      {"file":"packages/fonts/ttf/Aspekta-800.ttf","name":"800","style":"normal","weight":800},
+      {"file":"packages/fonts/ttf/Aspekta-850.ttf","name":"850","style":"normal","weight":850},
+      {"file":"packages/fonts/ttf/Aspekta-900.ttf","name":"900","style":"normal","weight":900},
+      {"file":"packages/fonts/ttf/Aspekta-950.ttf","name":"950","style":"normal","weight":950},
+      {"file":"packages/fonts/ttf/Aspekta-1000.ttf","name":"1000","style":"normal","weight":1000},
+      {"file":"packages/fonts/variable/AspektaVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":50.0,"max_value":200.0,"min_value":50.0,"name":"Width","tag":"wdth"}],
+    "base": "https://cdn.jsdelivr.net/gh/collletttivo/aujournuit@8b8aed12b67454ea6ae37009ad719bf33617b80d/",
+    "designer": "Teo Gaudet",
+    "foundry": "Collletttivo",
+    "homepage": "https://www.collletttivo.it/typefaces/aujournuit",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Aujournuit",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","display","wide","experimental"],
+    "styles": [
+      {"file":"fonts/Aujournuit-Airy.ttf","name":"Airy","style":"normal","weight":400},
+      {"file":"fonts/Aujournuit-Condensed.ttf","name":"Condensed","style":"normal","weight":400},
+      {"file":"fonts/Aujournuit-Densed.ttf","name":"Densed","style":"normal","weight":400},
+      {"file":"fonts/Aujournuit-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Aujournuit-Wide.ttf","name":"Wide","style":"normal","weight":400},
+      {"file":"fonts/Aujournuit-VariableVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/backout/-/raw/4f894ca0bf7d46e12a1e818d24a1234660e5848b/",
+    "designer": "Frank Adebiaye",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/backout",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "BackOut",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/backout@latest/latin-500-normal.woff2",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","display","wide","loud"],
+    "styles": [
+      {"file":"fonts/BackOut.ttf","name":"Medium","style":"normal","weight":500}
+    ]
+  },
+  {
+    "added": "2022-06-22",
+    "base": "https://gitlab.com/velvetyne/basteleur/-/raw/f32302d63d46e9b996f329648b0f2df01c9190f5/",
+    "designer": "George Triantafyllakos",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/basteleur",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Basteleur",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/basteleur@latest/latin-400-normal.woff2",
+    "scripts": ["greek","latin","latin-ext"],
+    "tags": ["serif","display","vintage","soft","medieval"],
+    "styles": [
+      {"file":"fonts/ttf/Basteleur-Moonlight.ttf","name":"Moonlight","style":"normal","weight":300},
+      {"file":"fonts/ttf/Basteleur-Bold.ttf","name":"Bold","style":"normal","weight":700}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":300.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/cssobral2013/Bertioga-Sans@37ed4f49c2ce08d3f14eee5792eaf44cb6155d53/",
+    "designer": "Cristiano Sobral, Stefan Peev, Steve Matteson",
+    "foundry": "Cristiano Sobral",
+    "homepage": "https://github.com/cssobral2013/Bertioga-Sans",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Bertioga Sans",
+    "scripts": ["cyrillic","greek","hebrew","latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","humanist","ui"],
+    "styles": [
+      {"file":"ttf/BertiogaSans-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"ttf/BertiogaSans-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"ttf/BertiogaSans-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"ttf/BertiogaSans-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"ttf/BertiogaSans-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"ttf/BertiogaSans-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"ttf/BertiogaSans-Black.ttf","name":"Black","style":"normal","weight":900},
+      {"file":"ttf/BertiogaSans-LightItalic.ttf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"ttf/BertiogaSans-Italic.ttf","name":"Italic","style":"italic","weight":400},
+      {"file":"ttf/BertiogaSans-MediumItalic.ttf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"ttf/BertiogaSans-SemiBoldItalic.ttf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"ttf/BertiogaSans-BoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"ttf/BertiogaSans-ExtraBoldItalic.ttf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"ttf/BertiogaSans-BlackItalic.ttf","name":"Black Italic","style":"italic","weight":900},
+      {"file":"vf/BertiogaSans-Italic%5Bwght%5D.ttf","name":"Variable Italic","style":"italic","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/theleagueof/blackout@4864cfc1749590e9f78549c6e57116fe98480c0f/",
+    "designer": "Tyler Finck",
+    "foundry": "The League of Moveable Type",
+    "homepage": "https://www.theleagueofmoveabletype.com/blackout",
+    "license": "ofl",
+    "license_file": "Open%20Font%20License.markdown",
+    "name": "Blackout",
+    "scripts": ["latin"],
+    "tags": ["sans-serif","display","stencil","loud"],
+    "styles": [
+      {"file":"Blackout%20Midnight.ttf","name":"Midnight","style":"normal","weight":900},
+      {"file":"Blackout%20Sunrise.ttf","name":"Sunrise","style":"normal","weight":900},
+      {"file":"Blackout%20Two%20AM.ttf","name":"Two AM","style":"normal","weight":900}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/BluuNext@a1d39f03faef4288ed99dca9f9a757b30e0b2627/",
+    "designer": "Jean-Baptiste Morizot",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/BluuNext",
+    "license": "ofl",
+    "license_file": "OFL_BluuNext.txt",
+    "name": "Bluu Next",
+    "scripts": ["latin"],
+    "tags": ["serif","display","editorial","angular"],
+    "styles": [
+      {"file":"Fonts/BluuNext-Titling.otf","name":"Titling","style":"normal","weight":600},
+      {"file":"Fonts/BluuNext-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"Fonts/BluuNext-Bolditalic.otf","name":"Bold Italic","style":"italic","weight":700}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/Boeticher@57388369a5a1e2554a93dff872d2c50a62f36bc5/",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/Boeticher",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Boeticher",
+    "scripts": ["latin"],
+    "tags": ["display","geometric","experimental"],
+    "styles": [
+      {"file":"fonts/Boeticher_Desktop_OTF/Boeticher-Roman.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/cantique/-/raw/ff74dccdf7af6c3c4d1af70f44732ef87d75ce61/",
+    "designer": "Sébastien Hayez",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/cantique",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Cantique",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/cantique@latest/latin-400-normal.woff2",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","display","experimental","medieval"],
+    "styles": [
+      {"file":"fonts/Cantique-Normal.otf","name":"Normal","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/theleagueof/chunk@12a243f3fb7c7a68844901023f7d95d6eaf14104/",
+    "designer": "Meredith Mandel",
+    "foundry": "The League of Moveable Type",
+    "homepage": "https://www.theleagueofmoveabletype.com/chunk",
+    "license": "ofl",
+    "license_file": "Open%20Font%20License.markdown",
+    "name": "ChunkFive",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["slab-serif","display","vintage","loud"],
+    "styles": [
+      {"file":"ChunkFive-Regular.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/Commune-Nuit-Debout@260989f3fef5ff3189603b17280dc40ba8e1c097/",
+    "designer": "Sébastien Marchal",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/Commune-Nuit-Debout",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Commune Nuit Debout",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","display","stencil","loud"],
+    "styles": [
+      {"file":"fonts/Commune%20NuitDebout-Pochoir.otf","name":"Nuit Debout Pochoir","style":"normal","weight":400},
+      {"file":"fonts/Commune%20NuitDebout.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-17",
+    "base": "https://gitlab.com/velvetyne/compagnon/-/raw/4f2344df5adb6eaf9ffd9215c5406c0729fb7aa1/",
+    "designer": "Chloé Lozano",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/compagnon",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Compagnon",
+    "scripts": ["latin"],
+    "tags": ["monospace","typewriter","vintage"],
+    "styles": [
+      {"file":"fonts/Compagnon-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Compagnon-Roman.otf","name":"Roman","style":"normal","weight":400},
+      {"file":"fonts/Compagnon-Medium.otf","name":"Medium","style":"normal","weight":600},
+      {"file":"fonts/Compagnon-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Compagnon-LightItalic.otf","name":"Light Italic","style":"italic","weight":300}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":400.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/indestructible-type/Cooper@062a60572254535634569ab23b993a5745bab4ac/",
+    "designer": "Owen Earl",
+    "foundry": "indestructible type*",
+    "homepage": "https://github.com/indestructible-type/Cooper",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Cooper*",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["serif","display","soft","vintage","warm"],
+    "styles": [
+      {"file":"fonts/ttf/Cooper-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/Cooper-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/Cooper-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/ttf/Cooper-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/Cooper-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/ttf/Cooper-Black.ttf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/ttf/Cooper-Italic.ttf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/ttf/Cooper-MediumItalic.ttf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/ttf/Cooper-SemiBoldItalic.ttf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/ttf/Cooper-BoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/ttf/Cooper-ExtraBoldItalic.ttf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/ttf/Cooper-BlackItalic.ttf","name":"Black Italic","style":"italic","weight":900},
+      {"file":"fonts/variable/Cooper%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400},
+      {"file":"fonts/variable/Cooper-Italic%5Bwght%5D.ttf","name":"Variable Italic","style":"italic","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/courrrier@05bd07f8852c53d6258a4b8024f31209638be9a3/",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/courrrier",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Courrrier",
+    "scripts": ["latin"],
+    "tags": ["monospace","typewriter","quirky"],
+    "styles": [
+      {"file":"fonts/Courrrier.otf","name":"Medium","style":"normal","weight":500}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/Daubenton@71206c4d747b9d37db7b942deff8ed5e54b2f617/",
+    "designer": "Olivier Dolbeau",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/Daubenton",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Daubenton",
+    "scripts": ["latin"],
+    "tags": ["serif","display","vintage"],
+    "styles": [
+      {"file":"fonts/Daubenton.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/rektdeckard/departure-mono@75152a3f1e6dacdd248a6c397c97dbf27e33eea0/",
+    "designer": "Helena Zhang",
+    "foundry": "Helena Zhang",
+    "homepage": "https://departuremono.com/",
+    "license": "mit",
+    "license_file": "LICENSE",
+    "name": "Departure Mono",
+    "scripts": ["cyrillic","greek","latin","latin-ext"],
+    "tags": ["monospace","pixel","retro","coding"],
+    "styles": [
+      {"file":"public/assets/DepartureMono-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":700.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/indestructible-type/Drafting@22d99c5c92c0a48ccb5b001b6aabb1b67d44083b/",
+    "designer": "Owen Earl",
+    "foundry": "indestructible type*",
+    "homepage": "https://github.com/indestructible-type/Drafting",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Drafting Mono",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["monospace","typewriter","coding","vintage"],
+    "styles": [
+      {"file":"fonts/ttf/DraftingMono-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/ttf/DraftingMono-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/ttf/DraftingMono-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/ttf/DraftingMono-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/DraftingMono-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/DraftingMono-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/ttf/DraftingMono-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/DraftingMono-ThinItalic.ttf","name":"Thin Italic","style":"italic","weight":100},
+      {"file":"fonts/ttf/DraftingMono-ExtraLightItalic.ttf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/ttf/DraftingMono-LightItalic.ttf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/ttf/DraftingMono-Italic.ttf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/ttf/DraftingMono-MediumItalic.ttf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/ttf/DraftingMono-SemiBoldItalic.ttf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/ttf/DraftingMono-BoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/variable/DraftingMono%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400},
+      {"file":"fonts/variable/DraftingMono-Italic%5Bwght%5D.ttf","name":"Variable Italic","style":"italic","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":800.0,"max_value":800.0,"min_value":0.0,"name":"Contrast","tag":"CTST"},{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://gitlab.com/velvetyne/Facade-font/-/raw/ee8aec96787b070239419632c8eecbf822df74eb/",
+    "designer": "Éléonore Fines",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/Facade-font",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Facade",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/facade@latest/latin-400-normal.woff2",
+    "scripts": ["cyrillic","latin"],
+    "tags": ["sans-serif","display","condensed","vintage"],
+    "styles": [
+      {"file":"fonts/Static/TTF/Facade-Ouest.ttf","name":"Ouest","style":"normal","weight":100},
+      {"file":"fonts/Static/TTF/Facade-Sud.ttf","name":"Sud","style":"normal","weight":100},
+      {"file":"fonts/Static/TTF/Facade-Sud-Ouest.ttf","name":"Sud-Ouest","style":"normal","weight":400},
+      {"file":"fonts/Static/TTF/Facade-Est.ttf","name":"Est","style":"normal","weight":900},
+      {"file":"fonts/Variable/FacadeVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/theleagueof/fanwood@cbaaed9704e7d37d3dcdbdf0b472e9efd0e39432/",
+    "designer": "Barry Schwartz",
+    "foundry": "The League of Moveable Type",
+    "homepage": "https://www.theleagueofmoveabletype.com/fanwood",
+    "license": "ofl",
+    "license_file": "Open%20Font%20License.markdown",
+    "name": "Fanwood",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["serif","old-style","book","editorial"],
+    "styles": [
+      {"file":"Fanwood.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"Fanwood%20Italic.otf","name":"Italic","style":"italic","weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/feroniapi/-/raw/4d94d4701ec463afee65da5228bba875f073eb54/",
+    "designer": "Peter Wiegel & Julienne Richard",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/feroniapi",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Feroniapi",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["serif","display","experimental","calligraphic"],
+    "styles": [
+      {"file":"fonts/otf/Feroniapi-MediumItalic.otf","name":"MediumItalic","style":"italic","weight":500}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/bBoxType/FiraGO@5bbcb9d066ab563686ed1de1e6f62eec0148e82d/",
+    "designer": "bBox Type GmbH",
+    "foundry": "bBox Type",
+    "homepage": "https://github.com/bBoxType/FiraGO",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "FiraGO",
+    "scripts": ["arabic","cyrillic","devanagari","georgian","greek","hebrew","latin","latin-ext","thai","vietnamese"],
+    "tags": ["sans-serif","humanist","ui","legible"],
+    "styles": [
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-Book.ttf","name":"Book","style":"normal","weight":350},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"Fonts/FiraGO_TTF_1001/Roman/FiraGO-Heavy.ttf","name":"Heavy","style":"normal","weight":900},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-ThinItalic.ttf","name":"Thin Italic","style":"italic","weight":100},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-ExtraLightItalic.ttf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-LightItalic.ttf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-BookItalic.ttf","name":"Book Italic","style":"italic","weight":350},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-Italic.ttf","name":"Italic","style":"italic","weight":400},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-MediumItalic.ttf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-SemiBoldItalic.ttf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-BoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-ExtraBoldItalic.ttf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"Fonts/FiraGO_TTF_1001/Italic/FiraGO-HeavyItalic.ttf","name":"Heavy Italic","style":"italic","weight":900}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/flor-des-ruina/-/raw/5ddb2681fecc6050de609200f9498593fb9d52d9/",
+    "designer": "Felipe Sanzana",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/flor-des-ruina",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Flor de Ruina",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["display","decorative","experimental","art-nouveau"],
+    "styles": [
+      {"file":"fonts/ttf/FlorDeRuina-Germen.ttf","name":"Germen","style":"normal","weight":300},
+      {"file":"fonts/ttf/FlorDeRuina-Semilla.ttf","name":"Semilla","style":"normal","weight":400},
+      {"file":"fonts/ttf/FlorDeRuina-Flor.ttf","name":"Flor","style":"normal","weight":500},
+      {"file":"fonts/ttf/FlorDeRuina-Ruina.ttf","name":"Regular","style":"normal","weight":600},
+      {"file":"fonts/ttf/FlorDeRuina-Fractura.ttf","name":"Fractura","style":"normal","weight":700}
+    ]
+  },
+  {
+    "added": "2021-05-06",
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/Format_1452@2ec54c3e070225266956ed1406e5e089d3c49fe8/",
+    "designer": "Frank Adebiaye",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/Format_1452",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Format 1452",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","geometric","technical","retro"],
+    "styles": [
+      {"file":"fonts/format_1452_Desktop_OTF/Format_1452.otf","name":"Medium","style":"normal","weight":500}
+    ]
+  },
+  {
+    "added": "2023-07-21",
+    "base": "https://cdn.jsdelivr.net/gh/dennisgrauel/Frick@b71c1ee2719d60fd1e0343954a158cdcaa5e4e51/",
+    "designer": "Dennis Grauel",
+    "foundry": "Dennis Grauel",
+    "homepage": "https://github.com/dennisgrauel/Frick",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Frick",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","display","quirky"],
+    "styles": [
+      {"file":"fonts/otf/Frick0.3-Condensed.otf","name":"Condensed","style":"normal","weight":700},
+      {"file":"fonts/otf/Frick0.3-Regular.otf","name":"Regular","style":"normal","weight":700}
+    ]
+  },
+  {
+    "axes": [{"default_value":0.0,"max_value":1000.0,"min_value":0.0,"name":"Thickness","tag":"THCK"},{"default_value":0.0,"max_value":1000.0,"min_value":0.0,"name":"Grow","tag":"grow"}],
+    "base": "https://gitlab.com/velvetyne/fungal/-/raw/b5b58278bc903ea5f0fe015a59b07fa77e9c56ff/",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/fungal",
+    "license": "mit",
+    "license_file": "LICENSE.txt",
+    "name": "Fungal",
+    "scripts": ["arabic","armenian","cyrillic","georgian","greek","hebrew","latin","latin-ext","vietnamese"],
+    "tags": ["serif","display","experimental","organic"],
+    "styles": [
+      {"file":"fonts/_variable/FungalVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2024-06-06",
+    "base": "https://cdn.jsdelivr.net/gh/Interstices-/GapSans@24e59f53bbfac3c7d8e4eb8db89ae828f9f8fba7/",
+    "designer": "Alexandre Liziard and Étienne Ozeray",
+    "foundry": "Interstices",
+    "homepage": "https://github.com/Interstices-/GapSans",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Gap Sans",
+    "scripts": ["cyrillic","latin"],
+    "tags": ["sans-serif","humanist","friendly"],
+    "styles": [
+      {"file":"fonts/GapSans.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/GapSansBold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/GapSansBlack.ttf","name":"Black","style":"normal","weight":900}
+    ]
+  },
+  {
+    "added": "2023-05-16",
+    "axes": [{"default_value":400.0,"max_value":1000.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/Corne2Plum3/Giphurs@77424652f3c4fefa25dfc19e30dfe100c8309e3e/",
+    "designer": "Corne2Plum3",
+    "foundry": "Corne2Plum3",
+    "homepage": "https://github.com/Corne2Plum3/Giphurs",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Giphurs",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","geometric","rounded","friendly"],
+    "styles": [
+      {"file":"fonts/ttf/Giphurs-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/ttf/Giphurs-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/ttf/Giphurs-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/ttf/Giphurs-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/Giphurs-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/Giphurs-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/ttf/Giphurs-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/Giphurs-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/ttf/Giphurs-Black.ttf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/ttf/GiphursExtraBlack-Regular.ttf","name":"ExtraBlack","style":"normal","weight":900},
+      {"file":"fonts/ttf/Giphurs-ThinItalic.ttf","name":"Thin Italic","style":"italic","weight":100},
+      {"file":"fonts/ttf/Giphurs-ExtraLightItalic.ttf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/ttf/Giphurs-LightItalic.ttf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/ttf/Giphurs-Italic.ttf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/ttf/Giphurs-MediumItalic.ttf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/ttf/Giphurs-SemiBoldItalic.ttf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/ttf/Giphurs-BoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/ttf/Giphurs-ExtraBoldItalic.ttf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/ttf/Giphurs-BlackItalic.ttf","name":"Black Italic","style":"italic","weight":900},
+      {"file":"fonts/ttf/GiphursExtraBlack-Italic.ttf","name":"ExtraBlack Italic","style":"italic","weight":900},
+      {"file":"fonts/variable/Giphurs%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400},
+      {"file":"fonts/variable/Giphurs-Italic%5Bwght%5D.ttf","name":"Variable Italic","style":"italic","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":600.0,"min_value":120.0,"name":"Weight","tag":"wght"}],
+    "base": "https://gitlab.com/velvetyne/grotesk/-/raw/ac79fbc0f818fba94b61fb7f302e44ebc7a107bf/",
+    "designer": "Frank Adebiaye",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/grotesk",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Grotesk",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/grotesk@latest/latin-400-normal.woff2",
+    "scripts": ["cyrillic","latin","latin-ext"],
+    "tags": ["sans-serif","grotesque","display","quirky"],
+    "styles": [
+      {"file":"fonts/_ttf/Grotesk-01Extrafin.ttf","name":"01 Extrafin","style":"normal","weight":100},
+      {"file":"fonts/_ttf/Grotesk-02Mince.ttf","name":"02 Mince","style":"normal","weight":400},
+      {"file":"fonts/_ttf/Grotesk-03Regular.ttf","name":"03 Regular","style":"normal","weight":400},
+      {"file":"fonts/_ttf/Grotesk-04Gras.ttf","name":"04 Gras","style":"normal","weight":500},
+      {"file":"fonts/_variable/GroteskVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "base": "https://gitlab.com/velvetyne/Gulax/-/raw/25ad92e48c142ad0f50c70f4fbaed3a44d93e37a/",
+    "designer": "Morgan Gilbert",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/Gulax",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Gulax",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/gulax@latest/latin-400-normal.woff2",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["display","experimental","playful","retro"],
+    "styles": [
+      {"file":"fonts/otf/Gulax-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/source-foundry/Hack@a737c121cabb337fdfe655d8c7304729f351e30f/",
+    "designer": "Source Foundry Authors",
+    "foundry": "Source Foundry",
+    "homepage": "https://sourcefoundry.org/hack/",
+    "license": "mit",
+    "license_file": "LICENSE.md",
+    "name": "Hack",
+    "scripts": ["armenian","cyrillic","georgian","greek","latin","latin-ext"],
+    "tags": ["monospace","coding","legible"],
+    "styles": [
+      {"file":"build/ttf/Hack-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"build/ttf/Hack-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"build/ttf/Hack-Italic.ttf","name":"Italic","style":"italic","weight":400},
+      {"file":"build/ttf/Hack-BoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700}
+    ]
+  },
+  {
+    "added": "2021-04-27",
+    "base": "https://gitlab.com/velvetyne/Happy-Times-at-the-IKOB/-/raw/0fc4cf5da8c67bd19c3b88b20f233a3564516427/",
+    "designer": "Lucas Le Bihan",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/Happy-Times-at-the-IKOB",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Happy Times at the IKOB",
+    "scripts": ["latin"],
+    "tags": ["serif","transitional","editorial","quirky"],
+    "styles": [
+      {"file":"fonts/otf/happy-times-NG_regular_master.otf","name":"New Game Plus Edition","style":"normal","weight":400},
+      {"file":"fonts/otf/happy-times-NG_bold_master.otf","name":"New Game Plus Edition Bold","style":"normal","weight":700},
+      {"file":"fonts/otf/happy-times-NG_italic_master.otf","name":"New Game Plus Edition Italic","style":"italic","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-25",
+    "axes": [{"default_value":400.0,"max_value":800.0,"min_value":200.0,"tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/WCYS-Co/Hauora-Sans@75131397db767f52236dde990405aad2deaf9cb6/",
+    "designer": "Mikhail Sharanda",
+    "foundry": "WCYS & Co",
+    "homepage": "https://github.com/WCYS-Co/Hauora-Sans",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Hauora Sans",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","geometric","friendly","ui"],
+    "styles": [
+      {"file":"fonts/ttf/Hauora-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/ttf/Hauora-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/ttf/Hauora-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/Hauora-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/Hauora-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/ttf/Hauora-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/Hauora-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/variable/Hauora%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "base": "https://cdn.jsdelivr.net/gh/carlenlund/helmet@8a51ee1354e6f76315ab299ea5760c5b2897c23a/",
+    "designer": "Carl Enlund",
+    "foundry": "Carl Enlund",
+    "homepage": "https://github.com/carlenlund/helmet",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Helmet Neue",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","neo-grotesque","minimal"],
+    "styles": [
+      {"file":"HelmetNeue-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/imago-mundi-mei/-/raw/bde2ee5bc138f2dc31662c373e25595e98f18a2d/",
+    "designer": "Velvetyne",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/imago-mundi-mei",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Imago Mundi Mei",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/imago-mundi-mei@latest/latin-400-normal.woff2",
+    "scripts": ["latin"],
+    "tags": ["symbols","decorative"],
+    "styles": [
+      {"file":"fonts/ImagoMundiMei-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/interlope/-/raw/1b7c0ef818ae62620c749de80ac35a05b04ba9bc/",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/interlope",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Interlope",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/interlope@latest/latin-400-normal.woff2",
+    "scripts": ["latin"],
+    "tags": ["display","experimental","futuristic"],
+    "styles": [
+      {"file":"font/ttf/Interlope-Regular.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/jgs/-/raw/b1fe344c6ab4cb97aa9ceb09ba3b6056f826b040/",
+    "designer": "Adel Faure",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/jgs",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "jgs",
+    "scripts": ["latin"],
+    "tags": ["monospace","pixel","retro","artistic"],
+    "styles": [
+      {"file":"fonts/jgs5.ttf","name":"5","style":"normal","weight":400},
+      {"file":"fonts/jgs7.ttf","name":"7","style":"normal","weight":400},
+      {"file":"fonts/jgs_Font.ttf","name":"Font","style":"normal","weight":400},
+      {"file":"fonts/jgs9.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/indestructible-type/Jones@7b3b6958f384f3099a631cf2c9cb261034101f4a/",
+    "designer": "Owen Earl",
+    "foundry": "indestructible type*",
+    "homepage": "https://github.com/indestructible-type/Jones",
+    "license": "ofl",
+    "license_file": "LICENSE.md",
+    "name": "Jones*",
+    "scripts": ["latin","vietnamese"],
+    "tags": ["sans-serif","geometric","warm","friendly"],
+    "styles": [
+      {"file":"Finished/Light/Jones-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"Finished/Book/Jones-Book.otf","name":"Book","style":"normal","weight":400},
+      {"file":"Finished/Medium/Jones-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"Finished/Bold/Jones-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"Finished/Black/Jones-Black.otf","name":"Black","style":"normal","weight":900},
+      {"file":"Finished/Light/Jones-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"Finished/Book/Jones-BookItalic.otf","name":"Book Italic","style":"italic","weight":400},
+      {"file":"Finished/Medium/Jones-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"Finished/Bold/Jones-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"Finished/Black/Jones-BlackItalic.otf","name":"Black Italic","style":"italic","weight":900}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/theleagueof/junction@fb73260e86dd301b383cf6cc9ca8e726ef806535/",
+    "designer": "Caroline Hadilaksono",
+    "foundry": "The League of Moveable Type",
+    "homepage": "https://www.theleagueofmoveabletype.com/junction",
+    "license": "ofl",
+    "license_file": "Open%20Font%20License.markdown",
+    "name": "Junction",
+    "scripts": ["latin"],
+    "tags": ["sans-serif","humanist","friendly"],
+    "styles": [
+      {"file":"Junction-light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"Junction-regular.otf","name":"Regular","style":"normal","weight":500},
+      {"file":"Junction-bold.otf","name":"Bold","style":"normal","weight":700}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/kaerukaeru/-/raw/dae804908ffb9249af2c4ee0b65a4a9084620de5/",
+    "designer": "Isabel Motz",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/kaerukaeru",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "kaeru kaeru",
+    "scripts": ["latin"],
+    "tags": ["display","playful","experimental"],
+    "styles": [
+      {"file":"fonts/kaerukaeru-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-25",
+    "base": "https://cdn.jsdelivr.net/gh/hatsumatsu/Lab-Mono@df43b694862a22df19c1f2bf6b69f84337ca2a26/",
+    "designer": "Martin Wecke",
+    "foundry": "Martin Wecke",
+    "homepage": "https://github.com/hatsumatsu/Lab-Mono",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Lab Mono",
+    "scripts": ["latin"],
+    "tags": ["monospace","minimal","technical"],
+    "styles": [
+      {"file":"LabMono-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-05-06",
+    "base": "https://gitlab.com/velvetyne/murmure/-/raw/7cfa8faf6ce6fe8d030410913b6147931cdc2ecb/",
+    "designer": "Jeremy Landes, Alexander Slobzheninov",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/murmure",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Le Murmure",
+    "preview": "https://fontlibrary.org/face/le-murmure",
+    "scripts": ["cyrillic","greek","latin","latin-ext"],
+    "tags": ["sans-serif","display","condensed","elegant","editorial"],
+    "styles": [
+      {"file":"fonts/le-murmure.ttf","name":"Regular","style":"normal","weight":600}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/theleagueof/league-script-number-one@225add0b37cf8268759ba4572e02630d9fb54ecf/",
+    "designer": "Haley Fiege",
+    "foundry": "The League of Moveable Type",
+    "homepage": "https://www.theleagueofmoveabletype.com/league-script",
+    "license": "ofl",
+    "license_file": "Open%20Font%20License.markdown",
+    "name": "League Script",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/league-script@latest/latin-400-normal.woff2",
+    "scripts": ["latin"],
+    "tags": ["script","handwriting","elegant","feminine"],
+    "styles": [
+      {"file":"LeagueScriptNumberOne.otf","name":"Thin","style":"normal","weight":100}
+    ]
+  },
+  {
+    "added": "2020-01-15",
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/theleagueof/league-spartan@27341b9bf93a2c7faa140538a64ce342486c5fb5/",
+    "foundry": "The League of Moveable Type",
+    "homepage": "https://www.theleagueofmoveabletype.com/league-spartan",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "League Spartan",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","geometric","display","modern"],
+    "styles": [
+      {"file":"fonts/ttf/LeagueSpartan-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/ttf/LeagueSpartan-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/ttf/LeagueSpartan-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/ttf/LeagueSpartan-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/LeagueSpartan-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/LeagueSpartan-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/ttf/LeagueSpartan-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/LeagueSpartan-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/ttf/LeagueSpartan-Black.ttf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/variable/LeagueSpartan%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/letters/-/raw/f402d42dcd6afc8f7c5f55bf4bbaae37643a69c5/",
+    "designer": "Jules Janssen & Céline Hurka",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/letters",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Letters",
+    "scripts": ["latin"],
+    "tags": ["display","decorative","experimental"],
+    "styles": [
+      {"file":"fonts/Letters-Torn.otf","name":"Torn","style":"normal","weight":400},
+      {"file":"fonts/Letters-Lavish.otf","name":"Lavish","style":"italic","weight":400}
+    ]
+  },
+  {
+    "added": "2023-10-17",
+    "base": "https://cdn.jsdelivr.net/gh/NathanLaurent/Liga-Sans@ff13a5299fab914eda4cc34a3950540044ba2c37/",
+    "designer": "Nathan Laurent",
+    "foundry": "Nathan Laurent",
+    "homepage": "https://github.com/NathanLaurent/Liga-Sans",
+    "license": "ofl",
+    "license_file": "LICENCE.txt",
+    "name": "Liga Sans",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","display","experimental"],
+    "styles": [
+      {"file":"LigaSans-Bold.otf","name":"Bold","style":"normal","weight":700}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/noirblancrouge/LilGrotesk@150b9c8405ee95185c32023c09a430972309cfde/",
+    "designer": "Bastien Sozeau",
+    "foundry": "NoirBlancRouge",
+    "homepage": "https://github.com/noirblancrouge/LilGrotesk",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Lil Grotesk",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","grotesque","quirky","friendly"],
+    "styles": [
+      {"file":"fonts/ttf/LilGrotesk-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/ttf/LilGrotesk-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/ttf/LilGrotesk-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/ttf/LilGrotesk-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/LilGrotesk-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/LilGrotesk-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/LilGrotesk-Heavy.ttf","name":"Heavy","style":"normal","weight":800},
+      {"file":"fonts/ttf/LilGrotesk-Black.ttf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/variable/LilGrotesk%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":1500.0,"min_value":0.0,"name":"Weight","tag":"wght"}],
+    "base": "https://gitlab.com/velvetyne/lineal/-/raw/8dfea6601fdb5022ec38fc6d83de3cc44cb1bffa/",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/lineal",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Lineal",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/lineal@latest/latin-400-normal.woff2",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","humanist","elegant","modern"],
+    "styles": [
+      {"file":"fonts/Static/TTF/Lineal-Thin.ttf","name":"Thin","style":"normal","weight":200},
+      {"file":"fonts/Static/TTF/Lineal-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Static/TTF/Lineal-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Static/TTF/Lineal-Medium.ttf","name":"Medium","style":"normal","weight":600},
+      {"file":"fonts/Static/TTF/Lineal-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Static/TTF/Lineal-Black.ttf","name":"Black","style":"normal","weight":800},
+      {"file":"fonts/Static/TTF/Lineal-Heavy.ttf","name":"Heavy","style":"normal","weight":900},
+      {"file":"fonts/Variable/LinealVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "base": "https://cdn.jsdelivr.net/gh/Interstices-/Manifont-Grotesk@0c38ca61c428fe146e7b0be0b4f080a4232481b6/",
+    "designer": "Alexandre Liziard and Etienne Ozeray",
+    "foundry": "Interstices",
+    "homepage": "https://github.com/Interstices-/Manifont-Grotesk",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Manifont Grotesk",
+    "scripts": ["cyrillic","latin","latin-ext"],
+    "tags": ["sans-serif","grotesque","quirky"],
+    "styles": [
+      {"file":"fontes/TTF/ManifontGroteskBook.ttf","name":"Book","style":"normal","weight":400},
+      {"file":"fontes/TTF/ManifontGroteskBookDot.ttf","name":"Book Dot","style":"normal","weight":400},
+      {"file":"fontes/TTF/ManifontGroteskBold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fontes/TTF/ManifontGroteskBookItalic.ttf","name":"Book Italic","style":"italic","weight":400},
+      {"file":"fontes/TTF/ManifontGroteskBoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700}
+    ]
+  },
+  {
+    "axes": [{"default_value":100.0,"max_value":200.0,"min_value":75.0,"name":"Width","tag":"wdth"},{"default_value":400.0,"max_value":1000.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/evilmartians/grotesk@52964df415f6bbff50ddb6f524c94432c1034544/",
+    "designer": "Roman Shamin",
+    "foundry": "Evil Martians",
+    "homepage": "https://evilmartians.com/products/martian-grotesk",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Martian Grotesk",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/martian-grotesk@latest/latin-400-normal.woff2",
+    "scripts": ["cyrillic","latin","latin-ext"],
+    "tags": ["sans-serif","grotesque","ui","modern"],
+    "styles": [
+      {"file":"fonts/variable/MartianGrotesk%5Bwdth%2Cwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/collletttivo/mazius-display@5798d69b14f0b7c1691f031f2ecb98ebdb709b54/",
+    "designer": "Alberto Casagrande & Collletttivo",
+    "foundry": "Collletttivo",
+    "homepage": "https://www.collletttivo.it/typefaces/mazius-display",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Mazius Display",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["serif","display","elegant","editorial"],
+    "styles": [
+      {"file":"fonts/MaziusDisplay-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/MaziusDisplay-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/MaziusDisplay-Extraitalic.otf","name":"Extra italic","style":"italic","weight":400},
+      {"file":"fonts/MaziusDisplay-ExtraItalicBold.otf","name":"Extra Italic Bold","style":"italic","weight":700}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/Mess/-/raw/c0ec947a54d664c2b08bd5e9a7b7baf877a73423/",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/Mess",
+    "license": "ofl",
+    "license_file": "licence.txt",
+    "name": "Mess",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/mess@latest/latin-400-normal.woff2",
+    "scripts": ["latin"],
+    "tags": ["display","experimental","distressed"],
+    "styles": [
+      {"file":"fonts/Mess.otf","name":"Light","style":"normal","weight":300}
+    ]
+  },
+  {
+    "axes": [{"default_value":0.0,"max_value":1000.0,"min_value":0.0,"name":"Rounded","tag":"TRMA"},{"default_value":100.0,"max_value":100.0,"min_value":50.0,"name":"Width","tag":"wdth"},{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/indestructible-type/MFEK-Sans@20fd55528dd3e37b863f33e6955eb21e73cca0e6/",
+    "designer": "Owen Earl",
+    "foundry": "indestructible type*",
+    "homepage": "https://github.com/indestructible-type/MFEK-Sans",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "MFEK Sans",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","rounded","variable","technical"],
+    "styles": [
+      {"file":"fonts/variable/MFEK-Sans%5BTRMA%2Cwght%2Cwdth%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400},
+      {"file":"fonts/variable/MFEK-Sans-Italic%5BTRMA%2Cwght%2Cwdth%5D.ttf","name":"Variable Italic","style":"italic","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-19",
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/eliheuer/micro-grotesk@86a679272a92339b4998272d0c0db2bba132faf0/",
+    "designer": "Eli Heuer",
+    "foundry": "Eli Heuer",
+    "homepage": "https://github.com/eliheuer/micro-grotesk",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Micro Grotesk",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/micro-grotesk@latest/latin-400-normal.woff2",
+    "scripts": ["latin"],
+    "tags": ["sans-serif","grotesque","display"],
+    "styles": [
+      {"file":"fonts/MicroGrotesk%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":100.0,"max_value":125.0,"min_value":75.0,"name":"Width","tag":"wdth"},{"default_value":400.0,"max_value":900.0,"min_value":200.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/github/mona-sans@4bc6ba8b354c36b4fb66d32cd67b4c1f2beb0a06/",
+    "designer": "Kyle Wayne Benson",
+    "foundry": "GitHub",
+    "homepage": "https://github.com/mona-sans",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Mona Sans Mono",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/mona-sans-mono@latest/latin-400-normal.woff2",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","modern"],
+    "styles": [
+      {"file":"fonts/variable/MonaSansMonoVF%5Bwdth%2Cwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":0.0,"max_value":0.0,"min_value":-11.0,"name":"slant","tag":"slnt"},{"default_value":100.0,"max_value":125.0,"min_value":100.0,"name":"width","tag":"wdth"},{"default_value":400.0,"max_value":800.0,"min_value":200.0,"name":"weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/githubnext/monaspace@f31794b6e9e65698a062262e2f826f679dcb7070/",
+    "designer": "Riley Cran & the Lettermatic Team",
+    "foundry": "GitHub Next",
+    "homepage": "https://monaspace.githubnext.com/",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Monaspace Argon",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","humanist"],
+    "styles": [
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-ExtraLight.otf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-SemiBold.otf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-ExtraBold.otf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-ExtraLightItalic.otf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-SemiBoldItalic.otf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Argon/MonaspaceArgon-ExtraBoldItalic.otf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/Variable%20Fonts/Monaspace%20Argon/Monaspace%20Argon%20Var.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":0.0,"max_value":0.0,"min_value":-11.0,"name":"slant","tag":"slnt"},{"default_value":100.0,"max_value":125.0,"min_value":100.0,"name":"width","tag":"wdth"},{"default_value":400.0,"max_value":800.0,"min_value":200.0,"name":"weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/githubnext/monaspace@f31794b6e9e65698a062262e2f826f679dcb7070/",
+    "designer": "Riley Cran & the Lettermatic Team",
+    "foundry": "GitHub Next",
+    "homepage": "https://monaspace.githubnext.com/",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Monaspace Krypton",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","technical"],
+    "styles": [
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-ExtraLight.otf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-SemiBold.otf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-ExtraBold.otf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-ExtraLightItalic.otf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-SemiBoldItalic.otf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Krypton/MonaspaceKrypton-ExtraBoldItalic.otf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/Variable%20Fonts/Monaspace%20Krypton/Monaspace%20Krypton%20Var.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":0.0,"max_value":0.0,"min_value":-11.0,"name":"slant","tag":"slnt"},{"default_value":100.0,"max_value":125.0,"min_value":100.0,"name":"width","tag":"wdth"},{"default_value":400.0,"max_value":800.0,"min_value":200.0,"name":"weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/githubnext/monaspace@f31794b6e9e65698a062262e2f826f679dcb7070/",
+    "designer": "Riley Cran & the Lettermatic Team",
+    "foundry": "GitHub Next",
+    "homepage": "https://monaspace.githubnext.com/",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Monaspace Neon",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","neo-grotesque"],
+    "styles": [
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-ExtraLight.otf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-SemiBold.otf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-ExtraBold.otf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-ExtraLightItalic.otf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-SemiBoldItalic.otf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Neon/MonaspaceNeon-ExtraBoldItalic.otf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/Variable%20Fonts/Monaspace%20Neon/Monaspace%20Neon%20Var.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":0.0,"max_value":0.0,"min_value":-11.0,"name":"slant","tag":"slnt"},{"default_value":100.0,"max_value":125.0,"min_value":100.0,"name":"width","tag":"wdth"},{"default_value":400.0,"max_value":800.0,"min_value":200.0,"name":"weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/githubnext/monaspace@f31794b6e9e65698a062262e2f826f679dcb7070/",
+    "designer": "Riley Cran & the Lettermatic Team",
+    "foundry": "GitHub Next",
+    "homepage": "https://monaspace.githubnext.com/",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Monaspace Radon",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","handwritten","playful"],
+    "styles": [
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-ExtraLight.otf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-SemiBold.otf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-ExtraBold.otf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-ExtraLightItalic.otf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-SemiBoldItalic.otf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Radon/MonaspaceRadon-ExtraBoldItalic.otf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/Variable%20Fonts/Monaspace%20Radon/Monaspace%20Radon%20Var.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":0.0,"max_value":0.0,"min_value":-11.0,"name":"slant","tag":"slnt"},{"default_value":100.0,"max_value":125.0,"min_value":100.0,"name":"width","tag":"wdth"},{"default_value":400.0,"max_value":800.0,"min_value":200.0,"name":"weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/githubnext/monaspace@f31794b6e9e65698a062262e2f826f679dcb7070/",
+    "designer": "Riley Cran & the Lettermatic Team",
+    "foundry": "GitHub Next",
+    "homepage": "https://monaspace.githubnext.com/",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Monaspace Xenon",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","slab-serif"],
+    "styles": [
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-ExtraLight.otf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-SemiBold.otf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-ExtraBold.otf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-ExtraLightItalic.otf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-SemiBoldItalic.otf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/Static%20Fonts/Monaspace%20Xenon/MonaspaceXenon-ExtraBoldItalic.otf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/Variable%20Fonts/Monaspace%20Xenon/Monaspace%20Xenon%20Var.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/madmalik/mononoki@4f329e225dde5e22287c86851ea519047548d17c/",
+    "designer": "Matthias Tellen",
+    "foundry": "Matthias Tellen",
+    "homepage": "https://github.com/madmalik/mononoki",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "mononoki",
+    "scripts": ["cyrillic","greek","latin","vietnamese"],
+    "tags": ["monospace","coding","modern"],
+    "styles": [
+      {"file":"export/mononoki-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"export/mononoki-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"export/mononoki-Italic.ttf","name":"Italic","style":"italic","weight":400},
+      {"file":"export/mononoki-BoldItalic.ttf","name":"BoldItalic","style":"italic","weight":700}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/Mourier@344849db8495978f01d28cc9230f82a1628da7fe/",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/Mourier",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Mourier",
+    "scripts": ["latin"],
+    "tags": ["display","geometric","experimental"],
+    "styles": [
+      {"file":"fonts/Mourier.otf","name":"Medium","style":"normal","weight":500}
+    ]
+  },
+  {
+    "added": "2023-04-03",
+    "base": "https://cdn.jsdelivr.net/gh/collletttivo/necto-mono@db9edb73bace38d64f36f29e698d9c7547045ce6/",
+    "designer": "Marco Condello",
+    "foundry": "Collletttivo",
+    "homepage": "https://www.collletttivo.it/typefaces/necto-mono",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Necto Mono",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["monospace","coding","minimal"],
+    "styles": [
+      {"file":"fonts/NectoMono-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2023-09-14",
+    "base": "https://cdn.jsdelivr.net/gh/hckiang/font-new-heterodox-mono@da3284da7bb21efcd7e8eaa215aa10d9d5e65d76/",
+    "designer": "Hao Chi Kiang",
+    "foundry": "Hao Chi Kiang",
+    "homepage": "https://github.com/hckiang/font-new-heterodox-mono",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "New Heterodox Mono",
+    "scripts": ["latin"],
+    "tags": ["monospace","coding","quirky"],
+    "styles": [
+      {"file":"NewHeterodoxMono-Book.otf","name":"Book","style":"normal","weight":400},
+      {"file":"NewHeterodoxMono-Bold.otf","name":"Bold","style":"normal","weight":700}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/antijingoist/opendyslexic@1824da5c0e41dc3e13ffc7f3a636dcaf695d61b7/",
+    "designer": "Abbie Gonzalez",
+    "foundry": "OpenDyslexic",
+    "homepage": "https://opendyslexic.org/",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "OpenDyslexic",
+    "scripts": ["cyrillic","greek","latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","legible","accessible","friendly"],
+    "styles": [
+      {"file":"compiled/OpenDyslexic-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"compiled/OpenDyslexic-Bold.otf","name":"Bold","style":"normal","weight":800},
+      {"file":"compiled/OpenDyslexic-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"compiled/OpenDyslexic-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":800}
+    ]
+  },
+  {
+    "added": "2021-04-25",
+    "base": "https://cdn.jsdelivr.net/gh/anewtypeofinterference/Optician-Sans@ee97eda23fc3bbcf67a2e5a290789b06d4ad60f9/",
+    "designer": "Fábio Duarte Martins, Simen Schikulski",
+    "foundry": "ANTI Hamar",
+    "homepage": "https://optician-sans.com/",
+    "license": "ofl",
+    "license_file": "LICENSE.md",
+    "name": "Optician Sans",
+    "scripts": ["latin"],
+    "tags": ["sans-serif","display","geometric","technical"],
+    "styles": [
+      {"file":"OpenType-TT/Optician-Sans.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-15",
+    "base": "https://cdn.jsdelivr.net/gh/collletttivo/ortica@27bf44d3ea5057b7abcd09a8922d43d0b37a4f06/",
+    "designer": "Benedetta Bovani",
+    "foundry": "Collletttivo",
+    "homepage": "https://www.collletttivo.it/typefaces/ortica",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Ortica",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["serif","display","elegant","calligraphic"],
+    "styles": [
+      {"file":"fonts/OrticaLinear-Light.otf","name":"Linear Light","style":"normal","weight":300},
+      {"file":"fonts/OrticaLinear-Regular.otf","name":"Linear","style":"normal","weight":400},
+      {"file":"fonts/OrticaAngular-Bold.otf","name":"Angular Bold","style":"normal","weight":700},
+      {"file":"fonts/OrticaLinear-Bold.otf","name":"Linear Bold","style":"normal","weight":700}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/theleagueof/ostrich-sans@a949d40d0576d12ba26e2a45e19c91fd0228c964/",
+    "designer": "Tyler Finck",
+    "foundry": "The League of Moveable Type",
+    "homepage": "https://www.theleagueofmoveabletype.com/ostrich-sans",
+    "license": "ofl",
+    "license_file": "Open%20Font%20License.markdown",
+    "name": "Ostrich Sans",
+    "scripts": ["latin"],
+    "tags": ["sans-serif","display","condensed","vintage"],
+    "styles": [
+      {"file":"OstrichSans-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"OstrichSansInline-Regular.otf","name":"Inline","style":"normal","weight":400},
+      {"file":"OstrichSansDashed-Medium.otf","name":"Dashed Medium","style":"normal","weight":500},
+      {"file":"OstrichSans-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"OstrichSansRounded-Medium.otf","name":"Rounded Medium","style":"normal","weight":500},
+      {"file":"OstrichSans-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"OstrichSans-Black.otf","name":"Black","style":"normal","weight":900},
+      {"file":"OstrichSans-Heavy.otf","name":"Heavy","style":"normal","weight":900},
+      {"file":"OstrichSansInline-Italic.otf","name":"Inline Italic","style":"italic","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-13",
+    "base": "https://gitlab.com/velvetyne/ouroboros/-/raw/660bf83a5c6c5f3d500173e80fe51f74c046fdc2/",
+    "designer": "Ariel Martín Pérez",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/ouroboros",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Ouroboros",
+    "preview": "https://fontlibrary.org/face/ouroboros",
+    "scripts": ["cyrillic","latin","latin-ext","vietnamese"],
+    "tags": ["display","experimental","decorative"],
+    "styles": [
+      {"file":"fonts/Ouroboros-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2023-08-17",
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":200.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/RandomMaerks/Overused-Grotesk@749aa2c96c43a4af2d6932607ed42a5709982c5f/",
+    "designer": "RandomMaerks",
+    "foundry": "RandomMaerks",
+    "homepage": "https://github.com/RandomMaerks/Overused-Grotesk",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Overused Grotesk",
+    "scripts": ["cyrillic","latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","neo-grotesque","minimal","ui"],
+    "styles": [
+      {"file":"fonts/ttf/OverusedGrotesk-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/ttf/OverusedGrotesk-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/ttf/OverusedGrotesk-Book.ttf","name":"Book","style":"normal","weight":350},
+      {"file":"fonts/ttf/OverusedGrotesk-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/OverusedGrotesk-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/OverusedGrotesk-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/ttf/OverusedGrotesk-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/OverusedGrotesk-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/ttf/OverusedGrotesk-Black.ttf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/variable/OverusedGrotesk-VF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/noirblancrouge/Panamera@752984bcf4be6ca592cef3eb409374f9735177dc/",
+    "designer": "Bastien Sozeau",
+    "foundry": "NoirBlancRouge",
+    "homepage": "https://github.com/noirblancrouge/Panamera",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Panamera",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","display","elegant","art-deco"],
+    "styles": [
+      {"file":"fonts/ttf/Panamera-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/ttf/Panamera-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/ttf/Panamera-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/ttf/Panamera-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/Panamera-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/ttf/Panamera-Black.ttf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/variable/Panamera%5Bwght%5D.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":700.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/StefanPeev/Perun@adf9092cb460f2c4ad51359ac0053ed693f165b4/",
+    "designer": "Stefan Peev",
+    "foundry": "Stefan Peev",
+    "homepage": "https://github.com/StefanPeev/Perun",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Perun",
+    "scripts": ["cyrillic","greek","latin","latin-ext"],
+    "tags": ["sans-serif","humanist","modern"],
+    "styles": [
+      {"file":"fontra_alternative_build/Normal/instance_ttf/Perun-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"fontra_alternative_build/Normal/instance_ttf/Perun-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fontra_alternative_build/Normal/instance_ttf/Perun-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fontra_alternative_build/Normal/instance_ttf/Perun-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fontra_alternative_build/Normal/instance_ttf/Perun-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fontra_alternative_build/Normal/instance_ttf/Perun-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fontra_alternative_build/Normal/instance_ttf/Perun-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fontra_alternative_build/Italic/instance_ttf/Perun-ThinItalic.ttf","name":"Thin Italic","style":"italic","weight":100},
+      {"file":"fontra_alternative_build/Italic/instance_ttf/Perun-ExtraLightItalic.ttf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fontra_alternative_build/Italic/instance_ttf/Perun-LightItalic.ttf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fontra_alternative_build/Italic/instance_ttf/Perun-Italic.ttf","name":"Regular Italic","style":"italic","weight":400},
+      {"file":"fontra_alternative_build/Italic/instance_ttf/Perun-MediumItalic.ttf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fontra_alternative_build/Italic/instance_ttf/Perun-SemiBoldItalic.ttf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fontra_alternative_build/Italic/instance_ttf/Perun-BoldItalic.ttf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fontra_alternative_build/Normal/variable_ttf/Perun-VF.ttf","name":"Variable","style":"normal","variable":true,"weight":400},
+      {"file":"fontra_alternative_build/Italic/variable_ttf/Perun-Italic-VF.ttf","name":"Variable Italic","style":"italic","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":930.0,"min_value":45.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/orioncactus/pretendard@7aeb0698819be2b4097dae8ec8fe6a795e5cf3ae/",
+    "designer": "Kil Hyung-jin",
+    "foundry": "Kil Hyung-jin",
+    "homepage": "https://github.com/orioncactus/pretendard",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "Pretendard",
+    "scripts": ["cyrillic","greek","korean","latin","latin-ext","vietnamese"],
+    "tags": ["sans-serif","neo-grotesque","ui","modern"],
+    "styles": [
+      {"file":"packages/pretendard/dist/public/static/Pretendard-Thin.otf","name":"Thin","style":"normal","weight":100},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-ExtraLight.otf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-SemiBold.otf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-ExtraBold.otf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"packages/pretendard/dist/public/static/Pretendard-Black.otf","name":"Black","style":"normal","weight":900},
+      {"file":"packages/pretendard/dist/public/variable/PretendardVariable.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-25",
+    "base": "https://cdn.jsdelivr.net/gh/weiweihuanghuang/Prodigy-Sans@e4c4296525d74a4351b2b2aacdb17452248501c2/",
+    "designer": "Wei Huang",
+    "foundry": "Wei Huang",
+    "homepage": "https://github.com/weiweihuanghuang/Prodigy-Sans",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Prodigy Sans",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","grotesque","vintage"],
+    "styles": [
+      {"file":"fonts/desktop/ProdigySans-Thin.otf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/desktop/ProdigySans-ExtraLight.otf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/desktop/ProdigySans-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/desktop/ProdigySans-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/desktop/ProdigySans-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/desktop/ProdigySans-SemiBold.otf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/desktop/ProdigySans-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/desktop/ProdigySans-ExtraBold.otf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/desktop/ProdigySans-Black.otf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/desktop/ProdigySans-ThinItalic.otf","name":"Thin Italic","style":"italic","weight":100},
+      {"file":"fonts/desktop/ProdigySans-ExtraLightItalic.otf","name":"ExtraLight Italic","style":"italic","weight":200},
+      {"file":"fonts/desktop/ProdigySans-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"fonts/desktop/ProdigySans-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/desktop/ProdigySans-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"fonts/desktop/ProdigySans-SemiBoldItalic.otf","name":"SemiBold Italic","style":"italic","weight":600},
+      {"file":"fonts/desktop/ProdigySans-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"fonts/desktop/ProdigySans-ExtraBoldItalic.otf","name":"ExtraBold Italic","style":"italic","weight":800},
+      {"file":"fonts/desktop/ProdigySans-BlackItalic.otf","name":"Black Italic","style":"italic","weight":900}
+    ]
+  },
+  {
+    "added": "2023-07-21",
+    "base": "https://cdn.jsdelivr.net/gh/dennisgrauel/Rag@2b4795d5166627d80912b7037fdcf38e8bfbae99/",
+    "designer": "Dennis Grauel",
+    "foundry": "Dennis Grauel",
+    "homepage": "https://github.com/dennisgrauel/Rag",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Rag",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["serif","editorial","newspapers"],
+    "styles": [
+      {"file":"fonts/otf/Rag-NarrowRegular.otf","name":"Narrow Regular","style":"normal","weight":400},
+      {"file":"fonts/otf/Rag-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/otf/Rag-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/otf/Rag-Black.otf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/otf/Rag-NarrowBlack.otf","name":"Narrow Black","style":"normal","weight":900},
+      {"file":"fonts/otf/Rag-Italic.otf","name":"Italic","style":"italic","weight":400},
+      {"file":"fonts/otf/Rag-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700}
+    ]
+  },
+  {
+    "added": "2021-04-28",
+    "base": "https://cdn.jsdelivr.net/gh/collletttivo/ribes@e5f58f6ef719ff69b599a3155c66f4cecaed0a0f/",
+    "designer": "Luigi Gorlero",
+    "foundry": "Collletttivo",
+    "homepage": "https://www.collletttivo.it/typefaces/ribes",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Ribes",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","display","quirky"],
+    "styles": [
+      {"file":"fonts/Ribes-Light.otf","name":"Light","style":"normal","weight":200},
+      {"file":"fonts/Ribes-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Ribes-Black.otf","name":"Black","style":"normal","weight":900}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/saintjean@a5c7a35d478db8da7ecec2085fb47879383708d5/",
+    "designer": "Collective",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/saintjean",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Saintjean",
+    "scripts": ["latin"],
+    "tags": ["serif","display","quirky"],
+    "styles": [
+      {"file":"fonts/saintjean_Desktop_OTF/Saintjean-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2022-05-20",
+    "axes": [{"default_value":90.0,"max_value":120.0,"min_value":90.0,"name":"Weight","tag":"wght"}],
+    "base": "https://gitlab.com/velvetyne/sligoil/-/raw/d6d999088dff79d3fab81c5661e52f2caa2c479d/",
+    "designer": "Ariel Martín Pérez",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/sligoil",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Sligoil",
+    "preview": "https://cdn.jsdelivr.net/fontsource/fonts/sligoil@latest/latin-400-normal.woff2",
+    "scripts": ["latin","latin-ext","vietnamese"],
+    "tags": ["monospace","coding","modern"],
+    "styles": [
+      {"file":"fonts/ttf/Sligoil-Micro.ttf","name":"Micro","style":"normal","weight":400},
+      {"file":"fonts/ttf/Sligoil-MicroMedium.ttf","name":"Micro Medium","style":"normal","weight":500},
+      {"file":"fonts/ttf/Sligoil-MicroBold.ttf","name":"Micro Bold","style":"normal","weight":700},
+      {"file":"fonts/variable/SligoilVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/Alune/snap-it-mono-font/-/raw/da85fe4d8691ad0011aec1a1ee26d5a623229205/",
+    "foundry": "Alune",
+    "homepage": "https://gitlab.com/Alune/snap-it-mono-font",
+    "license": "ofl",
+    "license_file": "license.md",
+    "name": "Snap-it Mono",
+    "scripts": ["latin"],
+    "tags": ["monospace","display"],
+    "styles": [
+      {"file":"font-files/Snap-itmono-1.6-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2022-04-22",
+    "base": "https://cdn.jsdelivr.net/gh/jhudson100/Solitus-font@1963e6b7f2b796dc9edbdb14df4dce6bea8ee2f7/",
+    "foundry": "jhudson100",
+    "homepage": "https://github.com/jhudson100/Solitus-font",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Solitus",
+    "scripts": ["latin"],
+    "tags": ["serif","display"],
+    "styles": [
+      {"file":"Solitus.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/Sporting-Grotesque@cf0a5a6350d61f9d299ca1c82f42f4c92dc2ff8c/",
+    "designer": "Lucas Le Bihan",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/Sporting-Grotesque",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Sporting Grotesque",
+    "scripts": ["greek","latin"],
+    "tags": ["sans-serif","grotesque","wide","modern"],
+    "styles": [
+      {"file":"fonts/SportingGrotesque-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/SportingGrotesque-Bold.otf","name":"Bold","style":"normal","weight":700}
+    ]
+  },
+  {
+    "added": "2021-04-28",
+    "axes": [{"default_value":100.0,"max_value":200.0,"min_value":100.0,"name":"Width","tag":"wdth"},{"default_value":10.0,"max_value":200.0,"min_value":10.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/collletttivo/sprat@bdf9c50243d647290ecb21555b03a1aafba447ac/",
+    "designer": "Ethan Nakache",
+    "foundry": "Collletttivo",
+    "homepage": "https://www.collletttivo.it/typefaces/sprat",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Sprat",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["serif","display","vintage","editorial"],
+    "styles": [
+      {"file":"fonts/Sprat-CondensedThin.otf","name":"Condensed Thin","style":"normal","weight":100},
+      {"file":"fonts/Sprat-ExtendedThin.otf","name":"Extended Thin","style":"normal","weight":100},
+      {"file":"fonts/Sprat-Thin.otf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/Sprat-CondensedLight.otf","name":"Condensed Light","style":"normal","weight":300},
+      {"file":"fonts/Sprat-ExtendedLight.otf","name":"Extended Light","style":"normal","weight":300},
+      {"file":"fonts/Sprat-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/Sprat-CondesedRegular.otf","name":"Condesed Regular","style":"normal","weight":400},
+      {"file":"fonts/Sprat-ExtendedRegular.otf","name":"Extended Regular","style":"normal","weight":400},
+      {"file":"fonts/Sprat-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/Sprat-CondensedMedium.otf","name":"Condensed Medium","style":"normal","weight":500},
+      {"file":"fonts/Sprat-ExtendedMedium.otf","name":"Extended Medium","style":"normal","weight":500},
+      {"file":"fonts/Sprat-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/Sprat-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/Sprat-CondensedBold.otf","name":"Condensed Bold","style":"normal","weight":700},
+      {"file":"fonts/Sprat-ExtendedBold.otf","name":"Extended Bold","style":"normal","weight":700},
+      {"file":"fonts/Sprat-Black.otf","name":"Black","style":"normal","weight":900},
+      {"file":"fonts/Sprat-CondensedBlack.otf","name":"Condensed Black","style":"normal","weight":900},
+      {"file":"fonts/Sprat-ExtendedBlack.otf","name":"Extended Black","style":"normal","weight":900},
+      {"file":"fonts/SpratVF.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "axes": [{"default_value":400.0,"max_value":900.0,"min_value":100.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/sun-typeface/SUIT@55118d981336d8fce005eb62888c12c0568ef7b0/",
+    "designer": "SUNN YOUN",
+    "foundry": "SUNN YOUN",
+    "homepage": "https://github.com/sun-typeface/SUIT",
+    "license": "ofl",
+    "license_file": "LICENSE",
+    "name": "SUIT",
+    "scripts": ["korean","latin"],
+    "tags": ["sans-serif","geometric","ui","minimal"],
+    "styles": [
+      {"file":"fonts/static/ttf/SUIT-Thin.ttf","name":"Thin","style":"normal","weight":100},
+      {"file":"fonts/static/ttf/SUIT-ExtraLight.ttf","name":"ExtraLight","style":"normal","weight":200},
+      {"file":"fonts/static/ttf/SUIT-Light.ttf","name":"Light","style":"normal","weight":300},
+      {"file":"fonts/static/ttf/SUIT-Regular.ttf","name":"Regular","style":"normal","weight":400},
+      {"file":"fonts/static/ttf/SUIT-Medium.ttf","name":"Medium","style":"normal","weight":500},
+      {"file":"fonts/static/ttf/SUIT-SemiBold.ttf","name":"SemiBold","style":"normal","weight":600},
+      {"file":"fonts/static/ttf/SUIT-Bold.ttf","name":"Bold","style":"normal","weight":700},
+      {"file":"fonts/static/ttf/SUIT-ExtraBold.ttf","name":"ExtraBold","style":"normal","weight":800},
+      {"file":"fonts/static/ttf/SUIT-Heavy.ttf","name":"Heavy","style":"normal","weight":900},
+      {"file":"fonts/variable/ttf/SUIT-Variable.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/dennisgrauel/The-Sunday-Paper-fonts@2cb7c14b9d67936a3a908437f3c11d036d1b832e/",
+    "foundry": "Dennis Grauel",
+    "homepage": "https://github.com/dennisgrauel/The-Sunday-Paper-fonts",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Sunday Collaborative Alphabet",
+    "scripts": ["latin"],
+    "tags": ["display","experimental","handdrawn"],
+    "styles": [
+      {"file":"Sunday%20Collaborative%20Alphabet/fonts/otf/SundayCollaborativeAlphabet-Hairline.otf","name":"Hairline","style":"normal","weight":100},
+      {"file":"Sunday%20Collaborative%20Alphabet/fonts/otf/SundayCollaborativeAlphabet-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"Sunday%20Collaborative%20Alphabet/fonts/otf/SundayCollaborativeAlphabet-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"Sunday%20Collaborative%20Alphabet/fonts/otf/SundayCollaborativeAlphabet-Black.otf","name":"Black","style":"normal","weight":900}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/dennisgrauel/The-Sunday-Paper-fonts@2cb7c14b9d67936a3a908437f3c11d036d1b832e/",
+    "designer": "Dennis Grauel",
+    "foundry": "Dennis Grauel",
+    "homepage": "https://github.com/dennisgrauel/The-Sunday-Paper-fonts",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Sunday Masthead",
+    "scripts": ["latin"],
+    "tags": ["blackletter","display","newspapers"],
+    "styles": [
+      {"file":"Sunday%20Masthead/fonts/otf/SundayMasthead-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "base": "https://cdn.jsdelivr.net/gh/dennisgrauel/The-Sunday-Paper-fonts@2cb7c14b9d67936a3a908437f3c11d036d1b832e/",
+    "foundry": "Dennis Grauel",
+    "homepage": "https://github.com/dennisgrauel/The-Sunday-Paper-fonts",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Sunday Protest Marker",
+    "scripts": ["latin"],
+    "tags": ["handwriting","marker","display"],
+    "styles": [
+      {"file":"Sunday%20Protest%20Marker/fonts/otf/SundayProtestMarker-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "base": "https://cdn.jsdelivr.net/gh/velvetyne/Trickster@751b1fa5fd5293614d0eb4df4962ec195fa243ab/",
+    "designer": "Jean-Baptiste Morizot",
+    "foundry": "Velvetyne",
+    "homepage": "https://github.com/velvetyne/Trickster",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Trickster",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["serif","display","quirky","medieval"],
+    "styles": [
+      {"file":"fonts/Trickster-Reg.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2023-12-12",
+    "axes": [{"default_value":0.0,"max_value":8.0,"min_value":0.0,"name":"Slant","tag":"slnt"}],
+    "base": "https://cdn.jsdelivr.net/gh/kaspernordkvist/uncut_plan8@ff4eb9afdcec3f34e259c08c7ce5384a1660cf7c/",
+    "designer": "Kasper Nordkvist",
+    "foundry": "Uncut.wtf",
+    "homepage": "https://github.com/kaspernordkvist/uncut_plan8",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Uncut Plan8",
+    "scripts": ["latin"],
+    "tags": ["display","futuristic","retro"],
+    "styles": [
+      {"file":"Static/UncutPlan8-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"Static/UncutPlan8-RegularItalic.otf","name":"Regular Italic","style":"italic","weight":400},
+      {"file":"Variable/UncutPlan8-Variable.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "added": "2022-01-12",
+    "axes": [{"default_value":0.0,"max_value":11.0,"min_value":0.0,"name":"Italic","tag":"ital"},{"default_value":400.0,"max_value":700.0,"min_value":300.0,"name":"Weight","tag":"wght"}],
+    "base": "https://cdn.jsdelivr.net/gh/kaspernordkvist/uncut_sans@b3b42467781e3bd98c68f2d70eba325196e7d9c5/",
+    "designer": "Kasper Nordkvist",
+    "foundry": "Uncut.wtf",
+    "homepage": "https://uncut.wtf/sans-serif/uncut-sans/",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "Uncut Sans",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","neo-grotesque","modern"],
+    "styles": [
+      {"file":"Static/UncutSans-Light.otf","name":"Light","style":"normal","weight":300},
+      {"file":"Static/UncutSans-Book.otf","name":"Book","style":"normal","weight":350},
+      {"file":"Static/UncutSans-Regular.otf","name":"Regular","style":"normal","weight":400},
+      {"file":"Static/UncutSans-Medium.otf","name":"Medium","style":"normal","weight":500},
+      {"file":"Static/UncutSans-Semibold.otf","name":"Semibold","style":"normal","weight":600},
+      {"file":"Static/UncutSans-Bold.otf","name":"Bold","style":"normal","weight":700},
+      {"file":"Static/UncutSans-LightItalic.otf","name":"Light Italic","style":"italic","weight":300},
+      {"file":"Static/UncutSans-BookItalic.otf","name":"Book Italic","style":"italic","weight":350},
+      {"file":"Static/UncutSans-RegularItalic.otf","name":"Regular Italic","style":"italic","weight":400},
+      {"file":"Static/UncutSans-MediumItalic.otf","name":"Medium Italic","style":"italic","weight":500},
+      {"file":"Static/UncutSans-SemiboldItalic.otf","name":"Semibold Italic","style":"italic","weight":600},
+      {"file":"Static/UncutSans-BoldItalic.otf","name":"Bold Italic","style":"italic","weight":700},
+      {"file":"Variable/UncutSans-Variable.ttf","name":"Variable","style":"normal","variable":true,"weight":400}
+    ]
+  },
+  {
+    "base": "https://gitlab.com/velvetyne/vg5000/-/raw/e4eeaed973f75fd5bafe2c69de60e8ad0f710f58/",
+    "designer": "Justin Bihan",
+    "foundry": "Velvetyne",
+    "homepage": "https://gitlab.com/velvetyne/vg5000",
+    "license": "ofl",
+    "license_file": "LICENSE.txt",
+    "name": "VG5000",
+    "scripts": ["latin"],
+    "tags": ["pixel","retro","futuristic","display"],
+    "styles": [
+      {"file":"fonts/VG5000-Regular.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-11",
+    "base": "https://cdn.jsdelivr.net/gh/violetoffice/violet_sans@e332826cf8445d60bf17bd21c07eafb052cf9070/",
+    "designer": "Calvin Waterman",
+    "foundry": "Violet Office",
+    "homepage": "https://github.com/violetoffice/violet_sans",
+    "license": "ofl",
+    "license_file": "OFL.txt",
+    "name": "Violet Sans",
+    "scripts": ["latin","latin-ext"],
+    "tags": ["sans-serif","modern","friendly"],
+    "styles": [
+      {"file":"fonts/TTF/VioletSans-Regular.ttf","name":"Regular","style":"normal","weight":400}
+    ]
+  },
+  {
+    "added": "2021-04-27",
+    "base": "https://cdn.jsdelivr.net/gh/lorene-cn/zarathustra-typeface@407e2ea59e76081474fc2591fa892b7da0c7c8ca/",
+    "foundry": "Lorène Ceccon",
+    "homepage": "https://github.com/lorene-cn/zarathustra-typeface",
+    "license": "ofl",
+    "license_file": "LICENSE.md",
+    "name": "Zarathustra",
+    "scripts": ["latin"],
+    "tags": ["display","experimental","calligraphic"],
+    "styles": [
+      {"file":"ZAR_font/zarathustra-v01.otf","name":"Regular","style":"normal","weight":400}
+    ]
+  }
+]

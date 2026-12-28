@@ -18,7 +18,8 @@ use crate::model::{
 /// and tracked indexed custom tags in `family_custom_tags`.
 /// 7 added the scripts of fonts.
 /// 8 added the notes from `family.toml`.
-const SCHEMA_VERSION: i32 = 8;
+/// 9 has no new columns, but more fonts in the catalogs, which must be fetched again.
+const SCHEMA_VERSION: i32 = 9;
 
 /// Remember which files were read last, so unchanged ones are not read again.
 /// An older yafa version leaves these tables behind when it resets a newer database.
@@ -254,12 +255,15 @@ impl CacheDb {
             return Ok(());
         }
 
-        if version == 7 {
-            // Without its stamp, a `family.toml` is read again, and it may already have notes.
-            tx.execute_batch(
-                "ALTER TABLE local_families ADD COLUMN notes TEXT;
-                 DELETE FROM family_manifests;",
-            )?;
+        if matches!(version, 7 | 8) {
+            if version == 7 {
+                // Without its stamp, a `family.toml` is read again. It may already have notes.
+                tx.execute_batch(
+                    "ALTER TABLE local_families ADD COLUMN notes TEXT;
+                     DELETE FROM family_manifests;",
+                )?;
+            }
+            tx.execute_batch("DELETE FROM provider_sync_state;")?;
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
             return Ok(());

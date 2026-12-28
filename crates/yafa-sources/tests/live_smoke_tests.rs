@@ -5,31 +5,40 @@ use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use futures_util::stream::{self, StreamExt};
 use yafa_core::{
     CacheDb, CollisionPolicy, FormatPreference, InstallFamily, NerdFontVariant, YafaPaths,
     YafaState,
 };
 use yafa_sources::{
-    ALL_PROVIDERS, DownloadProgress, FontProvider, FontSourceOffer, FontSquirrelProvider,
-    FontshareProvider, FontsourceProvider, GoogleFontsProvider, IndieFoundriesProvider,
-    InstallRequest, MergedCatalogFamily, NerdFontsProvider, PreviewCache, ProviderKind,
-    ProviderSyncStatus, ReqwestHttpClient, SyncOptions, download_offer_bundle,
+    ALL_PROVIDERS, DownloadProgress, FontLibraryProvider, FontProvider, FontSourceOffer,
+    FontSquirrelProvider, FontshareProvider, FontsourceProvider, GoogleFontsProvider,
+    IndieFoundriesProvider, InstallRequest, MergedCatalogFamily, NerdFontsProvider, PreviewCache,
+    ProviderKind, ProviderSyncStatus, ReqwestHttpClient, SyncOptions, download_offer_bundle,
     ingest_downloaded_bundle, load_merged_catalog, sync_all_providers,
 };
 
 async fn live_catalog(http: &ReqwestHttpClient) -> Vec<MergedCatalogFamily> {
-    let providers: [Box<dyn FontProvider>; 6] = [
+    let providers: Vec<Box<dyn FontProvider>> = vec![
         Box::new(GoogleFontsProvider::new()),
         Box::new(FontshareProvider::new()),
         Box::new(FontsourceProvider::new()),
         Box::new(NerdFontsProvider::new()),
         Box::new(IndieFoundriesProvider::new()),
         Box::new(FontSquirrelProvider::new()),
+        Box::new(FontLibraryProvider::new()),
     ];
+    assert_eq!(providers.len(), ALL_PROVIDERS.len());
+    catalog_of(&providers, http).await
+}
+
+async fn catalog_of(
+    providers: &[Box<dyn FontProvider>],
+    http: &ReqwestHttpClient,
+) -> Vec<MergedCatalogFamily> {
     let providers: Vec<&dyn FontProvider> = providers.iter().map(Box::as_ref).collect();
     let mut db = CacheDb::open_in_memory().unwrap();
     let outcomes = sync_all_providers(&providers, http, &mut db, SyncOptions::default()).await;
-    assert_eq!(outcomes.len(), ALL_PROVIDERS.len());
     for outcome in &outcomes {
         println!("{outcome:?}");
         assert!(matches!(outcome.status, ProviderSyncStatus::Updated { .. }));
@@ -79,6 +88,8 @@ async fn every_provider_loads_and_shows_previews() {
         ProviderKind::Fontshare,
         ProviderKind::Fontsource,
         ProviderKind::NerdFonts,
+        ProviderKind::IndieFoundries,
+        ProviderKind::FontLibrary,
     ] {
         urls.extend(
             catalog
@@ -147,13 +158,6 @@ async fn every_provider_installs() {
         (ProviderKind::IndieFoundries, "league-spartan", fixed, &none),
         (
             ProviderKind::IndieFoundries,
-            "league-gothic",
-            variable,
-            &none,
-        ),
-        (ProviderKind::IndieFoundries, "avara", variable, &none),
-        (
-            ProviderKind::IndieFoundries,
             "sporting-grotesque",
             variable,
             &none,
@@ -169,6 +173,96 @@ async fn every_provider_installs() {
             },
             format_preference,
             nerd_font_extras,
+        };
+        let result = install(&request, &http).await;
+        println!("{provider:?} {slug} {format_preference:?}: {result:#?}");
+        if let Err(err) = result {
+            failures.push(format!("{slug}: {err}"));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Loads the preview of every hand-picked font and of some from Font Library, and installs a few.
+#[tokio::test]
+#[ignore = "needs the network"]
+async fn open_foundries_and_font_library_work() {
+    let http = ReqwestHttpClient::new().unwrap();
+    let catalog = catalog_of(
+        &[
+            Box::new(IndieFoundriesProvider::bundled()),
+            Box::new(FontLibraryProvider::new()),
+        ],
+        &http,
+    )
+    .await;
+    println!("{} families", catalog.len());
+    let offers = |provider: ProviderKind| {
+        catalog.iter().filter_map(move |family| {
+            std::iter::once(&family.primary_source)
+                .chain(&family.alternative_sources)
+                .find(|offer| offer.provider == provider)
+        })
+    };
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let cache = PreviewCache::from_mb(tmp.path().to_path_buf(), 500);
+    let previews: Vec<String> = offers(ProviderKind::IndieFoundries)
+        .chain(offers(ProviderKind::FontLibrary).step_by(40))
+        .map(|offer| offer.preview_font_url.clone().expect("preview address"))
+        .collect();
+    println!("{} previews", previews.len());
+    let mut failures: Vec<String> = stream::iter(previews)
+        .map(|url| {
+            let (cache, http) = (&cache, &http);
+            async move {
+                let result = cache.get_or_fetch_preview(&url, http).await;
+                result.err().map(|err| format!("{url}: {err}"))
+            }
+        })
+        .buffer_unordered(8)
+        .filter_map(|failure| async move { failure })
+        .collect()
+        .await;
+
+    let none = BTreeSet::new();
+    for (provider, slug, format_preference) in [
+        (
+            ProviderKind::IndieFoundries,
+            "league-spartan",
+            FormatPreference::VariablePreferred,
+        ),
+        (
+            ProviderKind::IndieFoundries,
+            "league-spartan",
+            FormatPreference::StaticPreferred,
+        ),
+        // On GitLab.
+        (
+            ProviderKind::IndieFoundries,
+            "gulax",
+            FormatPreference::VariablePreferred,
+        ),
+        (
+            ProviderKind::IndieFoundries,
+            "monaspace-neon",
+            FormatPreference::VariablePreferred,
+        ),
+        (
+            ProviderKind::FontLibrary,
+            "old-standard-plus",
+            FormatPreference::VariablePreferred,
+        ),
+    ] {
+        let (family, offer) = offer(&catalog, slug, &provider);
+        let request = InstallRequest {
+            offer,
+            family: InstallFamily {
+                slug: &family.slug,
+                name: &family.name,
+            },
+            format_preference,
+            nerd_font_extras: &none,
         };
         let result = install(&request, &http).await;
         println!("{provider:?} {slug} {format_preference:?}: {result:#?}");

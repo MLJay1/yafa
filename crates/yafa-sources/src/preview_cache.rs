@@ -329,7 +329,7 @@ async fn fetch_preview_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>>
         },
         Ok(body) => body,
     };
-    match extract_css_font_url(&body) {
+    match extract_css_font_url(&body, url) {
         Some(font_url) => fetch_font(&font_url, http).await,
         None => decompress_if_woff2(body).await,
     }
@@ -354,9 +354,11 @@ async fn fetch(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
     Ok(resp.require_ok(url)?.body)
 }
 
-fn extract_css_font_url(body: &[u8]) -> Option<String> {
+/// Address of the font that suits a preview best in the stylesheet from `css_url`: one with Latin
+/// letters, and rather a regular than a bold or italic one.
+fn extract_css_font_url(body: &[u8], css_url: &str) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
-    let mut best: Option<(u8, String)> = None;
+    let mut best: Option<((u8, bool), String)> = None;
     let mut cursor = 0usize;
 
     while let Some(rel_face) = text[cursor..].find("@font-face") {
@@ -375,7 +377,7 @@ fn extract_css_font_url(body: &[u8]) -> Option<String> {
         let block = &text[block_start..block_start + rel_close];
         cursor = block_start + rel_close + 1;
 
-        let Some(url) = extract_http_url_from_css_block(block) else {
+        let Some(url) = extract_url_from_css_block(block, css_url) else {
             continue;
         };
         let lower_block = block.to_ascii_lowercase();
@@ -395,13 +397,14 @@ fn extract_css_font_url(body: &[u8]) -> Option<String> {
         } else {
             0
         };
+        let score = (score, is_regular_face(&lower_block));
 
         if best
             .as_ref()
             .is_none_or(|(best_score, _)| score > *best_score)
         {
             best = Some((score, url));
-            if score == 3 {
+            if score == (3, true) {
                 break;
             }
         }
@@ -417,7 +420,19 @@ fn extract_last_css_comment(prefix: &str) -> Option<String> {
     (!content.is_empty()).then(|| content.to_string())
 }
 
-fn extract_http_url_from_css_block(block: &str) -> Option<String> {
+/// Whether a lowercase `@font-face` block is for upright text of normal weight.
+fn is_regular_face(lower_block: &str) -> bool {
+    let value_of = |property: &str| {
+        lower_block.split(';').find_map(|declaration| {
+            let (name, value) = declaration.split_once(':')?;
+            (name.trim() == property).then(|| value.trim())
+        })
+    };
+    matches!(value_of("font-style"), None | Some("normal"))
+        && matches!(value_of("font-weight"), None | Some("normal" | "400"))
+}
+
+fn extract_url_from_css_block(block: &str, css_url: &str) -> Option<String> {
     let mut rest = block;
     while let Some(pos) = rest.find("url(") {
         rest = &rest[pos + 4..];
@@ -425,6 +440,12 @@ fn extract_http_url_from_css_block(block: &str) -> Option<String> {
         let raw = rest[..end].trim().trim_matches('"').trim_matches('\'');
         if raw.starts_with("http://") || raw.starts_with("https://") {
             return Some(raw.to_string());
+        }
+        // Relative to the site.
+        if raw.starts_with('/') && !raw.starts_with("//") {
+            let after_scheme = css_url.find("://")? + 3;
+            let site_end = css_url[after_scheme..].find('/')? + after_scheme;
+            return Some(format!("{}{raw}", &css_url[..site_end]));
         }
         rest = &rest[end + 1..];
     }

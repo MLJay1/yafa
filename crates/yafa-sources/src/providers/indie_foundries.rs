@@ -1,83 +1,47 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Deserialize;
-use yafa_core::{LicenseKind, normalize_tag, slugify_family};
+use serde::{Deserialize, Serialize};
+use yafa_core::{AxisInfo, FontFormat, FontStyle, LicenseKind, normalize_tag, slugify_family};
 
 use crate::error::Result;
 use crate::http::{BoxFuture, HttpClient, HttpRequestHeaders};
-use crate::model::{CatalogEntry, ProviderKind, canonicalize_tags};
+use crate::model::{CatalogEntry, CatalogStyle, ProviderKind, canonicalize_tags};
 use crate::provider::{FontProvider, ProviderFetchResult};
 use crate::providers::parse_items;
 
-const DEFAULT_INDIE_MANIFEST_JSON: &str = r#"[
-  {
-    "name": "League Spartan",
-    "designer": "The League of Moveable Type",
-    "license": "ofl",
-    "is_variable": true,
-    "homepage_url": "https://www.theleagueofmoveabletype.com/league-spartan",
-    "download_url": "https://github.com/theleagueof/league-spartan/releases/download/2.220/LeagueSpartan-2.220.zip",
-    "tags": ["sans-serif", "geometric", "display", "variable"],
-    "date_added": "2020-01-15"
-  },
-  {
-    "name": "League Gothic",
-    "designer": "The League of Moveable Type",
-    "license": "ofl",
-    "is_variable": false,
-    "homepage_url": "https://www.theleagueofmoveabletype.com/league-gothic",
-    "download_url": "https://github.com/theleagueof/league-gothic/releases/download/1.601/LeagueGothic-1.601.zip",
-    "tags": ["sans-serif", "condensed", "display"],
-    "date_added": "2020-01-10"
-  },
-  {
-    "name": "Avara",
-    "designer": "Velvetyne Type Foundry",
-    "license": "ofl",
-    "is_variable": false,
-    "homepage_url": "https://velvetyne.fr/fonts/avara/",
-    "download_url": "https://gitlab.com/velvetyne/avara/-/archive/master/avara-master.zip",
-    "tags": ["serif", "display", "editorial"],
-    "date_added": "2019-06-01"
-  },
-  {
-    "name": "Sporting Grotesque",
-    "designer": "Velvetyne Type Foundry",
-    "license": "ofl",
-    "is_variable": false,
-    "homepage_url": "https://velvetyne.fr/fonts/sporting-grotesque/",
-    "download_url": "https://gitlab.com/velvetyne/Sporting-Grotesque/-/archive/main/Sporting-Grotesque-main.zip",
-    "tags": ["sans-serif", "grotesque", "modern"],
-    "date_added": "2019-04-01"
-  },
-  {
-    "name": "Uncut Sans",
-    "designer": "Uncut.wtf",
-    "license": "ofl",
-    "is_variable": true,
-    "homepage_url": "https://uncut.wtf/sans-serif/uncut-sans/",
-    "download_url": "https://github.com/kaspernordkvist/uncut_sans/archive/refs/heads/main.zip",
-    "tags": ["sans-serif", "neo-grotesque", "variable", "modern"],
-    "date_added": "2022-09-01"
-  }
-]"#;
+/// Written by `examples/update_open_foundries.rs`.
+const BUNDLED_CATALOG: &str = include_str!("../../data/open_foundries.json");
 
-/// Curated open-licensed indie foundries provider (Velvetyne, League of Moveable Type, Uncut.wtf).
-#[derive(Debug, Clone, Default)]
+/// The same file in its latest version, so that new fonts don't need a new Yafa.
+const LATEST_CATALOG_URL: &str = "https://raw.githubusercontent.com/MLJay1/yafa/main/crates/yafa-sources/data/open_foundries.json";
+
+/// Hand-picked fonts of small foundries and open source projects, straight from their
+/// repositories. Every address names a fixed revision, so a font never changes unnoticed.
+#[derive(Debug, Clone)]
 pub struct IndieFoundriesProvider {
-    manifest_url: Option<String>,
+    catalog_url: Option<String>,
+}
+
+impl Default for IndieFoundriesProvider {
+    fn default() -> Self {
+        Self::with_url(LATEST_CATALOG_URL)
+    }
 }
 
 impl IndieFoundriesProvider {
-    /// Serves the embedded curated indie foundry manifest offline.
+    /// Loads the latest catalog, or uses the bundled one if that doesn't work.
     pub fn new() -> Self {
-        Self { manifest_url: None }
+        Self::default()
     }
 
-    /// Fetches a remote JSON manifest with conditional ETag/`304` support.
-    pub fn with_url(manifest_url: impl Into<String>) -> Self {
+    /// Uses only the bundled catalog.
+    pub fn bundled() -> Self {
+        Self { catalog_url: None }
+    }
+
+    pub fn with_url(catalog_url: impl Into<String>) -> Self {
         Self {
-            manifest_url: Some(manifest_url.into()),
+            catalog_url: Some(catalog_url.into()),
         }
     }
 }
@@ -97,102 +61,142 @@ impl FontProvider for IndieFoundriesProvider {
         headers: &'a HttpRequestHeaders,
     ) -> BoxFuture<'a, Result<ProviderFetchResult>> {
         Box::pin(async move {
-            let Some(url) = &self.manifest_url else {
-                let entries = parse_indie_manifest_json(DEFAULT_INDIE_MANIFEST_JSON)?;
-                return Ok(ProviderFetchResult::Updated {
-                    entries,
-                    etag: None,
-                    last_modified: None,
-                });
-            };
-
-            let resp = http.get(url, headers).await?;
-            if resp.status == 304 {
-                return Ok(ProviderFetchResult::NotModified);
+            if let Some(url) = &self.catalog_url
+                && let Ok(latest) = fetch_latest(url, http, headers).await
+            {
+                return Ok(latest);
             }
-            let resp = resp.require_ok(url)?;
-
-            let raw = String::from_utf8_lossy(&resp.body);
-            let entries = parse_indie_manifest_json(&raw)?;
             Ok(ProviderFetchResult::Updated {
-                entries,
-                etag: resp.etag,
-                last_modified: resp.last_modified,
+                entries: parse_open_foundries_json(BUNDLED_CATALOG)?,
+                etag: None,
+                last_modified: None,
             })
         })
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct IndieItem {
-    name: String,
-    #[serde(default)]
-    designer: Option<String>,
-    #[serde(default)]
-    foundry: Option<String>,
-    #[serde(default)]
-    license: Option<String>,
-    #[serde(default)]
-    is_variable: bool,
-    #[serde(default)]
-    homepage_url: Option<String>,
-    #[serde(default)]
-    download_url: Option<String>,
-    #[serde(default)]
-    preview_font_url: Option<String>,
-    #[serde(default)]
-    tags: Vec<String>,
-    #[serde(default)]
-    date_added: Option<String>,
+async fn fetch_latest(
+    url: &str,
+    http: &dyn HttpClient,
+    headers: &HttpRequestHeaders,
+) -> Result<ProviderFetchResult> {
+    let resp = http.get(url, headers).await?;
+    if resp.status == 304 {
+        return Ok(ProviderFetchResult::NotModified);
+    }
+    let resp = resp.require_ok(url)?;
+    Ok(ProviderFetchResult::Updated {
+        entries: parse_open_foundries_json(&String::from_utf8_lossy(&resp.body))?,
+        etag: resp.etag,
+        last_modified: resp.last_modified,
+    })
 }
 
-/// Parses an indie foundry manifest JSON array.
-pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
-    let items: Vec<IndieItem> = parse_items(serde_json::from_str(raw)?)?;
-    let mut entries = Vec::with_capacity(items.len());
+/// A font in `open_foundries.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenFoundryFont {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub designer: Option<String>,
+    pub foundry: String,
+    pub license: LicenseKind,
+    pub homepage: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<String>,
+    pub tags: Vec<String>,
+    pub scripts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axes: Vec<AxisInfo>,
+    /// Address all files are relative to. Ends with a slash.
+    pub base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_file: Option<String>,
+    /// Address of a better preview than the files themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    pub styles: Vec<OpenFoundryStyle>,
+}
 
-    for item in items {
-        let slug = slugify_family(&item.name);
-        let mut tags: BTreeSet<String> = item
-            .tags
-            .into_iter()
-            .map(|t| normalize_tag(&t))
-            .filter(|t| !t.is_empty())
-            .collect();
-        canonicalize_tags(&mut tags);
-        let license = item
-            .license
-            .as_deref()
-            .map(LicenseKind::from_str_lossy)
-            .unwrap_or_default();
-        let foundry = item.foundry.or_else(|| item.designer.clone());
+/// One font file of an [`OpenFoundryFont`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenFoundryStyle {
+    pub name: String,
+    pub weight: u16,
+    pub style: FontStyle,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub variable: bool,
+    pub file: String,
+}
 
-        entries.push(CatalogEntry {
-            provider: ProviderKind::IndieFoundries,
-            provider_font_id: slug.clone(),
-            slug,
-            name: item.name,
-            designer: item.designer,
-            foundry,
-            license,
-            license_url: None,
-            homepage_url: item.homepage_url,
-            is_variable: item.is_variable,
-            axes: Vec::new(),
-            styles: Vec::new(),
-            download_url: item.download_url,
-            preview_font_url: item
-                .preview_font_url
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            tags,
-            tag_weights: BTreeMap::new(),
-            popularity_score: None,
-            missing_charsets: Vec::new(),
-            scripts: BTreeSet::from(["latin".to_string()]),
-            date_added: item.date_added,
-        });
+/// Parses `open_foundries.json`.
+pub fn parse_open_foundries_json(raw: &str) -> Result<Vec<CatalogEntry>> {
+    let fonts: Vec<OpenFoundryFont> = parse_items(serde_json::from_str(raw)?)?;
+    Ok(fonts
+        .into_iter()
+        .filter(|font| font.base.starts_with("https://"))
+        .map(catalog_entry)
+        .collect())
+}
+
+fn catalog_entry(font: OpenFoundryFont) -> CatalogEntry {
+    let slug = slugify_family(&font.name);
+    let mut tags: BTreeSet<String> = font
+        .tags
+        .iter()
+        .map(|t| normalize_tag(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    canonicalize_tags(&mut tags);
+
+    let styles: Vec<CatalogStyle> = font
+        .styles
+        .into_iter()
+        .map(|style| CatalogStyle {
+            format: if style.file.to_ascii_lowercase().ends_with(".otf") {
+                FontFormat::Otf
+            } else {
+                FontFormat::Ttf
+            },
+            name: style.name,
+            weight: style.weight,
+            style: style.style,
+            is_variable: style.variable,
+            download_url: Some(format!("{}{}", font.base, style.file)),
+        })
+        .collect();
+    let plainest = styles.iter().min_by_key(|s| {
+        (
+            s.style != FontStyle::Normal,
+            s.is_variable,
+            s.weight.abs_diff(400),
+            // "Regular" rather than "Condensed Regular".
+            s.name.len(),
+        )
+    });
+    let preview_font_url = font
+        .preview
+        .or_else(|| plainest.and_then(|s| s.download_url.clone()));
+
+    CatalogEntry {
+        provider: ProviderKind::IndieFoundries,
+        provider_font_id: slug.clone(),
+        slug,
+        name: font.name,
+        designer: font.designer,
+        foundry: Some(font.foundry),
+        license: font.license,
+        license_url: font.license_file.map(|file| format!("{}{file}", font.base)),
+        homepage_url: Some(font.homepage),
+        is_variable: styles.iter().any(|s| s.is_variable),
+        axes: font.axes,
+        styles,
+        download_url: Some(font.base),
+        preview_font_url,
+        tags,
+        tag_weights: BTreeMap::new(),
+        popularity_score: None,
+        missing_charsets: Vec::new(),
+        scripts: font.scripts.into_iter().collect(),
+        date_added: font.added,
     }
-
-    Ok(entries)
 }

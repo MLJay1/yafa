@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use yafa_core::{FamilySummary, YafaState, normalize_tag};
 
 use crate::model::{
-    CatalogEntry, CatalogFilter, FontSourceOffer, LocalStatus, MergedCatalogFamily, source_priority,
+    CatalogEntry, CatalogFilter, FontSourceOffer, LocalStatus, MergedCatalogFamily, OfferRank,
 };
 
 /// Combines entries for the same font from different providers.
@@ -24,10 +24,7 @@ pub fn merge_catalog_entries(
     entries.sort_by(|a, b| {
         a.slug
             .cmp(&b.slug)
-            .then_with(|| {
-                source_priority(&a.provider, a.is_variable)
-                    .cmp(&source_priority(&b.provider, b.is_variable))
-            })
+            .then_with(|| OfferRank::of(a).cmp(&OfferRank::of(b)))
             .then_with(|| a.provider.as_str().cmp(b.provider.as_str()))
             .then_with(|| a.provider_font_id.cmp(&b.provider_font_id))
     });
@@ -49,9 +46,8 @@ pub fn merge_catalog_entries(
     let mut reserved_slugs: HashSet<String> = buckets.keys().cloned().collect();
     let mut merged = Vec::new();
     for (base_slug, groups) in buckets {
-        for (index, mut group) in groups.into_iter().enumerate() {
-            group.sort_by_key(|e| source_priority(&e.provider, e.is_variable));
-
+        for (index, group) in groups.into_iter().enumerate() {
+            // Sorted above, so the best offer comes first.
             let primary = &group[0];
             // The slug names the library folder, so it has to differ as well.
             let slug = if index == 0 {

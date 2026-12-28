@@ -284,7 +284,8 @@ fn upgrade_from_version_7_keeps_everything_but_reads_family_files_again() {
     drop(old);
 
     let db = CacheDb::open(&path).unwrap();
-    assert!(db.get_provider_sync_state("fontshare").unwrap().is_some());
+    // The font lists are fetched again.
+    assert!(db.get_provider_sync_state("fontshare").unwrap().is_none());
     assert!(db.manifest_stamps().unwrap().is_empty());
 }
 
