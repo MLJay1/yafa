@@ -264,6 +264,8 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
                 trimmed.to_string()
             } else if trimmed.starts_with("//") {
                 format!("https:{trimmed}")
+            } else if trimmed.starts_with('/') {
+                format!("https://cdn.fontshare.com{trimmed}")
             } else {
                 format!("https://{trimmed}")
             };
@@ -285,11 +287,19 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
         let preview_font_url = font
             .styles
             .iter()
-            .find(|s| s.is_variable && !s.is_italic && s.file.is_some())
-            .or_else(|| font.styles.iter().find(|s| s.default && s.file.is_some()))
-            .or_else(|| font.styles.iter().find(|s| s.file.is_some()))
-            .and_then(|s| s.file.as_deref())
-            .and_then(format_style_file);
+            .filter(|s| s.is_variable && !s.is_italic)
+            .find_map(|s| s.file.as_deref().and_then(format_style_file))
+            .or_else(|| {
+                font.styles
+                    .iter()
+                    .filter(|s| s.default)
+                    .find_map(|s| s.file.as_deref().and_then(format_style_file))
+            })
+            .or_else(|| {
+                font.styles
+                    .iter()
+                    .find_map(|s| s.file.as_deref().and_then(format_style_file))
+            });
 
         let styles: Vec<CatalogStyle> = font
             .styles

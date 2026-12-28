@@ -318,8 +318,10 @@ async fn download_gf_files(
     for inline in list.files {
         let name = safe_leaf_filename(&inline.filename);
         if !name.is_empty() {
-            let path = bundle.files_dir().join(name);
-            fs::write(&path, inline.contents).map_err(|e| SourceError::io(&path, e))?;
+            let path = bundle.files_dir().join(&name);
+            if !path.exists() {
+                fs::write(&path, inline.contents).map_err(|e| SourceError::io(&path, e))?;
+            }
         }
     }
     Ok(bundle)
@@ -367,13 +369,32 @@ async fn download_fontsource_files(
     let main_subset = detail
         .def_subset
         .as_deref()
-        .or_else(|| detail.subsets.first().map(String::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            detail
+                .subsets
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+        })
         .unwrap_or("latin");
 
     let mut fonts = Vec::new();
     if detail.variants.is_empty() {
-        for weight in &detail.weights {
-            for style in &detail.styles {
+        let weights = if detail.weights.is_empty() {
+            vec![400]
+        } else {
+            detail.weights.clone()
+        };
+        let styles = if detail.styles.is_empty() {
+            vec!["normal".to_string()]
+        } else {
+            detail.styles.clone()
+        };
+        for weight in &weights {
+            for style in &styles {
                 fonts.push(FontFile {
                     name: safe_leaf_filename(&format!("{}-{weight}-{style}.ttf", detail.id)),
                     url: fontsource_file_url(&detail.id, main_subset, *weight, style),
@@ -441,26 +462,30 @@ async fn download_files(
             "this source offers no desktop font files".into(),
         ));
     }
-    // Filter empty names and disambiguate duplicate leaf filenames so parallel downloads never
-    // race on the same target file path.
-    let mut seen_names = std::collections::HashSet::new();
+    // Filter empty names and disambiguate duplicate file stems (case-insensitively) so parallel
+    // downloads and `finish_font_file`'s extension rewrite never collide on the same target path.
+    let mut seen_stems = std::collections::HashSet::new();
     let mut unique_files = Vec::with_capacity(files.len());
     for mut file in files {
         if file.name.is_empty() {
             continue;
         }
-        if !seen_names.insert(file.name.to_ascii_lowercase()) {
-            let p = Path::new(&file.name);
-            let stem = p.file_stem().unwrap_or_default().to_string_lossy();
-            let ext = p
-                .extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
+        let p = Path::new(&file.name);
+        let stem = p
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let ext = p
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        if !seen_stems.insert(stem.to_ascii_lowercase()) {
             let mut n = 2usize;
             loop {
-                let candidate = format!("{stem}_{n}{ext}");
-                if seen_names.insert(candidate.to_ascii_lowercase()) {
-                    file.name = candidate;
+                let candidate_stem = format!("{stem}_{n}");
+                if seen_stems.insert(candidate_stem.to_ascii_lowercase()) {
+                    file.name = format!("{candidate_stem}{ext}");
                     break;
                 }
                 n += 1;
@@ -478,6 +503,7 @@ async fn download_files(
     let dir = bundle.files_dir();
     let files_total = unique_files.len();
     let received = AtomicU64::new(0);
+    let last_single_total = AtomicU64::new(0);
     let files_done = AtomicUsize::new(0);
     let report = |total| {
         progress(DownloadProgress {
@@ -492,14 +518,23 @@ async fn download_files(
     let jobs: Vec<_> = unique_files
         .into_iter()
         .map(|file| {
-            let (dir, received, files_done, report) = (&dir, &received, &files_done, &report);
+            let (dir, received, last_single_total, files_done, report) =
+                (&dir, &received, &last_single_total, &files_done, &report);
             async move {
                 let path = dir.join(&file.name);
                 let own = AtomicU64::new(0);
                 let on_bytes = |bytes: u64, total: Option<u64>| {
                     let before = own.swap(bytes, Ordering::Relaxed);
                     received.fetch_add(bytes.saturating_sub(before), Ordering::Relaxed);
-                    report(if files_total == 1 { total } else { None });
+                    let reported_total = if files_total == 1 {
+                        if let Some(t) = total {
+                            last_single_total.store(t, Ordering::Relaxed);
+                        }
+                        total
+                    } else {
+                        None
+                    };
+                    report(reported_total);
                 };
 
                 let mut result = http.download(&file.url, &path, &on_bytes).await;
@@ -521,7 +556,13 @@ async fn download_files(
                     }
                 }
                 files_done.fetch_add(1, Ordering::Relaxed);
-                report(None);
+                let final_total = if files_total == 1 {
+                    let t = last_single_total.load(Ordering::Relaxed);
+                    (t > 0).then_some(t)
+                } else {
+                    None
+                };
+                report(final_total);
                 Ok(())
             }
         })
@@ -602,8 +643,52 @@ pub(crate) fn font_extension(head: &[u8]) -> Option<&'static str> {
 
 fn safe_leaf_filename(raw: &str) -> String {
     let leaf = raw.rsplit(['/', '\\']).next().unwrap_or_default();
-    if matches!(leaf, "." | "..") {
+    let cleaned: String = leaf
+        .chars()
+        .map(|ch| {
+            if matches!(ch, ':' | '*' | '?' | '"' | '<' | '>' | '|') || ch.is_control() {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() || matches!(trimmed, "." | "..") {
         return String::new();
     }
-    leaf.replace([':', '*', '?', '"', '<', '>', '|'], "_")
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return String::new();
+    }
+    trimmed.to_string()
 }

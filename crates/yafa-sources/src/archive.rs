@@ -136,6 +136,7 @@ fn unpack_tar_xz(archive: &Path, dest: &Path, wanted: impl Fn(&str) -> bool) -> 
         let mut out = File::create(&target).map_err(|e| SourceError::io(&target, e))?;
         let written = io::copy(&mut entry.take(MAX_ENTRY_BYTES + 1), &mut out).map_err(damaged)?;
         if written > MAX_ENTRY_BYTES {
+            drop(out);
             let _ = fs::remove_file(&target);
             return Err(SourceError::Parse(
                 "an archive entry exceeded the size limit".into(),
@@ -170,7 +171,7 @@ fn safe_relative_path(path: &Path) -> Option<PathBuf> {
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),

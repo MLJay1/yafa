@@ -136,7 +136,7 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         let preview_font_url = font
             .image_preview_font_source
             .as_deref()
-            .map(str::trim)
+            .map(|s| s.trim().trim_start_matches('/'))
             .filter(|s| !s.is_empty())
             .map(|rel| {
                 let encoded = rel
@@ -160,7 +160,8 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             provider_font_id: folder,
             slug,
             name: display_name,
-            designer: Some(font.unpatched_name),
+            designer: (!font.unpatched_name.trim().is_empty())
+                .then(|| font.unpatched_name.trim().to_string()),
             foundry: Some("Nerd Fonts".to_string()),
             license,
             license_url: None,

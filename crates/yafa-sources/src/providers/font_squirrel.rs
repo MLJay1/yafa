@@ -116,26 +116,27 @@ pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             })
             .collect();
 
+        let urlname = item.family_urlname.trim();
         entries.push(CatalogEntry {
             provider: ProviderKind::FontSquirrel,
-            provider_font_id: item.family_urlname.clone(),
+            provider_font_id: if urlname.is_empty() {
+                slug.clone()
+            } else {
+                urlname.to_string()
+            },
             slug,
             name: item.family_name,
             designer: foundry.clone(),
             foundry,
             license: LicenseKind::CommercialFree,
             license_url: None,
-            homepage_url: Some(format!(
-                "https://www.fontsquirrel.com/fonts/{}",
-                item.family_urlname
-            )),
+            homepage_url: (!urlname.is_empty())
+                .then(|| format!("https://www.fontsquirrel.com/fonts/{urlname}")),
             is_variable: false,
             axes: Vec::new(),
             styles,
-            download_url: Some(format!(
-                "https://www.fontsquirrel.com/fonts/download/{}",
-                item.family_urlname
-            )),
+            download_url: (!urlname.is_empty())
+                .then(|| format!("https://www.fontsquirrel.com/fonts/download/{urlname}")),
             preview_font_url: None,
             tags,
             tag_weights: BTreeMap::new(),

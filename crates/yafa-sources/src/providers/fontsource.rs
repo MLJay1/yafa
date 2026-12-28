@@ -114,9 +114,18 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
         // Every file covers a single character set; previews and downloads use the main one.
         let def_subset = item
             .def_subset
-            .clone()
-            .or_else(|| item.subsets.first().cloned())
-            .unwrap_or_else(|| "latin".to_string());
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                item.subsets
+                    .iter()
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .find(|s| !s.is_empty())
+            })
+            .unwrap_or("latin")
+            .to_string();
 
         let missing_charsets = item
             .subsets

@@ -12,7 +12,7 @@ use zeno::{Command, Format, Mask, Origin, Point};
 use crate::error::{RenderError, Result};
 use crate::types::{
     CharsetGroup, FontInspection, InspectedAxis, OpenTypeFeatureInfo, RenderRequest,
-    RenderedSpecimen, TextCoverage,
+    RenderedSpecimen, TextAlign, TextCoverage,
 };
 
 /// Inspects a font binary's variable axes, user-facing OpenType features (GSUB/GPOS),
@@ -189,7 +189,7 @@ pub fn render_specimen_bytes(font_bytes: &[u8], req: &RenderRequest) -> Result<R
 
 pub(crate) fn render_specimen_with_face(
     font_bytes: &[u8],
-    cached_face: Option<&rustybuzz::Face<'_>>,
+    cached_face: Option<&crate::worker::CachedRbFace>,
     req: &RenderRequest,
 ) -> Result<RenderedSpecimen> {
     let font_size = if req.font_size_px.is_finite() {
@@ -228,29 +228,6 @@ pub(crate) fn render_specimen_with_face(
         })
         .collect();
 
-    let mut owned_face;
-    let rb_face: &rustybuzz::Face<'_> = match cached_face {
-        Some(face) if rb_variations.is_empty() => face,
-        Some(face) => {
-            owned_face = face.clone();
-            owned_face.set_variations(&rb_variations);
-            &owned_face
-        }
-        None => {
-            owned_face =
-                rustybuzz::Face::from_slice(font_bytes, req.face_index).ok_or_else(|| {
-                    RenderError::InvalidFont("rustybuzz failed to parse font face".into())
-                })?;
-            if !rb_variations.is_empty() {
-                owned_face.set_variations(&rb_variations);
-            }
-            &owned_face
-        }
-    };
-
-    let upem = rb_face.units_per_em().max(1) as f32;
-    let scale = font_size / upem;
-
     let rb_features: Vec<Feature> = req
         .features
         .iter()
@@ -266,28 +243,47 @@ pub(crate) fn render_specimen_with_face(
 
     let tracking_px = letter_spacing_em * font_size;
     let pad = req.padding_px as f32;
-
-    let shape = |text: &str| shape_line(rb_face, &rb_features, text, scale, tracking_px);
     let max_line_advance = req
         .wrap_width_px
         .filter(|&w| w > 0)
         .map(|max_w| (max_w as f32 - pad * 2.0).max(font_size));
 
-    let mut shaped_lines = Vec::new();
-    if shaped_text.contains('\n') || max_line_advance.is_some() {
-        for raw_para in shaped_text.split('\n') {
-            let para = raw_para.strip_suffix('\r').unwrap_or(raw_para);
-            let whole = shape(para);
-            match max_line_advance {
-                Some(max_adv) if whole.advance_px > max_adv => {
-                    wrap_paragraph(&whole, shape, para, max_adv, &mut shaped_lines);
+    let shape_all = |rb_face: &rustybuzz::Face<'_>| -> Vec<ShapedLine> {
+        let upem = rb_face.units_per_em().max(1) as f32;
+        let scale = font_size / upem;
+        let shape = |text: &str| shape_line(rb_face, &rb_features, text, scale, tracking_px);
+
+        let mut lines = Vec::new();
+        if shaped_text.contains('\n') || max_line_advance.is_some() {
+            for raw_para in shaped_text.split('\n') {
+                let para = raw_para.strip_suffix('\r').unwrap_or(raw_para);
+                let whole = shape(para);
+                match max_line_advance {
+                    Some(max_adv) if whole.advance_px > max_adv => {
+                        wrap_paragraph(&whole, shape, para, max_adv, &mut lines);
+                    }
+                    _ => lines.push(whole),
                 }
-                _ => shaped_lines.push(whole),
             }
+        } else {
+            lines.push(shape(&shaped_text));
         }
-    } else {
-        shaped_lines.push(shape(&shaped_text));
-    }
+        lines
+    };
+
+    let shaped_lines = match cached_face {
+        Some(cached) => cached.with_variations(&rb_variations, shape_all),
+        None => {
+            let mut owned_face = rustybuzz::Face::from_slice(font_bytes, req.face_index)
+                .ok_or_else(|| {
+                    RenderError::InvalidFont("rustybuzz failed to parse font face".into())
+                })?;
+            if !rb_variations.is_empty() {
+                owned_face.set_variations(&rb_variations);
+            }
+            shape_all(&owned_face)
+        }
+    };
 
     let total_glyphs: usize = shaped_lines.iter().map(|line| line.glyphs.len()).sum();
     let mut glyph_ids = Vec::with_capacity(total_glyphs);
@@ -328,15 +324,25 @@ pub(crate) fn render_specimen_with_face(
     } else {
         -font_size * 0.25
     };
-    let line_step_px = (font_size * line_height).max(ascent - descent);
+    let line_step_px = (font_size * line_height).max(font_size * 0.5);
 
     let outlines = sk_font.outline_glyphs();
     let mut pen = ZenoPen::default();
+    let mut outlines_clipped = false;
 
     for (line_idx, line) in shaped_lines.iter().enumerate() {
         let baseline_y = line_idx as f32 * line_step_px;
+        if baseline_y - ascent > MAX_CANVAS_DIM_PX as f32 {
+            outlines_clipped = true;
+            break;
+        }
+        let line_offset_x = match req.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => (max_advance_px - line.advance_px) * 0.5,
+            TextAlign::Right => max_advance_px - line.advance_px,
+        };
         for g in &line.glyphs {
-            pen.set_origin(g.origin_x, baseline_y + g.origin_y_offset);
+            pen.set_origin(line_offset_x + g.origin_x, baseline_y + g.origin_y_offset);
             if let Some(glyph) = outlines.get(GlyphId::new(g.glyph_id)) {
                 let _ = glyph.draw(DrawSettings::unhinted(size, location_ref), &mut pen);
             }
@@ -368,7 +374,8 @@ pub(crate) fn render_specimen_with_face(
     } else {
         1
     };
-    let mut dim_clipped = !raw_width_f.is_finite()
+    let mut dim_clipped = outlines_clipped
+        || !raw_width_f.is_finite()
         || !raw_height_f.is_finite()
         || raw_width_f > MAX_CANVAS_DIM_PX as f32
         || raw_height_f > MAX_CANVAS_DIM_PX as f32;

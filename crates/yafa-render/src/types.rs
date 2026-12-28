@@ -1,5 +1,14 @@
 use bytes::Bytes;
 
+/// Horizontal alignment applied across lines of a multi-line specimen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
 /// Parameters for shaping and rasterizing a single font specimen strip.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderRequest {
@@ -18,6 +27,7 @@ pub struct RenderRequest {
     pub letter_spacing_em: f32,
     pub line_height: f32,
     pub wrap_width_px: Option<u32>,
+    pub align: TextAlign,
 }
 
 impl RenderRequest {
@@ -36,6 +46,7 @@ impl RenderRequest {
             letter_spacing_em: 0.0,
             line_height: 1.35,
             wrap_width_px: None,
+            align: TextAlign::Left,
         }
     }
 
@@ -80,6 +91,16 @@ impl RenderRequest {
         self
     }
 
+    pub fn with_align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    pub fn with_face_index(mut self, face_index: u32) -> Self {
+        self.face_index = face_index;
+        self
+    }
+
     /// The same image with `scale` times as many pixels in both directions, for displays that
     /// show more than one pixel per unit of length.
     pub fn scaled(mut self, scale: f32) -> Self {
@@ -92,11 +113,18 @@ impl RenderRequest {
     }
 
     pub fn cache_key(&self) -> SpecimenCacheKey {
-        // Exact values: some axes only go from 0 to 1.
+        // Exact values: some axes only go from 0 to 1. Normalize `-0.0` so cache hits stay stable.
         let mut sorted_vars: Vec<(String, u32)> = self
             .variations
             .iter()
-            .map(|(tag, val)| (tag.clone(), val.to_bits()))
+            .map(|(tag, val)| {
+                let bits = if *val == 0.0 {
+                    0.0f32.to_bits()
+                } else {
+                    val.to_bits()
+                };
+                (tag.clone(), bits)
+            })
             .collect();
         sorted_vars.sort();
 
@@ -128,6 +156,7 @@ impl RenderRequest {
             letter_spacing_bits,
             line_height_bits,
             wrap_width_px: self.wrap_width_px,
+            align: self.align,
         }
     }
 }
@@ -148,6 +177,7 @@ pub struct SpecimenCacheKey {
     pub letter_spacing_bits: u32,
     pub line_height_bits: u32,
     pub wrap_width_px: Option<u32>,
+    pub align: TextAlign,
 }
 
 /// OpenType typographic feature discovered in a font's GSUB/GPOS tables.

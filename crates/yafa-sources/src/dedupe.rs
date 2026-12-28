@@ -116,12 +116,12 @@ pub fn merge_catalog_entries(
             let primary_source = FontSourceOffer::from(primary);
             let alternative_sources = group[1..].iter().map(FontSourceOffer::from).collect();
 
-            let local_status = if state.active.contains_key(&slug) {
-                LocalStatus::Active
-            } else if local_slugs.contains(slug.as_str()) {
-                LocalStatus::InLibrary
-            } else {
+            let local_status = if !local_slugs.contains(slug.as_str()) {
                 LocalStatus::NotInstalled
+            } else if state.active.contains_key(&slug) {
+                LocalStatus::Active
+            } else {
+                LocalStatus::InLibrary
             };
 
             merged.push(MergedCatalogFamily {

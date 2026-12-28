@@ -17,9 +17,13 @@ const MAX_FONT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A parsed `rustybuzz::Face` paired with its owning `Arc<[u8]>` so GSUB/GPOS lookup tables
 /// and coverage digests are parsed once per font instead of on every render.
-struct CachedRbFace {
-    // Field order is load-bearing: `face` borrows from `_bytes` and MUST drop first.
+pub(crate) struct CachedRbFace {
+    // Field order is load-bearing: `face` and `var_face` borrow from `_bytes` and MUST drop first.
     face: rustybuzz::Face<'static>,
+    /// Reusable mutable clone for variable-axis shaping so dragging sliders doesn't deep-clone
+    /// GSUB/GPOS lookup tables on every tick. Paired with the active variation tags so resetting
+    /// an axis back to default cleanly re-initializes from `face`.
+    var_face: Mutex<Option<(Vec<rustybuzz::ttf_parser::Tag>, rustybuzz::Face<'static>)>>,
     _bytes: Arc<[u8]>,
 }
 
@@ -28,18 +32,41 @@ impl CachedRbFace {
         let ptr = bytes.as_ptr();
         let len = bytes.len();
         // SAFETY: `bytes` is an immutable heap allocation kept alive by `_bytes`, which is
-        // declared after `face` so `face` is always dropped before `_bytes` releases the memory.
-        // We never expose `'static`; callers only receive `&rustybuzz::Face<'_>` bound to `&self`.
+        // declared after `face` and `var_face` so both are always dropped before `_bytes`
+        // releases the memory. We never expose `'static`; callers only receive
+        // `&rustybuzz::Face<'_>` bound to a closure or `&self`.
         let static_slice: &'static [u8] = unsafe { std::slice::from_raw_parts(ptr, len) };
         let face = rustybuzz::Face::from_slice(static_slice, face_index)?;
         Some(Self {
             face,
+            var_face: Mutex::new(None),
             _bytes: bytes,
         })
     }
 
-    fn face(&self) -> &rustybuzz::Face<'_> {
-        &self.face
+    pub(crate) fn with_variations<R>(
+        &self,
+        variations: &[rustybuzz::Variation],
+        f: impl FnOnce(&rustybuzz::Face<'_>) -> R,
+    ) -> R {
+        if variations.is_empty() {
+            return f(&self.face);
+        }
+        let mut guard = self.var_face.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_reset = match guard.as_ref() {
+            Some((prev_tags, _)) => prev_tags
+                .iter()
+                .any(|tag| !variations.iter().any(|v| v.tag == *tag)),
+            None => true,
+        };
+        if needs_reset {
+            *guard = Some((Vec::new(), self.face.clone()));
+        }
+        let (tags, face) = guard.as_mut().expect("var_face initialized above");
+        face.set_variations(variations);
+        tags.clear();
+        tags.extend(variations.iter().map(|v| v.tag));
+        f(face)
     }
 }
 
@@ -204,7 +231,7 @@ impl FontRenderer {
         let cached_face = cached_font.rb_face(req.face_index);
         let rendered = Arc::new(render_specimen_with_face(
             &cached_font.bytes,
-            cached_face.as_deref().map(CachedRbFace::face),
+            cached_face.as_deref(),
             req,
         )?);
         self.specimens

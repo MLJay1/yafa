@@ -139,6 +139,8 @@ struct IndieItem {
     #[serde(default)]
     download_url: Option<String>,
     #[serde(default)]
+    preview_font_url: Option<String>,
+    #[serde(default)]
     tags: Vec<String>,
     #[serde(default)]
     date_added: Option<String>,
@@ -179,7 +181,10 @@ pub fn parse_indie_manifest_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             axes: Vec::new(),
             styles: Vec::new(),
             download_url: item.download_url,
-            preview_font_url: None,
+            preview_font_url: item
+                .preview_font_url
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             tags,
             tag_weights: BTreeMap::new(),
             popularity_score: Some(500.0),

@@ -3,8 +3,9 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::{Result, SourceError};
@@ -15,9 +16,9 @@ use crate::install::{
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// Serializes cache eviction scans so concurrent `put()` calls never race on `.tmp` files or
-/// fail on `NotFound` metadata lookups.
-static EVICT_LOCK: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
+/// Serializes cache eviction/clear operations and tracks approximate cached bytes per directory
+/// so normal `put()` calls under the byte budget avoid O(N) `read_dir` + `stat` scans.
+static CACHE_SIZES: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Mutex::default);
 
 /// Previews being fetched right now, so that one shown in two places is downloaded once.
 static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
@@ -40,28 +41,45 @@ pub struct CacheStats {
 pub struct PreviewCache {
     dir: PathBuf,
     max_bytes: u64,
+    touch_interval: Duration,
 }
 
 impl PreviewCache {
     pub fn new(dir: PathBuf, max_bytes: u64) -> Self {
-        Self { dir, max_bytes }
+        Self {
+            dir,
+            max_bytes,
+            touch_interval: Duration::ZERO,
+        }
     }
 
     pub fn from_mb(dir: PathBuf, max_mb: u64) -> Self {
-        Self::new(dir, max_mb.saturating_mul(1024 * 1024))
+        Self {
+            dir,
+            max_bytes: max_mb.saturating_mul(1024 * 1024),
+            touch_interval: Duration::from_secs(300),
+        }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// Returns the cached file path for `key` if present, updating its modification time for LRU.
+    /// Returns the cached file path for `key` if present, updating its modification time for LRU
+    /// once its age exceeds `touch_interval`.
     pub fn get(&self, key: &str) -> Option<PathBuf> {
         let path = self.entry_path(key);
-        if !path.is_file() {
+        let meta = fs::metadata(&path).ok()?;
+        if !meta.is_file() {
             return None;
         }
-        if let Ok(file) = File::options().write(true).open(&path) {
+        let should_touch = self.touch_interval.is_zero()
+            || meta
+                .modified()
+                .ok()
+                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                .is_none_or(|age| age >= self.touch_interval);
+        if should_touch && let Ok(file) = File::options().write(true).open(&path) {
             let _ = file.set_modified(SystemTime::now());
         }
         Some(path)
@@ -70,7 +88,13 @@ impl PreviewCache {
     /// Removes a cached entry (e.g. if a cached preview file turns out to be corrupted).
     pub fn remove(&self, key: &str) {
         let path = self.entry_path(key);
-        let _ = fs::remove_file(path);
+        let mut sizes = CACHE_SIZES.lock().unwrap_or_else(PoisonError::into_inner);
+        let old_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if fs::remove_file(path).is_ok()
+            && let Some(total) = sizes.get_mut(&self.dir)
+        {
+            *total = total.saturating_sub(old_len);
+        }
     }
 
     /// Stores `bytes` under `key` atomically (temp write + rename) and evicts oldest
@@ -78,11 +102,16 @@ impl PreviewCache {
     pub fn put(&self, key: &str, bytes: &[u8]) -> Result<PathBuf> {
         fs::create_dir_all(&self.dir).map_err(|e| SourceError::io(&self.dir, e))?;
         let path = self.entry_path(key);
+        let prev_len = fs::metadata(&path)
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .unwrap_or(0);
         let nonce = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_path = self.dir.join(format!(
             ".{}.{}.{nonce}.tmp",
             std::process::id(),
-            fnv1a_64(key.as_bytes())
+            hash_key_hex(key)
         ));
         if let Err(err) = fs::write(&tmp_path, bytes) {
             let _ = fs::remove_file(&tmp_path);
@@ -91,12 +120,13 @@ impl PreviewCache {
         if let Err(first_err) = fs::rename(&tmp_path, &path) {
             // On Windows, `rename` fails if `path` exists and isn't replaced atomically.
             let _ = fs::remove_file(&path);
-            if fs::rename(&tmp_path, &path).is_err() {
+            if let Err(second_err) = fs::rename(&tmp_path, &path) {
                 let _ = fs::remove_file(&tmp_path);
-                fs::write(&path, bytes).map_err(|_| SourceError::io(&path, first_err))?;
+                return Err(SourceError::io(&path, second_err));
             }
+            let _ = first_err;
         }
-        self.evict_over_limit(&path)?;
+        self.record_put_and_evict(&path, prev_len, bytes.len() as u64)?;
         Ok(path)
     }
 
@@ -141,7 +171,7 @@ impl PreviewCache {
     }
 
     fn key(url: &str) -> String {
-        format!("v3:{url}")
+        format!("v4:{url}")
     }
 
     fn fetch_lock(&self, key: &str) -> Arc<AsyncMutex<()>> {
@@ -180,9 +210,11 @@ impl PreviewCache {
     /// Removes all cached files in `self.dir` without deleting the directory itself,
     /// returning the count and total bytes removed.
     pub fn clear(&self) -> Result<CacheStats> {
+        let mut sizes = CACHE_SIZES.lock().unwrap_or_else(PoisonError::into_inner);
         let read_dir = match fs::read_dir(&self.dir) {
             Ok(rd) => rd,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                sizes.remove(&self.dir);
                 return Ok(CacheStats::default());
             }
             Err(err) => return Err(SourceError::io(&self.dir, err)),
@@ -192,6 +224,9 @@ impl PreviewCache {
         for entry in read_dir {
             let entry = entry.map_err(|e| SourceError::io(&self.dir, e))?;
             let path = entry.path();
+            if is_temp_file(&path) {
+                continue;
+            }
             let meta = match entry.metadata() {
                 Ok(meta) if meta.is_file() => meta,
                 _ => continue,
@@ -202,6 +237,7 @@ impl PreviewCache {
                 removed.total_bytes = removed.total_bytes.saturating_add(len);
             }
         }
+        sizes.insert(self.dir.clone(), 0);
         Ok(removed)
     }
 
@@ -211,12 +247,23 @@ impl PreviewCache {
     }
 
     fn entry_path(&self, key: &str) -> PathBuf {
-        let hash = fnv1a_64(key.as_bytes());
-        self.dir.join(format!("{hash:016x}.font"))
+        self.dir.join(format!("{}.font", hash_key_hex(key)))
     }
 
-    fn evict_over_limit(&self, protected_path: &Path) -> Result<()> {
-        let _guard = EVICT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    fn record_put_and_evict(
+        &self,
+        protected_path: &Path,
+        prev_len: u64,
+        new_len: u64,
+    ) -> Result<()> {
+        let mut sizes = CACHE_SIZES.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(approx) = sizes.get_mut(&self.dir) {
+            *approx = approx.saturating_sub(prev_len).saturating_add(new_len);
+            if *approx <= self.max_bytes {
+                return Ok(());
+            }
+        }
+
         let mut entries = Vec::new();
         let mut total = 0u64;
 
@@ -238,23 +285,23 @@ impl PreviewCache {
             entries.push((path, len, modified));
         }
 
-        if total <= self.max_bytes {
-            return Ok(());
+        // If a single entry exceeds the whole budget, avoid wiping out every other cached font.
+        if total > self.max_bytes && new_len <= self.max_bytes {
+            entries.sort_by_key(|(_, _, modified)| *modified);
+            for (path, len, _) in entries {
+                if total <= self.max_bytes {
+                    break;
+                }
+                if path == protected_path {
+                    continue;
+                }
+                if fs::remove_file(&path).is_ok() {
+                    total = total.saturating_sub(len);
+                }
+            }
         }
 
-        entries.sort_by_key(|(_, _, modified)| *modified);
-        for (path, len, _) in entries {
-            if total <= self.max_bytes {
-                break;
-            }
-            if path == protected_path {
-                continue;
-            }
-            if fs::remove_file(&path).is_ok() {
-                total = total.saturating_sub(len);
-            }
-        }
-
+        sizes.insert(self.dir.clone(), total);
         Ok(())
     }
 }
@@ -309,25 +356,100 @@ async fn fetch(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
 
 fn extract_css_font_url(body: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
-    if !text.contains("@font-face") {
-        return None;
+    let mut best: Option<(u8, String)> = None;
+    let mut cursor = 0usize;
+
+    while let Some(rel_face) = text[cursor..].find("@font-face") {
+        let face_pos = cursor + rel_face;
+        let prefix = &text[cursor..face_pos];
+        let comment = extract_last_css_comment(prefix);
+
+        let after_face = face_pos + "@font-face".len();
+        let Some(rel_open) = text[after_face..].find('{') else {
+            break;
+        };
+        let block_start = after_face + rel_open + 1;
+        let Some(rel_close) = text[block_start..].find('}') else {
+            break;
+        };
+        let block = &text[block_start..block_start + rel_close];
+        cursor = block_start + rel_close + 1;
+
+        let Some(url) = extract_http_url_from_css_block(block) else {
+            continue;
+        };
+        let lower_block = block.to_ascii_lowercase();
+        let has_unicode_range = lower_block.contains("unicode-range");
+        let covers_basic_latin =
+            has_unicode_range && unicode_range_covers_basic_latin(&lower_block);
+
+        let score = if comment
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case("latin"))
+        {
+            3
+        } else if covers_basic_latin {
+            2
+        } else if !has_unicode_range && comment.is_none() {
+            1
+        } else {
+            0
+        };
+
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
+            best = Some((score, url));
+            if score == 3 {
+                break;
+            }
+        }
     }
-    let start = text.find("url(")? + 4;
-    let rest = &text[start..];
-    let end = rest.find(')')?;
-    let raw = rest[..end].trim().trim_matches('"').trim_matches('\'');
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        Some(raw.to_string())
-    } else {
-        None
-    }
+
+    best.map(|(_, url)| url)
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+fn extract_last_css_comment(prefix: &str) -> Option<String> {
+    let end = prefix.rfind("*/")?;
+    let start = prefix[..end].rfind("/*")?;
+    let content = prefix[start + 2..end].trim();
+    (!content.is_empty()).then(|| content.to_string())
+}
+
+fn extract_http_url_from_css_block(block: &str) -> Option<String> {
+    let mut rest = block;
+    while let Some(pos) = rest.find("url(") {
+        rest = &rest[pos + 4..];
+        let end = rest.find(')')?;
+        let raw = rest[..end].trim().trim_matches('"').trim_matches('\'');
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            return Some(raw.to_string());
+        }
+        rest = &rest[end + 1..];
     }
-    hash
+    None
+}
+
+fn unicode_range_covers_basic_latin(lower_block: &str) -> bool {
+    let Some(pos) = lower_block.find("unicode-range") else {
+        return false;
+    };
+    let rest = &lower_block[pos..];
+    let range_text = rest.split(';').next().unwrap_or(rest);
+    range_text.contains("u+0000")
+        || range_text.contains("u+0020")
+        || range_text.contains("u+0041")
+        || range_text.contains("u+0-")
+}
+
+/// 128-bit truncated SHA-256 hex digest (32 chars) for collision-resistant cache filenames.
+fn hash_key_hex(key: &str) -> String {
+    use std::fmt::Write;
+    let digest = Sha256::digest(key.as_bytes());
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
