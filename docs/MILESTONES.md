@@ -6,7 +6,7 @@
 > - Never open visible GUI windows or hijack desktop input during verification.
 > - Follow the `iced 0.14` layout invariant: `.center_x(Length::Fill)` / `.center_y(Length::Fill)` overwrites prior `.width(Fixed)` / `.height(Fixed)`.
 > - After any `crates/yafa-gui` change, add/update scenes in `crates/yafa-gui/tests/ui_snapshots.rs`, run headless snapshots (`cargo test -p yafa-gui --test ui_snapshots -- --ignored --nocapture`), and visually inspect every new/affected PNG.
-> - Finish each milestone with `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, headless snapshot inspection, release build (`target/app/yafa-gui.exe`), and a clean commit.
+> - Finish each milestone with `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, headless snapshot inspection, release build (`target/release/yafa.exe`, copied to `target/app/yafa.exe`), and a clean commit.
 
 ---
 
@@ -157,7 +157,7 @@
 - The buttons for the other format are next to `FAMILY STYLES`. `Rebuild::{Switch, Again}` is an install with `InstallOffer.rebuild` set; the file work is in `library::rebuild_family`. An old file only goes to the Recycle Bin if a new one covers its style (`yafa_core::FontBuild`), so a heavier weight or an italic that the new build lacks stays.
 - Preview colors belong to the library (`preview_fg` / `preview_bg` in `yafa.toml`, as `#RRGGBB`). While they are in use, the `◐` button swaps the two. Everything drawn on a preview takes its colors from `AppState::canvas_palette()`.
 - `Message::ChangeCompared { card_id, change }` is the only way to change a compared font. Compare renders text for the space it really has (`compare_text_width`) and never scales it, so equal sizes look equal.
-- Added together with this milestone: **Settings → Appearance → App icon** with three icons (`AppConfig.appearance.icon`). It changes the window and the taskbar while yafa runs. The icon inside the program file is fixed.
+- Added together with this milestone: **Settings → Appearance → App icon** with three icons (`AppConfig.appearance.icon`). It changes the window and the taskbar while yafa runs. The icon inside the program file is fixed. Since Milestone 5 the cream tile is the default everywhere, and the program is called `yafa` instead of `yafa-gui` (the crate keeps its name).
 
 **Goal:** Let designers edit local font metadata/notes, switch installed online fonts between Static & Variable builds, test fonts on custom brand colors with WCAG contrast feedback, and fine-tune styles/weights inside the Compare modal.
 
@@ -192,6 +192,16 @@
 ---
 
 ## Milestone 5: Right-Click Context Menu & Quick Profile Workflows + `Ctrl+Z` Undo
+
+**Status: complete.** Decisions that later milestones should know about:
+- `crates/yafa-gui/src/context_menu.rs` has the whole menu. `AppState::context_menu_entries()` lists the lines, so they can be tested without drawing. An entry sends `Message::MenuChosen(Box<Message>)`, which closes the menu and then handles the message inside.
+- `RightPresses` is an invisible layer that reports where the right mouse button is pressed. Inside of the scrolling grid nobody knows the position in the window.
+- A right click selects the font, unless it is one of several selected ones. The list of collections therefore always works on the selection (`BatchAction`).
+- While the menu is open, `Message::is_grid_shortcut()` lists the keys that only close it. New shortcuts for the grid belong there.
+- Undo doesn't need code for each action. `EditLog` stores the state before and after every edit, and `UndoStep` (`edits.rs`) applies the difference backwards, so later changes stay. An action can be undone if it sets `AppState::undoable` to a sentence like "Deactivated 5 fonts.", or calls `notify_undoable`, which also shows a toast with an `Undo` button. Tags, collection members and new collections are covered as well. Settings, installs and uninstalls are not.
+- `iced` doesn't say whether a text field has used `Ctrl+Z`. `AppEffect::UndoUnlessTyping` asks for the focus first. Milestone 6 has to keep that when the shortcut can be changed.
+- `Deactivate All` leaves active fonts alone whose files are missing right now. Those have their own note (`Forget them`).
+- In the sidebar, the button to delete a collection appears under the mouse, because the switch needs its place.
 
 **Goal:** Speed up everyday font management with native-feeling right-click menus, 1-click collection profile toggles in the sidebar, "Deactivate All", and real `Ctrl+Z` Undo.
 

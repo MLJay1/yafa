@@ -11,11 +11,12 @@ use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalog
 
 use super::{
     AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, LoadStatus, NavView, PendingCollision,
-    SamplePreset, Screen, SyncScope, ToastNotice, UndoAction, default_sort_for_view,
+    SamplePreset, Screen, SyncScope, ToastNotice, default_sort_for_view,
 };
+use crate::edits::UndoStep;
 use crate::installs::{InstallEnd, InstallJob, InstallStatus, plural};
 use crate::library::{Rebuild, UninstallReport};
-use crate::selection::ConfirmAction;
+use crate::selection::{ConfirmAction, active_label, name_or_count};
 use crate::watcher::is_managed_drop_source;
 
 impl AppState {
@@ -42,6 +43,8 @@ impl AppState {
     pub(super) fn leave_library(&mut self) {
         self.yafa_state = YafaState::default();
         self.edits.discard(&self.yafa_state);
+        self.undo_stack.clear();
+        self.context_menu = None;
         self.drawer = None;
         self.color_panel = None;
         self.active_preview = None;
@@ -293,20 +296,122 @@ impl AppState {
         }
     }
 
+    /// The button in a toast takes back what that toast is about.
     pub(super) fn trigger_undo(&mut self, effects: &mut Vec<AppEffect>) {
-        if let Some(toast) = self.toast.take()
-            && let Some(UndoAction::RestoreCollection { name, members }) = toast.undo
+        let step = self.toast.take().and_then(|toast| toast.undo);
+        if let Some(step) = step.and_then(|id| self.undo_stack.take(id)) {
+            self.revert(&step, effects);
+        }
+    }
+
+    /// Whether Ctrl+Z is about the library right now, and not about a dialog in front of it.
+    pub(super) fn can_undo_here(&self) -> bool {
+        let is_editing_details = self.drawer.as_ref().is_some_and(|d| d.editor.is_some());
+        self.screen == Screen::Workspace
+            && self.confirm.is_none()
+            && self.pending_collisions.is_empty()
+            && self.color_panel.is_none()
+            && !self.show_settings
+            && !self.show_compare
+            && !is_editing_details
+    }
+
+    pub(super) fn undo_last(&mut self, effects: &mut Vec<AppEffect>) {
+        // Skips what has been taken back in another way already.
+        while let Some(step) = self.undo_stack.pop() {
+            if self.revert(&step, effects) {
+                return;
+            }
+        }
+        self.show_toast(ToastNotice::info("There is nothing to undo."));
+    }
+
+    /// Returns whether that changed anything.
+    fn revert(&mut self, step: &UndoStep, effects: &mut Vec<AppEffect>) -> bool {
+        let old = self.yafa_state.clone();
+        let is_installed = |slug: &str| self.local_families.iter().any(|f| f.slug == slug);
+        step.revert(&mut self.yafa_state, is_installed);
+        if self.yafa_state == old {
+            return false;
+        }
+        // The index has the tags as well until the library is read again.
+        let no_tags = BTreeSet::new();
+        for family in &mut self.local_families {
+            if let Some(tags) = old.custom_tags.get(&family.slug) {
+                let kept = self.yafa_state.custom_tags.get(&family.slug);
+                for tag in tags.difference(kept.unwrap_or(&no_tags)) {
+                    family.tags.remove(tag);
+                }
+            }
+        }
+        let collections = &self.yafa_state.collections;
+        if let Some(name) = &self.selected_collection
+            && !collections.contains_key(name)
         {
-            self.yafa_state
-                .collections
-                .entry(name.clone())
-                .or_default()
-                .extend(members);
-            let msg = format!("Restored collection '{name}'.");
-            self.notify(ToastNotice::info(msg));
-            self.rebuild_filtered_cards();
-            effects.push(AppEffect::SaveStateOnly);
-            effects.extend(self.schedule_visible_renders());
+            // It got its old name back, or it had just been created.
+            let old_name = collections
+                .keys()
+                .find(|name| !old.collections.contains_key(*name));
+            self.selected_collection = old_name.cloned();
+        }
+        if let Some((name, _)) = &self.renaming_collection
+            && !collections.contains_key(name)
+        {
+            self.renaming_collection = None;
+        }
+        effects.push(if self.yafa_state.active == old.active {
+            AppEffect::SaveStateOnly
+        } else {
+            AppEffect::SaveAndSyncActive
+        });
+        self.refresh_local_statuses();
+        self.update_cards(effects);
+        self.notify(ToastNotice::info(format!("Undid: {}", step.label)));
+        true
+    }
+
+    /// The name of a font that can be anywhere.
+    pub(crate) fn family_name(&self, slug: &str) -> String {
+        let local = self.local_families.iter().find(|f| f.slug == slug);
+        let card = || self.cached_cards.iter().find(|card| card.slug == slug);
+        let drawer = || self.drawer.as_ref().filter(|drawer| drawer.slug == slug);
+        local
+            .map(|family| &family.name)
+            .or_else(|| card().map(|card| &card.name))
+            .or_else(|| drawer().map(|drawer| &drawer.name))
+            .map_or_else(|| slug.to_string(), String::clone)
+    }
+
+    /// Installed fonts that are active, with their names.
+    fn active_fonts(&self) -> Vec<(String, String)> {
+        self.local_families
+            .iter()
+            .filter(|family| self.yafa_state.active.contains_key(&family.slug))
+            .map(|family| (family.slug.clone(), family.name.clone()))
+            .collect()
+    }
+
+    pub(super) fn ask_deactivate_all(&mut self, effects: &mut Vec<AppEffect>) {
+        let fonts = self.active_fonts();
+        if fonts.len() > 1 {
+            self.confirm = Some(ConfirmAction::Deactivate(fonts));
+        } else {
+            self.deactivate(&fonts, effects);
+        }
+    }
+
+    fn deactivate(&mut self, fonts: &[(String, String)], effects: &mut Vec<AppEffect>) {
+        let mut names = Vec::new();
+        for (slug, name) in fonts {
+            if self.yafa_state.active.remove(slug).is_some() {
+                names.push(name.as_str());
+            }
+        }
+        if !names.is_empty() {
+            self.refresh_local_statuses();
+            self.update_cards(effects);
+            self.notify_undoable(format!("Deactivated {}.", name_or_count(&names)));
+            effects.push(AppEffect::SaveAndSyncActive);
         }
     }
 
@@ -320,6 +425,7 @@ impl AppState {
                 let slugs = families.into_iter().map(|(slug, _)| slug).collect();
                 effects.push(AppEffect::UninstallFamilies(slugs));
             }
+            Some(ConfirmAction::Deactivate(fonts)) => self.deactivate(&fonts, effects),
             Some(ConfirmAction::Install(fonts)) => {
                 for (slug, name, offer) in fonts {
                     effects.extend(self.start_install(slug, name, offer, None));
@@ -507,6 +613,7 @@ impl AppState {
     pub(super) fn toggle_family_active(&mut self, slug: String, effects: &mut Vec<AppEffect>) {
         let is_active = self.yafa_state.active.contains_key(&slug);
         self.yafa_state.set_family_active(&slug, !is_active);
+        self.undoable = Some(active_label(&self.family_name(&slug), !is_active));
         self.refresh_local_statuses();
         self.update_cards(effects);
         effects.push(AppEffect::SaveAndSyncActive);
@@ -540,6 +647,7 @@ impl AppState {
 
         self.yafa_state
             .set_file_active(&slug, &filename, !is_currently_active);
+        self.undoable = Some(active_label(&filename, !is_currently_active));
         self.refresh_local_statuses();
         self.update_cards(effects);
         effects.push(AppEffect::SaveAndSyncActive);

@@ -403,7 +403,7 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
         appearance: Appearance {
             theme: AppTheme::Midnight,
             contrast: 45,
-            icon: AppIcon::Tile,
+            icon: AppIcon::DarkTile,
         },
     };
     cfg.save(&cfg_path).unwrap();
@@ -413,10 +413,10 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
     let newer = std::fs::read_to_string(&cfg_path)
         .unwrap()
         .replace("midnight", "aurora")
-        .replace("tile", "hologram");
+        .replace("dark_tile", "hologram");
     std::fs::write(&cfg_path, newer).unwrap();
     cfg.appearance.theme = AppTheme::Obsidian;
-    cfg.appearance.icon = AppIcon::Letter;
+    cfg.appearance.icon = AppIcon::Tile;
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
 }
 

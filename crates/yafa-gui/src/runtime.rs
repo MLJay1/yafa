@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use iced::advanced::widget::operate;
+use iced::advanced::widget::operation::focusable;
 use iced::futures::{SinkExt, Stream};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{Id, operation};
@@ -216,6 +218,13 @@ impl YafaApp {
                         if modifiers.command() && status == event::Status::Ignored =>
                     {
                         Some(Message::SelectAllCards)
+                    }
+                    // A text field doesn't say that it has used this key, see
+                    // `AppEffect::UndoUnlessTyping`.
+                    keyboard::Key::Character("z" | "Z")
+                        if modifiers.command() && !modifiers.shift() && !modifiers.alt() =>
+                    {
+                        Some(Message::UndoPressed)
                     }
                     keyboard::Key::Named(keyboard::key::Named::Delete)
                         if status == event::Status::Ignored =>
@@ -1187,6 +1196,12 @@ impl YafaApp {
                     y: Some(y.max(0.0)),
                 },
             ),
+            AppEffect::UndoUnlessTyping => {
+                operate(focusable::count()).map(|fields| match fields.focused {
+                    Some(_) => Message::Noop,
+                    None => Message::UndoLast,
+                })
+            }
             AppEffect::FocusSearchInput => operation::focus(self.search_input_id.clone()),
             AppEffect::FocusCardPreviewInput => focus_and_select(&self.card_preview_input_id),
             AppEffect::FocusRenameInput => focus_and_select(&RENAME_INPUT_ID),

@@ -70,18 +70,18 @@ impl AppTheme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppIcon {
-    /// The letter on a cream tile.
-    Tile,
+    /// Only the letter, outlined so that it can be seen on any background.
+    Letter,
     /// The letter on a black tile.
     DarkTile,
-    /// Only the letter, outlined so that it can be seen on any background.
+    /// The letter on a cream tile, like the icon of the program file.
     #[default]
     #[serde(other)]
-    Letter,
+    Tile,
 }
 
 impl AppIcon {
-    pub const ALL: [Self; 3] = [Self::Letter, Self::Tile, Self::DarkTile];
+    pub const ALL: [Self; 3] = [Self::Tile, Self::DarkTile, Self::Letter];
 
     pub fn label(self) -> &'static str {
         match self {

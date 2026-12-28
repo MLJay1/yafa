@@ -29,7 +29,7 @@ fn decode(image: &[u8]) -> Option<Pixels> {
 /// For the title bar and the taskbar.
 pub(crate) fn window_pixels(icon: AppIcon) -> Option<Pixels> {
     decode(match icon {
-        AppIcon::Letter => include_bytes!("../../../assets/icon/window.png"),
+        AppIcon::Letter => include_bytes!("../../../assets/icon/letter-48.png"),
         AppIcon::Tile => include_bytes!("../../../assets/icon/tile-48.png"),
         AppIcon::DarkTile => include_bytes!("../../../assets/icon/dark-tile-48.png"),
     })

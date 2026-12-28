@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use iced::keyboard;
+use iced::{Point, keyboard};
 use yafa_core::{
     Appearance, FamilySummary, IndexedFontFile, LibraryIssue, LibraryProblem, WindowGeometry,
     YafaPaths, YafaState, slugify_family,
@@ -24,7 +24,8 @@ use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{CacheStats, MergedCatalogFamily};
 
 use crate::cards::CardPool;
-use crate::edits::EditLog;
+use crate::context_menu::CardMenu;
+use crate::edits::{EditLog, UndoStack};
 use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
 use crate::selection::{ConfirmAction, SelectionSummary};
@@ -40,8 +41,8 @@ pub use model::{
     DetailsEditor, DetailsField, DrawerState, FontCardItem, GLYPHS_PER_PAGE, GlyphTile,
     LibrarySnapshot, LoadStatus, NavView, OverviewMode, PendingCollision, PreviewFont, PreviewInk,
     PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset, Screen, SortOrder,
-    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction, WATERFALL_SIZES_PX,
-    WeightAxis, code_point, default_sort_for_view,
+    SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, WATERFALL_SIZES_PX, WeightAxis,
+    code_point, default_sort_for_view,
 };
 pub use reducer::apply_message;
 
@@ -84,6 +85,10 @@ pub struct AppState {
     pub yafa_state: YafaState,
     /// Edits of `yafa_state` on their way to `yafa.toml`.
     pub edits: EditLog,
+    /// What Ctrl+Z takes back.
+    pub undo_stack: UndoStack,
+    /// What the message being handled does, if it can be taken back.
+    pub(crate) undoable: Option<String>,
     pub active_view: NavView,
     pub system_origin_filter: SystemOriginFilter,
     /// The user has not picked a view yet, so an empty library may give way to online fonts.
@@ -125,6 +130,10 @@ pub struct AppState {
     /// The card a range selected with Shift starts from.
     pub(crate) selection_anchor: Option<String>,
     pub modifiers: keyboard::Modifiers,
+    /// Where the right mouse button was pressed last.
+    pub(crate) pointer: Point,
+    /// Open after a right click on a font.
+    pub(crate) context_menu: Option<CardMenu>,
     pub active_preview: Option<CardPreviewState>,
     /// Running and failed installs, oldest first.
     pub installs: Vec<InstallJob>,
@@ -216,6 +225,8 @@ impl AppState {
             paths: None,
             yafa_state: YafaState::default(),
             edits: EditLog::default(),
+            undo_stack: UndoStack::default(),
+            undoable: None,
             active_view: NavView::MyLibrary,
             system_origin_filter: SystemOriginFilter::All,
             choose_start_view: true,
@@ -246,6 +257,8 @@ impl AppState {
             selection_summary_cached: SelectionSummary::default(),
             selection_anchor: None,
             modifiers: keyboard::Modifiers::empty(),
+            pointer: Point::ORIGIN,
+            context_menu: None,
             active_preview: None,
             installs: Vec::new(),
             new_collection_input: String::new(),
@@ -519,6 +532,12 @@ impl AppState {
         self.next_toast_id = self.next_toast_id.wrapping_add(1).max(1);
         toast.id = self.next_toast_id;
         self.toast = Some(toast);
+    }
+
+    /// Says what was done and offers to take it back.
+    pub(crate) fn notify_undoable(&mut self, message: String) {
+        self.notify(ToastNotice::info(message.clone()));
+        self.undoable = Some(message);
     }
 
     /// Shows a message in the sidebar and as a toast.

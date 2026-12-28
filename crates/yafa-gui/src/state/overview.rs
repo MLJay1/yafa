@@ -558,20 +558,21 @@ impl AppState {
         })
     }
 
-    pub(super) fn copy_system_font_to_library(&mut self, effects: &mut Vec<AppEffect>) {
-        let Some(drawer) = &self.drawer else {
-            return;
-        };
-        if drawer.source_view != NavView::System || self.is_in_library(&drawer.slug) {
+    pub(super) fn copy_system_font_to_library(
+        &mut self,
+        slug: String,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if self.is_in_library(&slug) {
             return;
         }
         let files: BTreeSet<PathBuf> = self
             .system_fonts
             .iter()
-            .filter(|entry| slugify_family(&entry.family_name) == drawer.slug)
+            .filter(|entry| slugify_family(&entry.family_name) == slug)
             .map(|entry| entry.path.clone())
             .collect();
-        let (slug, name) = (drawer.slug.clone(), drawer.name.clone());
+        let name = self.family_name(&slug);
         if !files.is_empty() && self.copying_system_fonts.insert(slug.clone()) {
             self.status_banner = Some(format!("Copying '{name}' to My Library…"));
             effects.push(AppEffect::CopySystemFamily {
@@ -703,10 +704,18 @@ impl AppState {
         slug: String,
         effects: &mut Vec<AppEffect>,
     ) {
-        let set = self.yafa_state.collections.entry(collection).or_default();
-        if !set.remove(&slug) {
+        let name = self.family_name(&slug);
+        let set = self
+            .yafa_state
+            .collections
+            .entry(collection.clone())
+            .or_default();
+        self.undoable = Some(if set.remove(&slug) {
+            format!("Removed {name} from '{collection}'.")
+        } else {
             set.insert(slug);
-        }
+            format!("Added {name} to '{collection}'.")
+        });
         self.update_cards(effects);
         effects.push(AppEffect::SaveStateOnly);
     }
@@ -716,6 +725,8 @@ impl AppState {
             let raw = drawer.custom_tag_input.trim().to_string();
             if !raw.is_empty() {
                 self.yafa_state.add_custom_tag(&drawer.slug, &raw);
+                let tag = normalize_tag(&raw);
+                self.undoable = Some(format!("Tagged {} with '{tag}'.", drawer.name));
                 drawer.custom_tag_input.clear();
                 self.update_cards(effects);
                 effects.push(AppEffect::SaveStateOnly);

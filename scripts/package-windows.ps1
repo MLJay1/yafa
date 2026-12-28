@@ -110,7 +110,7 @@ if ([System.IO.Path]::IsPathRooted($OutDir)) {
 if (-not $SkipBuild) {
     Import-MsvcEnvironment
 
-    Write-Host "Building yafa-gui (release)..."
+    Write-Host "Building yafa (release)..."
     Push-Location -LiteralPath $repoRoot
     try {
         & cargo build --release -p yafa-gui
@@ -124,7 +124,7 @@ if (-not $SkipBuild) {
 
 $targetDir = Join-Path $repoRoot "target"
 $releaseDir = Join-Path $targetDir "release"
-$binaryPath = Join-Path $releaseDir "yafa-gui.exe"
+$binaryPath = Join-Path $releaseDir "yafa.exe"
 
 if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
     throw "Release binary not found at '$binaryPath'. Run without -SkipBuild to compile it first."
@@ -141,7 +141,7 @@ try {
     New-Item -ItemType Directory -Path $stagingRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $outDirFull -Force | Out-Null
 
-    Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $stagingRoot "yafa-gui.exe")
+    Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $stagingRoot "yafa.exe")
 
     $readmePath = Join-Path $repoRoot "README.md"
     if (Test-Path -LiteralPath $readmePath -PathType Leaf) {

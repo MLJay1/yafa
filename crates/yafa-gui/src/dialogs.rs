@@ -10,7 +10,7 @@ use yafa_core::{CollisionPolicy, FormatPreference};
 
 use crate::library::Rebuild;
 use crate::selection::ConfirmAction;
-use crate::state::{AppState, Message};
+use crate::state::{AppState, Message, NavView};
 use crate::theme::{
     accent, accent_btn_style, active_green, bg_base, bg_surface, danger_btn_style, danger_red,
     floating_style, ghost_btn_style, hairline, hairline_border, hairline_hover,
@@ -51,6 +51,44 @@ pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
             .padding([8, 14])
             .style(move |_| floating_style(accent)),
     ))
+}
+
+/// Above the active fonts: how many there are, and a way to turn them all off.
+pub fn view_active_bar(state: &AppState) -> Option<Element<'_, Message>> {
+    let active = state.active_local_count();
+    let is_shown = state.active_view == NavView::Active
+        && !state.favorites_only
+        && state.selected_collection.is_none();
+    if !is_shown || active == 0 {
+        return None;
+    }
+    let installed = state.local_families.len();
+    let content = row![
+        text("Active Fonts").size(14).color(accent()),
+        text(format!("{active} of {installed} in your library"))
+            .size(11)
+            .color(text_muted()),
+        space::horizontal(),
+        label_btn("Deactivate All", 11.0, text_primary(), 28.0)
+            .on_press(Message::AskDeactivateAll)
+            .style(ghost_btn_style(false)),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    Some(header_bar(content.into()))
+}
+
+/// Lies above the fonts and says what they have in common.
+fn header_bar(content: Element<'_, Message>) -> Element<'_, Message> {
+    container(content)
+        .width(Length::Fill)
+        .padding([8, 16])
+        .style(|_| container::Style {
+            background: Some(Background::Color(bg_surface())),
+            border: hairline_border(hairline()),
+            ..Default::default()
+        })
+        .into()
 }
 
 /// The field a collection is renamed in. It has the focus as soon as it appears.
@@ -182,21 +220,10 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
         )
     };
 
-    Some(
-        container(
-            row![left, space::horizontal(), actions]
-                .spacing(12)
-                .align_y(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .padding([8, 16])
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_surface())),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        })
-        .into(),
-    )
+    let content = row![left, space::horizontal(), actions]
+        .spacing(12)
+        .align_y(Alignment::Center);
+    Some(header_bar(content.into()))
 }
 
 /// Interactive filename collision / font update dialog (Update, Keep both, Skip).
@@ -425,7 +452,9 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
 /// Asks before fonts are uninstalled or get other files, or before a lot of them are installed.
 pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
     let names: Vec<&str> = match action {
-        ConfirmAction::Uninstall(fonts) => fonts.iter().map(|(_, name)| name.as_str()).collect(),
+        ConfirmAction::Uninstall(fonts) | ConfirmAction::Deactivate(fonts) => {
+            fonts.iter().map(|(_, name)| name.as_str()).collect()
+        }
         ConfirmAction::Install(fonts) => fonts.iter().map(|(_, name, _)| name.as_str()).collect(),
         ConfirmAction::Rebuild { name, .. } => vec![name],
     };
@@ -447,6 +476,14 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             },
             "Move to Recycle Bin",
             danger_red(),
+        ),
+        ConfirmAction::Deactivate(_) => (
+            format!("Deactivate {what}?"),
+            "Other programs can't use them until you activate them again. They stay in your \
+             library, and you can undo this with Ctrl+Z."
+                .to_string(),
+            "Deactivate",
+            hairline_hover(),
         ),
         ConfirmAction::Install(_) => (
             format!("Install {what}?"),

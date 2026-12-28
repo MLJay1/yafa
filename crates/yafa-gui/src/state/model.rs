@@ -878,22 +878,14 @@ pub struct PendingCollision {
     pub settle_in_place: bool,
 }
 
-/// Reversible action offered in a dismissible toast banner.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UndoAction {
-    RestoreCollection {
-        name: String,
-        members: BTreeSet<String>,
-    },
-}
-
 /// Non-intrusive, dismissible notification bar shown above the grid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastNotice {
     pub id: u64,
     pub message: String,
     pub is_warning: bool,
-    pub undo: Option<UndoAction>,
+    /// The step that the button in it takes back.
+    pub undo: Option<u64>,
 }
 
 impl ToastNotice {
@@ -915,8 +907,8 @@ impl ToastNotice {
         }
     }
 
-    pub fn with_undo(mut self, action: UndoAction) -> Self {
-        self.undo = Some(action);
+    pub fn with_undo(mut self, step: u64) -> Self {
+        self.undo = Some(step);
         self
     }
 }

@@ -9,7 +9,7 @@ use super::{
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
 use crate::library::Recovery;
-use crate::selection::ConfirmAction;
+use crate::selection::{ConfirmAction, favorite_label};
 
 /// Pure reducer: mutates `state` and returns side effects to execute asynchronously.
 ///
@@ -44,13 +44,25 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             AppEffect::SaveAndSyncActive | AppEffect::SaveStateOnly
         )
     }) {
-        state.edits.record(&state.yafa_state);
+        let edit = state.edits.record(&state.yafa_state);
+        if let (Some(label), Some(edit)) = (state.undoable.take(), edit) {
+            let step = state.undo_stack.push(label.clone(), edit);
+            if let Some(toast) = state.toast.as_mut().filter(|toast| toast.message == label) {
+                toast.undo = Some(step);
+            }
+        }
     }
+    state.undoable = None;
     effects
 }
 
 fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
     let mut effects = Vec::new();
+
+    // The keyboard doesn't reach the fonts behind an open menu.
+    if message.is_grid_shortcut() && state.context_menu.take().is_some() {
+        return effects;
+    }
 
     match message {
         Message::OnboardingPathChanged(path) => state.onboarding_path_changed(path),
@@ -203,6 +215,21 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 state.hovered_card = None;
             }
         }
+        Message::RightPressed(at) => {
+            state.pointer = at;
+            state.context_menu = None;
+        }
+        Message::CardRightPressed(id) => state.open_context_menu(&id),
+        Message::ShowMenuCollections => {
+            if let Some(menu) = &mut state.context_menu {
+                menu.shows_collections = true;
+            }
+        }
+        Message::CloseContextMenu => state.context_menu = None,
+        Message::MenuChosen(chosen) => {
+            state.context_menu = None;
+            return reduce(state, *chosen);
+        }
         Message::EscapePressed => state.escape_pressed(),
         Message::FocusSearchShortcut => {
             if state.screen == Screen::Workspace && !state.has_modal_open() {
@@ -242,11 +269,18 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::Batch(action) => effects.extend(state.run_batch(action)),
         Message::DeletePressed => state.delete_pressed(&mut effects),
         Message::TriggerUndo => state.trigger_undo(&mut effects),
+        Message::UndoPressed => {
+            if state.can_undo_here() {
+                effects.push(AppEffect::UndoUnlessTyping);
+            }
+        }
+        Message::UndoLast => state.undo_last(&mut effects),
 
         // --- Uninstall, drag-and-drop, live watcher & collision dialog ---
         Message::AskUninstallFamily { slug, name } => {
             state.confirm = Some(ConfirmAction::Uninstall(vec![(slug, name)]));
         }
+        Message::AskDeactivateAll => state.ask_deactivate_all(&mut effects),
         Message::CancelConfirm => {
             state.confirm = None;
         }
@@ -272,7 +306,9 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }),
         Message::ImportFolderPressed => effects.push(AppEffect::PickImportFolderDialog),
         Message::ImportPathsPicked(paths) => state.import_paths_picked(paths, &mut effects),
-        Message::CopySystemFontToLibrary => state.copy_system_font_to_library(&mut effects),
+        Message::CopySystemFontToLibrary(slug) => {
+            state.copy_system_font_to_library(slug, &mut effects)
+        }
         Message::SystemFontCopied { slug, result } => {
             state.system_font_copied(&slug, result, &mut effects)
         }
@@ -355,6 +391,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ToggleFavorite(slug) => {
             let currently_fav = state.yafa_state.favorites.contains(&slug);
             state.yafa_state.set_favorite(&slug, !currently_fav);
+            let name = state.family_name(&slug);
+            state.undoable = Some(favorite_label(&name, !currently_fav));
             state.update_cards(&mut effects);
             effects.push(AppEffect::SaveStateOnly);
         }
@@ -426,11 +464,13 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::RestoreStateBackup => {
             state.edits.discard(&state.yafa_state);
+            state.undo_stack.clear();
             effects.push(AppEffect::RecoverLibrary(Recovery::RestoreBackup));
         }
         Message::AskStartFresh(ask) => state.confirm_start_fresh = ask,
         Message::StartFresh => {
             state.edits.discard(&state.yafa_state);
+            state.undo_stack.clear();
             effects.push(AppEffect::RecoverLibrary(Recovery::StartFresh));
         }
         Message::AcceptEmptyLibrary => {
@@ -554,6 +594,8 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::AddCustomTag => state.add_custom_tag(&mut effects),
         Message::RemoveCustomTag { slug, tag } => {
             state.remove_custom_tag(&slug, &tag);
+            let name = state.family_name(&slug);
+            state.undoable = Some(format!("Removed the tag '{tag}' from {name}."));
             state.update_cards(&mut effects);
             effects.push(AppEffect::SaveStateOnly);
         }

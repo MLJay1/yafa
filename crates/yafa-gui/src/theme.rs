@@ -449,6 +449,22 @@ pub fn card_action_btn_style(
     }
 }
 
+/// A line of a menu. Stays marked while the menu it opens is there.
+pub fn menu_entry_style(
+    color: Color,
+    is_open: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let is_marked =
+            is_open || matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: is_marked.then(|| Background::Color(color.scale_alpha(0.12))),
+            text_color: color,
+            ..Default::default()
+        }
+    }
+}
+
 pub fn minimal_input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
     let border_color = match status {
         text_input::Status::Focused { .. } => hairline_hover(),

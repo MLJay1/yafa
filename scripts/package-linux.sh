@@ -13,14 +13,14 @@ if [[ "$OUT_DIR" != /* ]]; then
 fi
 
 if [[ "$SKIP_BUILD" != "1" ]]; then
-    echo "Building yafa-gui (release)..."
+    echo "Building yafa (release)..."
     (
         cd "$REPO_ROOT"
         cargo build --release -p yafa-gui
     )
 fi
 
-BINARY_PATH="$REPO_ROOT/target/release/yafa-gui"
+BINARY_PATH="$REPO_ROOT/target/release/yafa"
 if [[ ! -f "$BINARY_PATH" ]]; then
     echo "Error: Release binary not found at '$BINARY_PATH'. Run with SKIP_BUILD=0 to compile it first." >&2
     exit 1
@@ -40,7 +40,7 @@ trap cleanup EXIT
 STAGE_DIR="${TMP_DIR}/${PACKAGE_NAME}"
 mkdir -p "$STAGE_DIR" "$OUT_DIR"
 
-install -m 0755 "$BINARY_PATH" "${STAGE_DIR}/yafa-gui"
+install -m 0755 "$BINARY_PATH" "${STAGE_DIR}/yafa"
 
 cat > "${STAGE_DIR}/yafa.desktop" <<'EOF'
 [Desktop Entry]
@@ -49,7 +49,7 @@ Version=1.0
 Name=YAFA
 GenericName=Font Manager
 Comment=Yet Another Font App — browse, inspect, and install local and online fonts
-Exec=yafa-gui
+Exec=yafa
 Icon=yafa
 Terminal=false
 Categories=Utility;Graphics;

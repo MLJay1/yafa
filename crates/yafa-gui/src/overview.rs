@@ -164,7 +164,7 @@ pub(crate) fn view_overview_modal<'a>(
             .width(Length::Fixed(144.0))
             .height(Length::Fixed(34.0))
             .padding(0)
-            .on_press_maybe(can_copy.then_some(Message::CopySystemFontToLibrary))
+            .on_press_maybe(can_copy.then(|| Message::CopySystemFontToLibrary(drawer.slug.clone())))
             .style(move |theme, status| {
                 if can_copy {
                     accent_btn_style()(theme, status)

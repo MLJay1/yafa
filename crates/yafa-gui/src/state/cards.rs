@@ -84,7 +84,8 @@ impl AppState {
 
     pub(super) fn escape_pressed(&mut self) {
         // Strictly match the top-to-bottom visual modal z-order in `view_workspace`.
-        if self.confirm.is_some() {
+        if self.context_menu.take().is_some() {
+        } else if self.confirm.is_some() {
             self.confirm = None;
         } else if !self.pending_collisions.is_empty() {
             // Blocking collision modal requires an explicit decision; do not leak Escape behind it.
@@ -361,7 +362,11 @@ impl AppState {
         viewport_height: f32,
         effects: &mut Vec<AppEffect>,
     ) {
-        self.scroll_offset_y = offset_y.max(0.0);
+        let offset_y = offset_y.max(0.0);
+        if offset_y != self.scroll_offset_y {
+            self.context_menu = None;
+        }
+        self.scroll_offset_y = offset_y;
         if viewport_height > 0.0 {
             self.viewport_height = viewport_height;
         }

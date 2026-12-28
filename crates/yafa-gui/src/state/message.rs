@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use iced::widget::text_editor;
-use iced::{keyboard, window};
+use iced::{Point, keyboard, window};
 use yafa_core::{
     AppIcon, AppTheme, Appearance, CollisionPolicy, ExportReport, FamilyDetails, FormatPreference,
     LicenseKind, NerdFontVariant, PreviewAlignment, WindowGeometry,
@@ -101,11 +101,23 @@ pub enum Message {
     FocusToggleActive,
     DismissToast,
     ToastExpired(ToastNotice),
+    /// The button in the toast.
     TriggerUndo,
+    /// Ctrl+Z, which belongs to a text field if one is being used.
+    UndoPressed,
+    /// Take back what was done last.
+    UndoLast,
 
     // Selecting several fonts and doing something with all of them
     CardPressed(String),
     CardDoubleClicked(String),
+    /// Anywhere in the window. Comes before `CardRightPressed`.
+    RightPressed(Point),
+    CardRightPressed(String),
+    ShowMenuCollections,
+    CloseContextMenu,
+    /// An entry of the open menu.
+    MenuChosen(Box<Message>),
     SelectAllCards,
     ClearSelection,
     ModifiersChanged(keyboard::Modifiers),
@@ -117,6 +129,8 @@ pub enum Message {
         slug: String,
         name: String,
     },
+    /// Asks first if it is about more than one font.
+    AskDeactivateAll,
     CancelConfirm,
     AcceptConfirm,
     FamiliesUninstalled(Result<(UninstallReport, Box<LibrarySnapshot>), String>),
@@ -126,8 +140,8 @@ pub enum Message {
     ImportFilesPressed,
     ImportFolderPressed,
     ImportPathsPicked(Vec<PathBuf>),
-    /// Add the system font in the overview to the library.
-    CopySystemFontToLibrary,
+    /// Add a system font to the library.
+    CopySystemFontToLibrary(String),
     SystemFontCopied {
         slug: String,
         result: Result<Box<LibrarySnapshot>, String>,
@@ -385,10 +399,30 @@ impl Message {
                 | Self::ImportFilesPressed
                 | Self::ImportFolderPressed
                 | Self::ImportPathsPicked(_)
-                | Self::CopySystemFontToLibrary
+                | Self::CopySystemFontToLibrary(_)
                 | Self::ResolveCollision { .. }
                 | Self::TriggerUndo
-        ) || matches!(self, Self::Batch(action) if action.changes_library())
+                | Self::UndoLast
+                | Self::AskDeactivateAll
+        ) || match self {
+            Self::Batch(action) => action.changes_library(),
+            Self::MenuChosen(chosen) => chosen.changes_library(),
+            _ => false,
+        }
+    }
+
+    /// Keys that act on the fonts in the grid.
+    pub(super) fn is_grid_shortcut(&self) -> bool {
+        matches!(
+            self,
+            Self::FocusMove { .. }
+                | Self::FocusOpenSelected
+                | Self::FocusToggleActive
+                | Self::SelectAllCards
+                | Self::DeletePressed
+                | Self::UndoPressed
+                | Self::FocusSearchShortcut
+        )
     }
 }
 
@@ -416,6 +450,8 @@ pub enum AppEffect {
     SaveAndSyncActive,
     /// Save the unsaved [`AppState::edits`].
     SaveStateOnly,
+    /// Send [`Message::UndoLast`], unless the keyboard belongs to a text field.
+    UndoUnlessTyping,
     RenderCardSpecimen {
         card_id: String,
         epoch: u64,

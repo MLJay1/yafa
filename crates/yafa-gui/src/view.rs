@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Id, button, column, container, keyed_column, opaque, progress_bar, row, slider, space, stack,
-    text, text_input,
+    Id, button, column, container, hover, keyed_column, opaque, progress_bar, row, slider, space,
+    stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{IssueSeverity, LibraryProblem};
@@ -11,9 +11,10 @@ use yafa_sources::ProviderKind;
 
 use crate::colors::{color_button, view_color_panel};
 use crate::compare::view_compare_modal;
+use crate::context_menu::{RightPresses, view_context_menu};
 use crate::dialogs::{
-    view_collection_bar, view_collision_modal, view_confirm_modal, view_drag_drop_overlay,
-    view_toast,
+    view_active_bar, view_collection_bar, view_collision_modal, view_confirm_modal,
+    view_drag_drop_overlay, view_toast,
 };
 use crate::filter_panel::{bar_chips, chip, view_filter_button, view_filter_panel};
 use crate::grid::view_grid;
@@ -29,12 +30,13 @@ use crate::state::{
 };
 use crate::theme::{
     accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_surface,
-    choice_btn_style, danger_red, floating_style, ghost_btn_style, hairline, hairline_border,
-    minimal_input_style, on_accent, text_muted, text_primary, transparent_btn_style,
-    use_appearance, warn_amber,
+    choice_btn_style, danger_btn_style, danger_red, floating_style, ghost_btn_style, hairline,
+    hairline_border, menu_entry_style, minimal_input_style, on_accent, text_muted, text_primary,
+    transparent_btn_style, use_appearance, warn_amber,
 };
 use crate::widgets::{
-    OverviewPictures, Picture, label_btn, slim_scrollable, small_btn, truncate_label,
+    OverviewPictures, Picture, dot, label_btn, slim_scrollable, small_btn, toggle_track,
+    truncate_label,
 };
 
 /// Top-level `iced` view builder.
@@ -166,6 +168,7 @@ fn view_workspace<'a>(
     // In a column of their own, because iced recognizes a widget by its place among its
     // neighbours. A note that comes or goes would otherwise move the grid back to its top.
     let notes = column![view_collection_bar(state)]
+        .push(view_active_bar(state))
         .push(
             state
                 .library_problem
@@ -193,7 +196,10 @@ fn view_workspace<'a>(
             ..Default::default()
         });
 
-    let mut root_layers = stack![workspace].width(Length::Fill).height(Length::Fill);
+    let right_presses = Element::new(RightPresses);
+    let mut root_layers = stack![workspace, right_presses]
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     if let Some(drawer) = &state.drawer {
         root_layers = root_layers.push(view_overview_modal(state, drawer, overview_pictures));
@@ -242,6 +248,10 @@ fn view_workspace<'a>(
                     left: left_offset,
                 }),
         );
+    }
+
+    if let Some(menu) = view_context_menu(state) {
+        root_layers = root_layers.push(menu);
     }
 
     if state.drag_hovered {
@@ -668,109 +678,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(4);
 
-    for (name, members) in &state.yafa_state.collections {
-        let is_selected = state.selected_collection.as_deref() == Some(name.as_str());
-        let is_confirming = state.confirm_delete_collection.as_deref() == Some(name.as_str());
-        let mut col_row = row![
-            button(
-                container(
-                    row![
-                        text(truncate_label(name, if is_confirming { 11 } else { 15 }))
-                            .size(12)
-                            .color(if is_selected { accent() } else { text_muted() })
-                            .wrapping(Wrapping::None),
-                        space::horizontal(),
-                        text(format!("{}", members.len()))
-                            .size(10)
-                            .color(text_muted())
-                            .wrapping(Wrapping::None),
-                    ]
-                    .align_y(Alignment::Center)
-                )
-                .center_y(Length::Fill)
-            )
-            .width(Length::Fill)
-            .height(Length::Fixed(30.0))
-            .padding([0, 10])
-            .on_press(Message::SelectCollection(Some(name.clone())))
-            .style(ghost_btn_style(is_selected)),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
-
-        if is_confirming {
-            col_row = col_row
-                .push(
-                    button(
-                        container(
-                            text("✓")
-                                .size(11)
-                                .color(danger_red())
-                                .wrapping(Wrapping::None),
-                        )
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                    )
-                    .width(Length::Fixed(24.0))
-                    .height(Length::Fixed(30.0))
-                    .padding(0)
-                    .on_press(Message::DeleteCollection(name.clone()))
-                    .style(move |_, status| button::Style {
-                        background: Some(Background::Color(
-                            if matches!(status, button::Status::Hovered) {
-                                danger_red().scale_alpha(0.22)
-                            } else {
-                                danger_red().scale_alpha(0.10)
-                            },
-                        )),
-                        text_color: danger_red(),
-                        border: hairline_border(danger_red()),
-                        ..Default::default()
-                    }),
-                )
-                .push(
-                    button(
-                        container(
-                            text("×")
-                                .size(12)
-                                .color(text_muted())
-                                .wrapping(Wrapping::None),
-                        )
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                    )
-                    .width(Length::Fixed(24.0))
-                    .height(Length::Fixed(30.0))
-                    .padding(0)
-                    .on_press(Message::AskDeleteCollection(None))
-                    .style(ghost_btn_style(false)),
-                );
-        } else {
-            col_row = col_row.push(
-                button(
-                    container(
-                        text("×")
-                            .size(12)
-                            .color(text_muted())
-                            .wrapping(Wrapping::None),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-                )
-                .width(Length::Fixed(24.0))
-                .height(Length::Fixed(30.0))
-                .padding(0)
-                .on_press(Message::AskDeleteCollection(Some(name.clone())))
-                .style(ghost_btn_style(false)),
-            );
-        }
-        collections_col = collections_col.push(col_row);
+    for name in state.yafa_state.collections.keys() {
+        collections_col = collections_col.push(view_collection_row(state, name));
     }
 
     let create_col = row![
@@ -825,7 +734,10 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         nav_item("System", system_count, NavView::System),
         fav_btn,
         space::vertical().height(14),
-        slim_scrollable(collections_col).height(Length::Fill),
+        // The bar gets its own space instead of covering the switches.
+        slim_scrollable(collections_col)
+            .spacing(0)
+            .height(Length::Fill),
         create_col,
         space::vertical().height(10),
         container(text(status_text).size(11).color(status_color))
@@ -907,6 +819,103 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             ..Default::default()
         })
         .into()
+}
+
+/// A collection in the sidebar: how much of it is active, a switch for all of it, and a button
+/// to delete it that appears under the mouse.
+fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message> {
+    let is_selected = state.selected_collection.as_deref() == Some(name);
+    let is_confirming = state.confirm_delete_collection.as_deref() == Some(name);
+    let (total, local, active) = state.collection_local_stats(name);
+    let (color, knob_place) = if active == 0 {
+        (text_muted(), Alignment::Start)
+    } else if active < local {
+        (warn_amber(), Alignment::Center)
+    } else {
+        (active_green(), Alignment::End)
+    };
+    let faded = |color: Color, is_faded: bool| color.scale_alpha(if is_faded { 0.45 } else { 1.0 });
+
+    let label = row![
+        dot(7.0, faded(color, active == 0)),
+        text(truncate_label(name, if is_confirming { 11 } else { 14 }))
+            .size(12)
+            .color(if is_selected { accent() } else { text_muted() })
+            .wrapping(Wrapping::None),
+        space::horizontal(),
+        text(total.to_string())
+            .size(10)
+            .color(text_muted())
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+    let select = button(container(label).center_y(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fixed(COLLECTION_ROW_HEIGHT))
+        .padding([0, 10])
+        .on_press(Message::SelectCollection(Some(name.to_string())))
+        .style(ghost_btn_style(is_selected));
+
+    let row = row![].spacing(4).align_y(Alignment::Center);
+    if is_confirming {
+        let delete = Message::DeleteCollection(name.to_string());
+        return row
+            .push(select)
+            .push(
+                collection_button("✓", danger_red())
+                    .on_press(delete)
+                    .style(danger_btn_style()),
+            )
+            .push(
+                collection_button("×", text_muted())
+                    .on_press(Message::AskDeleteCollection(None))
+                    .style(ghost_btn_style(false)),
+            )
+            .into();
+    }
+
+    // Takes the place of the number while the mouse is there.
+    let delete = collection_button("×", text_primary())
+        .on_press(Message::AskDeleteCollection(Some(name.to_string())))
+        .style(|theme, status| button::Style {
+            background: Some(Background::Color(bg_surface())),
+            ..ghost_btn_style(false)(theme, status)
+        });
+    let row = row.push(hover(
+        select,
+        container(delete)
+            .width(Length::Fill)
+            .align_x(Alignment::End),
+    ));
+    if local == 0 {
+        // Nothing to activate, but the rows stay equally wide.
+        return row
+            .push(space::horizontal().width(COLLECTION_SWITCH_WIDTH))
+            .into();
+    }
+    let set_active = Message::SetCollectionActive {
+        collection: name.to_string(),
+        active: active < local,
+    };
+    let switch = button(container(toggle_track(knob_place, color)).center(Length::Fill))
+        .width(Length::Fixed(COLLECTION_SWITCH_WIDTH))
+        .height(Length::Fixed(COLLECTION_ROW_HEIGHT))
+        .padding(0)
+        .on_press(set_active)
+        .style(menu_entry_style(text_primary(), false));
+    row.push(switch).into()
+}
+
+const COLLECTION_ROW_HEIGHT: f32 = 30.0;
+const COLLECTION_SWITCH_WIDTH: f32 = 38.0;
+
+fn collection_button<'a>(icon: &'static str, color: Color) -> button::Button<'a, Message> {
+    let icon = text(icon).size(12).color(color).wrapping(Wrapping::None);
+    button(container(icon).center(Length::Fill))
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(COLLECTION_ROW_HEIGHT))
+        .padding(0)
 }
 
 fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, Message> {

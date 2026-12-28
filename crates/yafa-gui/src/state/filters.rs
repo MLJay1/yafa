@@ -6,10 +6,11 @@ use yafa_core::normalize_tag;
 
 use super::{
     AppEffect, AppState, DEFAULT_FONT_SIZE_PX, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, NavView,
-    SamplePreset, SortOrder, SystemOriginFilter, ToastNotice, UndoAction, default_sort_for_view,
+    SamplePreset, SortOrder, SystemOriginFilter, ToastNotice, default_sort_for_view,
 };
 
 use crate::facets::{self, CardFilters};
+use crate::installs::plural;
 
 impl AppState {
     pub(super) fn select_view(&mut self, view: NavView, effects: &mut Vec<AppEffect>) {
@@ -75,12 +76,12 @@ impl AppState {
             let already_exists = self.yafa_state.collections.contains_key(&name);
             self.yafa_state.collections.entry(name.clone()).or_default();
             self.new_collection_input.clear();
-            let msg = if already_exists {
-                format!("Collection '{name}' already exists.")
+            if already_exists {
+                let msg = format!("Collection '{name}' already exists.");
+                self.notify(ToastNotice::info(msg));
             } else {
-                format!("Created collection '{name}'.")
-            };
-            self.notify(ToastNotice::info(msg));
+                self.notify_undoable(format!("Created collection '{name}'."));
+            }
             effects.push(AppEffect::SaveStateOnly);
         }
     }
@@ -89,7 +90,7 @@ impl AppState {
         if self.confirm_delete_collection.as_deref() == Some(name.as_str()) {
             self.confirm_delete_collection = None;
         }
-        if let Some(members) = self.yafa_state.collections.remove(&name) {
+        if self.yafa_state.collections.remove(&name).is_some() {
             if self.selected_collection.as_deref() == Some(name.as_str()) {
                 self.selected_collection = None;
             }
@@ -100,10 +101,7 @@ impl AppState {
             {
                 self.renaming_collection = None;
             }
-            let msg = format!("Deleted collection '{name}'.");
-            self.notify(
-                ToastNotice::info(msg).with_undo(UndoAction::RestoreCollection { name, members }),
-            );
+            self.notify_undoable(format!("Deleted collection '{name}'."));
             self.rebuild_filtered_cards();
             effects.push(AppEffect::SaveStateOnly);
             effects.extend(self.schedule_visible_renders());
@@ -121,7 +119,7 @@ impl AppState {
                     self.selected_collection = Some(trimmed.clone());
                 }
                 let msg = format!("Renamed collection '{old_name}' to '{trimmed}'.");
-                self.notify(ToastNotice::info(msg));
+                self.notify_undoable(msg);
                 effects.push(AppEffect::SaveStateOnly);
             } else {
                 let msg = format!("Collection '{trimmed}' already exists.");
@@ -145,9 +143,8 @@ impl AppState {
             self.refresh_local_statuses();
             self.update_cards(effects);
             let verb = if active { "Activated" } else { "Deactivated" };
-            let noun = if changed == 1 { "font" } else { "fonts" };
-            let msg = format!("{verb} {changed} {noun} in '{collection}'.");
-            self.notify(ToastNotice::info(msg));
+            let fonts = plural(changed, "font");
+            self.notify_undoable(format!("{verb} {fonts} in '{collection}'."));
             effects.push(AppEffect::SaveAndSyncActive);
         }
     }

@@ -2,8 +2,9 @@
 
 Run `python assets/icon/make_icon.py` after changing it. Needs nothing but Python.
 The letter is redrawn from https://www.flaticon.com/free-icon/letter-y_12440735.
-The cream outline is added so that its black side stays visible on dark backgrounds.
-The other icons to choose from in the settings have the letter on a rounded square instead.
+It stands on a rounded cream square, which can be seen on any background. The other icons to
+choose from in the settings are the same on a black square, and the letter alone. That one has
+a cream outline, so that its black side stays visible on dark backgrounds.
 """
 
 import math
@@ -119,32 +120,35 @@ def ico(images):
     return struct.pack("<HHH", 0, 1, len(images)) + entries + data
 
 
-def svg():
+def svg(square, letter_color, face_color, line_color):
+    """The same as `draw_tile`, for tiles without a line around the letter."""
+    assert line_color is None
+
     def path(polygon):
         return "M" + " ".join(f"{x},{y}" for x, y in polygon) + "Z"
 
-    cream = "#%02x%02x%02x" % CREAM
-    ink = "#%02x%02x%02x" % INK
-    side = HEIGHT + 2 * OUTLINE
-    start = 256 - side / 2
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="{start:g} {start:g} {side} {side}">
-  <path d="{path(LETTER)}" fill="{ink}" stroke="{cream}" stroke-width="{2 * OUTLINE}" stroke-linejoin="round"/>
-  <path d="{path(LETTER)}" fill="{ink}"/>
-  <path d="{" ".join(map(path, FACES))}" fill="{cream}"/>
+    def paint(color):
+        return "#%02x%02x%02x" % color
+
+    start = 256 - TILE / 2
+    side = TILE * 0.96
+    corner = 256 - side / 2
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="{start:g} {start:g} {TILE} {TILE}">
+  <rect x="{corner:g}" y="{corner:g}" width="{side:g}" height="{side:g}" rx="{side * TILE_RADIUS:g}" fill="{paint(square)}"/>
+  <path d="{path(LETTER)}" fill="{paint(letter_color)}"/>
+  <path d="{" ".join(map(path, FACES))}" fill="{paint(face_color)}"/>
 </svg>
 """
 
 
 if __name__ == "__main__":
     folder = Path(__file__).parent
-    drawn = {size: draw(size) for size in ICO_SIZES}
-    (folder / "yafa.svg").write_text(svg(), encoding="utf-8", newline="\n")
+    drawn = {size: draw_tile(size, *TILES["tile"]) for size in ICO_SIZES}
+    (folder / "yafa.svg").write_text(svg(*TILES["tile"]), encoding="utf-8", newline="\n")
     (folder / "yafa.png").write_bytes(png(256, drawn[256]))
-    (folder / "window.png").write_bytes(png(48, drawn[48]))
-    (folder / "letter-128.png").write_bytes(png(128, drawn[128]))
-    for name, colors in TILES.items():
-        for size in (48, 128):
-            tile = draw_tile(size, *colors)
-            (folder / f"{name}-{size}.png").write_bytes(png(size, tile))
+    for size in (48, 128):
+        (folder / f"letter-{size}.png").write_bytes(png(size, draw(size)))
+        for name, colors in TILES.items():
+            (folder / f"{name}-{size}.png").write_bytes(png(size, draw_tile(size, *colors)))
     (folder / "yafa.ico").write_bytes(ico(
         [(s, png(s, p) if s == 256 else bitmap(s, p)) for s, p in drawn.items()]))

@@ -9,7 +9,7 @@ name = "yafa_gui"
 path = "src/lib.rs"
 
 [[bin]]
-name = "yafa-gui"
+name = "yafa"
 path = "src/main.rs"
 
 [dependencies]

@@ -1509,8 +1509,10 @@ fn a_system_font_is_copied_once_with_all_its_files() {
     apply_message(&mut state, Message::SelectView(NavView::System));
     apply_message(&mut state, Message::OpenDrawer("system:own-sans".into()));
 
-    let copies =
-        |state: &mut AppState| -> Vec<_> { apply_message(state, Message::CopySystemFontToLibrary) };
+    let copies = |state: &mut AppState| {
+        let copy = Message::CopySystemFontToLibrary("own-sans".into());
+        apply_message(state, copy)
+    };
     let copy = [AppEffect::CopySystemFamily {
         slug: "own-sans".into(),
         name: "Own Sans".into(),
@@ -1526,8 +1528,14 @@ fn a_system_font_is_copied_once_with_all_its_files() {
     apply_message(&mut state, failed);
     assert!(state.toast.as_ref().unwrap().is_warning);
     assert_eq!(copies(&mut state), copy, "it can be tried again");
+    // The menu of a font does it without the overview.
+    let done = Message::SystemFontCopied {
+        slug: "own-sans".into(),
+        result: Err("Cancelled".into()),
+    };
+    apply_message(&mut state, done);
     apply_message(&mut state, Message::CloseDrawer);
-    assert!(copies(&mut state).is_empty());
+    assert_eq!(copies(&mut state), copy);
 }
 
 #[test]
@@ -1819,7 +1827,7 @@ fn the_look_is_saved_and_previews_follow_the_theme() {
     let mut appearance = Appearance {
         theme: AppTheme::Obsidian,
         contrast: 100,
-        icon: AppIcon::Letter,
+        icon: AppIcon::Tile,
     };
     assert_eq!(effects, [AppEffect::SaveAppearance(appearance)]);
 

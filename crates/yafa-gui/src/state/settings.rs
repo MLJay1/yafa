@@ -225,6 +225,7 @@ impl AppState {
     }
 
     pub(super) fn window_resized(&mut self, width: u32, height: u32, effects: &mut Vec<AppEffect>) {
+        self.context_menu = None;
         if width >= 640 && height >= 480 {
             let prev_height = self.last_window_height.replace(height);
             let next_viewport = match prev_height {

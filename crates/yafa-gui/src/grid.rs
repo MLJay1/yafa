@@ -64,7 +64,8 @@ pub(crate) fn view_grid<'a>(
         } else if let Some(col) = &state.selected_collection {
             (
                 format!("Collection '{col}' is empty"),
-                "Open any font's overview modal to assign it to this collection.".to_string(),
+                "Right-click a font and choose Add to Collection, or use the overview of a font."
+                    .to_string(),
                 "All Fonts",
                 Message::SelectCollection(None),
             )
@@ -267,6 +268,7 @@ fn card_area<'a>(card_id: &str, content: impl Into<Element<'a, Message>>) -> Ele
     mouse_area(content)
         .on_press(Message::CardPressed(card_id.to_string()))
         .on_double_click(Message::CardDoubleClicked(card_id.to_string()))
+        .on_right_press(Message::CardRightPressed(card_id.to_string()))
         .on_enter(Message::CardHoverEnter(card_id.to_string()))
         .on_exit(Message::CardHoverExit(card_id.to_string()))
         .into()

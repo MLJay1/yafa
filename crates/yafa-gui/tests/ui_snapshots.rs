@@ -13,7 +13,9 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use iced::advanced::widget::operation::{Operation, Scrollable, focusable, text_input};
+use iced::advanced::widget::operation::{
+    Operation, Outcome, Scrollable, black_box, focusable, text_input,
+};
 use iced::keyboard::{self, Modifiers, key};
 use iced::widget::Id;
 use iced::{Color, Event, Font, Pixels, Point, Rectangle, Size, Vector, window};
@@ -31,7 +33,7 @@ use yafa_gui::{
     AppEffect, AppState, BatchAction, CompareChange, CopyKind, DetailsField, GlyphTile, InstallEnd,
     InstallFilter, LoadStatus, Message, NavView, OverviewMode, OverviewPictures, PendingCollision,
     Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SpecimenBitmap, ToastNotice,
-    UndoAction, apply_message,
+    apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -244,10 +246,20 @@ impl Lab {
                         ui.operate(renderer, &mut text_input::select_all::<()>(id));
                     });
                 }
+                AppEffect::UndoUnlessTyping if !self.is_typing() => self.send(Message::UndoLast),
                 _ => {}
             }
             self.effects.push(effect);
         }
+    }
+
+    /// Whether a text field has the focus.
+    fn is_typing(&mut self) -> bool {
+        self.with_ui(|ui, renderer, _| {
+            let mut fields = focusable::count();
+            ui.operate(renderer, &mut black_box(&mut fields));
+            matches!(fields.finish(), Outcome::Some(count) if count.focused.is_some())
+        })
     }
 
     fn render_edited_text(&mut self, effect: &AppEffect) {
@@ -451,6 +463,13 @@ impl Lab {
         self.move_to(x, y);
         self.press();
         self.release();
+    }
+
+    fn right_click(&mut self, x: f32, y: f32) {
+        self.move_to(x, y);
+        let right = mouse::Button::Right;
+        self.event(Event::Mouse(mouse::Event::ButtonPressed(right)));
+        self.event(Event::Mouse(mouse::Event::ButtonReleased(right)));
     }
 
     fn hold(&mut self, modifiers: Modifiers) {
@@ -855,6 +874,7 @@ async fn library_lab() -> Lab {
     // Styles are looked for in the library folder. Without them, the preview file is used.
     state.local_files_by_family.clear();
     state.rebuild_filtered_cards();
+    state.edits.discard(&state.yafa_state);
     Lab::new(state).await
 }
 
@@ -994,14 +1014,7 @@ async fn snapshots_of_the_library() {
     lab.show(state);
     lab.send(Message::SelectCollection(Some("Brand Kit".into())));
     lab.send(Message::FocusMove { dx: 0, dy: 0 });
-    lab.state.toast = Some(
-        ToastNotice::info("Deleted collection 'Old Pitch'.").with_undo(
-            UndoAction::RestoreCollection {
-                name: "Old Pitch".into(),
-                members: BTreeSet::new(),
-            },
-        ),
-    );
+    lab.state.toast = Some(ToastNotice::info("Deleted collection 'Old Pitch'.").with_undo(1));
     lab.capture("18_collection_bar_and_toast.png");
     lab.send(Message::DismissToast);
     lab.send(Message::StartRenameCollection("Brand Kit".into()));
@@ -1859,4 +1872,164 @@ async fn snapshots_of_compared_styles() {
     lab.move_to(450.0, 300.0);
     lab.scroll(200.0);
     lab.capture("93_icon_setting_smallest_window.png");
+}
+
+/// After a right click at `FIRST_NAME` in `library_lab`: the entry to activate it, and the one that
+/// opens the list of collections.
+const MENU_ACTIVATE: (f32, f32) = (350.0, 212.0);
+const MENU_COLLECTIONS: (f32, f32) = (350.0, 277.0);
+
+#[tokio::test]
+async fn a_right_click_opens_a_menu_that_the_mouse_can_use() {
+    let mut lab = library_lab().await;
+    lab.state.yafa_state.add_to_collection("Client", "lato");
+    lab.state.edits.discard(&lab.state.yafa_state);
+    let is_open = |lab: &Lab| !lab.state.context_menu_entries().is_empty();
+    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
+    assert!(is_open(&lab));
+    assert_eq!(lab.selected(), ["jetbrains-mono"]);
+    let was_active = lab.state.active_local_count();
+    lab.click(MENU_ACTIVATE.0, MENU_ACTIVATE.1);
+    assert!(!is_open(&lab));
+    assert_ne!(lab.state.active_local_count(), was_active);
+    lab.send(Message::UndoPressed);
+    assert_eq!(lab.state.active_local_count(), was_active);
+
+    // Pointing at the entry is enough to open the list beside the menu.
+    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
+    lab.move_to(MENU_COLLECTIONS.0, MENU_COLLECTIONS.1);
+    lab.click(MENU_COLLECTIONS.0 + 208.0, MENU_COLLECTIONS.1 + 37.0);
+    let members = &lab.state.yafa_state.collections["Client"];
+    assert!(members.contains("jetbrains-mono"), "{members:?}");
+
+    // A click beside the menu only closes it, a right click opens it for another font.
+    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
+    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    assert!(!is_open(&lab));
+    assert_eq!(lab.selected(), ["jetbrains-mono"]);
+    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
+    lab.right_click(SECOND_NAME.0, SECOND_NAME.1);
+    assert!(is_open(&lab));
+    assert_eq!(lab.selected(), ["lato"]);
+    // Not beside the fonts.
+    lab.right_click(100.0, 600.0);
+    assert!(!is_open(&lab));
+
+    // The wheel closes it as well. Text that is being edited has the same menu.
+    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
+    lab.scroll(40.0);
+    assert!(!is_open(&lab));
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    lab.right_click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    assert!(is_open(&lab) && lab.state.active_preview.is_some());
+}
+
+#[tokio::test]
+async fn undo_leaves_text_fields_alone() {
+    let mut lab = library_lab().await;
+    lab.send(Message::ToggleFavorite("lato".into()));
+    let is_favorite = |lab: &Lab| lab.state.yafa_state.favorites.contains("lato");
+    let was_favorite = is_favorite(&lab);
+    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    lab.type_text("Hi");
+    lab.send(Message::UndoPressed);
+    assert_eq!(is_favorite(&lab), was_favorite);
+    assert_eq!(lab.edited_text(), Some("Hi"));
+
+    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    lab.send(Message::UndoPressed);
+    assert_ne!(is_favorite(&lab), was_favorite);
+}
+
+/// The library in several collections: all, some, none, and not even installed.
+fn build_state_with_collections() -> AppState {
+    let mut state = build_library_state();
+    let collections: [(&str, &[&str]); 4] = [
+        ("Brand Kit", &["open-sans", "lato"]),
+        ("Client Pitch 2027", &["lato", "jetbrains-mono"]),
+        ("Drafts", &["source-sans-3"]),
+        ("Wishlist", &["satoshi", "clash-display"]),
+    ];
+    for (name, slugs) in collections {
+        for slug in slugs {
+            state.yafa_state.add_to_collection(name, slug);
+        }
+    }
+    state.yafa_state.active.clear();
+    for slug in ["open-sans", "lato"] {
+        state.yafa_state.set_family_active(slug, true);
+    }
+    state.edits.discard(&state.yafa_state);
+    state.rebuild_filtered_cards();
+    state
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_context_menu() {
+    let mut lab = Lab::new(build_state_with_collections()).await;
+    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
+    lab.move_to(MENU_ACTIVATE.0, MENU_ACTIVATE.1);
+    lab.capture("95_context_menu.png");
+    lab.move_to(MENU_COLLECTIONS.0, MENU_COLLECTIONS.1);
+    lab.capture("96_context_menu_collections.png");
+
+    lab.send(Message::EscapePressed);
+    lab.send(Message::CardPressed("local:jetbrains-mono".into()));
+    lab.hold(Modifiers::SHIFT);
+    lab.send(Message::CardPressed("local:open-sans".into()));
+    lab.hold(Modifiers::empty());
+    // Close to the corner, where there is no room below and beside the mouse.
+    lab.state.compact_list = true;
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.right_click(850.0, 205.0);
+    lab.send(Message::ShowMenuCollections);
+    lab.capture("97_context_menu_selection_smallest_window.png");
+
+    // Below a note about the online sources.
+    lab.show(build_online_state());
+    lab.right_click(830.0, 290.0);
+    lab.capture("98_context_menu_online.png");
+
+    let mut state = build_demo_state();
+    state.local_families.retain(|f| f.slug != "open-sans");
+    lab.show(state);
+    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::SelectView(NavView::System));
+    lab.right_click(THIRD_NAME.0, THIRD_NAME.1 + 30.0);
+    lab.capture("99_context_menu_system.png");
+
+    // More collections than fit.
+    let mut state = build_state_with_collections();
+    for number in 1..20 {
+        let name = format!("Client {number} with a rather long name");
+        state.yafa_state.add_to_collection(&name, "lato");
+    }
+    lab.show(state);
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.right_click(700.0, 430.0);
+    lab.send(Message::ShowMenuCollections);
+    lab.capture("100_context_menu_many_collections.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_active_fonts_and_undo() {
+    let mut lab = Lab::new(build_state_with_collections()).await;
+    lab.send(Message::SelectView(NavView::Active));
+    lab.capture("101_active_view.png");
+    lab.send(Message::AskDeactivateAll);
+    lab.capture("102_deactivate_all_confirm.png");
+    lab.send(Message::AcceptConfirm);
+    lab.capture("103_deactivated_all_toast.png");
+    lab.send(Message::UndoPressed);
+    lab.capture("104_undone_toast.png");
+
+    // The button to delete a collection appears under the mouse.
+    lab.show(build_state_with_collections());
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SelectCollection(Some("Drafts".into())));
+    lab.send(Message::AskDeleteCollection(Some("Wishlist".into())));
+    lab.move_to(100.0, 420.0);
+    lab.capture("105_sidebar_collections_light.png");
 }

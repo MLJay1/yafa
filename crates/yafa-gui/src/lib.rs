@@ -3,6 +3,7 @@
 mod cards;
 mod colors;
 mod compare;
+mod context_menu;
 mod copy;
 mod dialogs;
 pub mod edits;
@@ -25,6 +26,7 @@ pub mod view;
 pub mod watcher;
 mod widgets;
 
+pub use context_menu::MenuEntry;
 pub use copy::CopyKind;
 pub use facets::{CardFilters, FilterOptions, InstallFilter};
 pub use icon::window_icon;
@@ -42,7 +44,6 @@ pub use state::{
     CompareChange, CompareFontItem, DetailsEditor, DetailsField, DrawerState, FontCardItem,
     GlyphTile, LibrarySnapshot, LoadStatus, Message, NavView, OverviewMode, PendingCollision,
     PreviewFont, PreviewInk, PreviewStyleOption, ProviderFailure, RenderedText, SamplePreset,
-    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, UndoAction,
-    apply_message,
+    Screen, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, apply_message,
 };
 pub use widgets::{OverviewPictures, Picture};

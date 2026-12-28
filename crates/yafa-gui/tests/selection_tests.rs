@@ -3,12 +3,16 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use iced::Point;
 use iced::keyboard::Modifiers;
-use yafa_core::{FamilyCollision, FamilySummary, LicenseKind, PreviewAlignment, YafaPaths};
+use yafa_core::{
+    FamilyCollision, FamilySummary, FontFormat, FontStyle, LicenseKind, PreviewAlignment, YafaPaths,
+};
 use yafa_gui::{
-    AppEffect, AppState, BatchAction, ConfirmAction, Message, NavView, PendingCollision,
+    AppEffect, AppState, BatchAction, ConfirmAction, MenuEntry, Message, NavView, PendingCollision,
     ToastNotice, apply_message,
 };
+use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
 fn local(slug: &str) -> FamilySummary {
@@ -507,4 +511,365 @@ fn several_fonts_are_tagged_at_once() {
     batch(&mut state, BatchAction::AddTag("later".into()));
     apply_message(&mut state, Message::ToggleTag("later".into()));
     assert_eq!(state.filtered_cards().len(), 1);
+}
+
+/// Opens the menu with a right click.
+fn right_click(state: &mut AppState, slug: &str) -> Vec<String> {
+    let id = id_of(state, slug);
+    apply_message(state, Message::RightPressed(Point::new(400.0, 300.0)));
+    apply_message(state, Message::CardRightPressed(id));
+    labels(state)
+}
+
+fn labels(state: &AppState) -> Vec<String> {
+    let label = |entry| match entry {
+        MenuEntry::Title(label) | MenuEntry::Action(label, _) | MenuEntry::Danger(label, _) => {
+            label
+        }
+        MenuEntry::Note(note) => format!("({note})"),
+        MenuEntry::Collections => "Collections".into(),
+        MenuEntry::Line => "-".into(),
+    };
+    state
+        .context_menu_entries()
+        .into_iter()
+        .map(label)
+        .collect()
+}
+
+/// Chooses an entry of the open menu.
+fn choose(state: &mut AppState, label: &str) -> Vec<AppEffect> {
+    let message = state
+        .context_menu_entries()
+        .into_iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Action(name, message) | MenuEntry::Danger(name, message) => {
+                (name == label).then_some(message)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{label} is in the menu"));
+    let effects = apply_message(state, Message::MenuChosen(Box::new(message)));
+    assert!(labels(state).is_empty(), "the menu closes");
+    effects
+}
+
+#[test]
+fn the_menu_fits_the_font_it_is_about() {
+    let mut state = workspace();
+    let menu = right_click(&mut state, "a");
+    let rest = [
+        "-",
+        "Favorite",
+        "Collections",
+        "Add to Compare",
+        "-",
+        "Reveal in Folder",
+        "Uninstall…",
+    ];
+    assert_eq!(menu[..2], ["View Family", "Activate"]);
+    assert_eq!(menu[2..], rest);
+    assert_eq!(selected(&state), ["a"]);
+    assert_eq!(right_click(&mut state, "b")[1], "Deactivate");
+    assert_eq!(selected(&state), ["b"], "it moves on to the other font");
+
+    let effects = choose(&mut state, "Deactivate");
+    assert!(effects.contains(&AppEffect::SaveAndSyncActive));
+    right_click(&mut state, "b");
+    choose(&mut state, "Uninstall…");
+    assert!(matches!(&state.confirm, Some(ConfirmAction::Uninstall(fonts)) if fonts.len() == 1));
+    apply_message(&mut state, Message::CancelConfirm);
+
+    // Online fonts are installed, once.
+    apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    let menu = right_click(&mut state, "online-03");
+    let expected = [
+        "View Family",
+        "Install",
+        "-",
+        "Favorite",
+        "Collections",
+        "Add to Compare",
+    ];
+    assert_eq!(menu, expected);
+    let effects = choose(&mut state, "Install");
+    assert!(matches!(&effects[..], [AppEffect::InstallOffer { slug, .. }] if slug == "online-03"));
+    assert_eq!(right_click(&mut state, "online-03")[1], "(Installing…)");
+    assert_eq!(right_click(&mut state, "a")[1], "Activate");
+
+    // System fonts can be copied, unless they are in the library.
+    let entry = |name: &str| SystemFontEntry {
+        family_name: name.into(),
+        subfamily_name: "Regular".into(),
+        designer: None,
+        foundry: None,
+        format: FontFormat::Ttf,
+        path: format!("C:/Fonts/{name}.ttf").into(),
+        face_index: 0,
+        is_variable: false,
+        axes: Vec::new(),
+        weight: 400,
+        style: FontStyle::Normal,
+        origin: SystemFontOrigin::UserInstalled,
+        scripts: Default::default(),
+    };
+    let fonts = vec![entry("A"), entry("Other")];
+    apply_message(&mut state, Message::SystemFontsScanned(fonts));
+    apply_message(&mut state, Message::SelectView(NavView::System));
+    assert_eq!(right_click(&mut state, "a")[1], "(In My Library)");
+    let menu = right_click(&mut state, "other");
+    assert_eq!(menu[1], "Copy to My Library");
+    assert_eq!(menu.last().unwrap(), "Reveal in Folder");
+    let effects = choose(&mut state, "Copy to My Library");
+    assert!(
+        matches!(&effects[..], [AppEffect::CopySystemFamily { name, .. }] if name == "Other"),
+        "{effects:?}"
+    );
+    assert_eq!(right_click(&mut state, "other")[1], "(Copying…)");
+    let effects = choose(&mut state, "Reveal in Folder");
+    assert_eq!(
+        effects,
+        [AppEffect::RevealFolder("C:/Fonts/Other.ttf".into())]
+    );
+}
+
+#[test]
+fn the_menu_acts_on_the_whole_selection_from_inside_of_it() {
+    let mut state = workspace();
+    press(&mut state, "a", NONE);
+    press(&mut state, "d", SHIFT);
+    let menu = right_click(&mut state, "c");
+    assert_eq!(
+        menu[..3],
+        ["4 Fonts Selected", "Activate 3", "Deactivate 1"]
+    );
+    assert_eq!(selected(&state).len(), 4);
+    choose(&mut state, "Activate 3");
+    assert_eq!(state.yafa_state.active.len(), 4);
+
+    // Collections: those that have all of the fonts lose them.
+    state.yafa_state.add_to_collection("Kit", "a");
+    right_click(&mut state, "c");
+    let toggle = |state: &mut AppState| {
+        let (name, has_all, message) = state.context_menu_collections().remove(0);
+        assert_eq!(name, "Kit");
+        apply_message(state, Message::MenuChosen(Box::new(message)));
+        (has_all, state.yafa_state.collections["Kit"].len())
+    };
+    assert_eq!(toggle(&mut state), (false, 4));
+    right_click(&mut state, "c");
+    assert_eq!(toggle(&mut state), (true, 0));
+
+    // Outside of the selection it is about one font, even with Ctrl held.
+    apply_message(&mut state, Message::ModifiersChanged(CTRL));
+    assert_eq!(right_click(&mut state, "e")[0], "View Family");
+    assert_eq!(selected(&state), ["e"]);
+    right_click(&mut state, "e");
+    toggle(&mut state);
+    assert_eq!(
+        state.toast.as_ref().unwrap().message,
+        "Added E to 'Kit'.",
+        "a single font is named"
+    );
+}
+
+#[test]
+fn the_menu_closes_when_it_should() {
+    let mut state = workspace();
+    let scrolled = |offset_y| Message::ViewportScrolled {
+        offset_y,
+        viewport_height: 600.0,
+    };
+    let resized = Message::WindowResized {
+        width: 1000,
+        height: 700,
+    };
+    for message in [
+        Message::EscapePressed,
+        Message::CloseContextMenu,
+        scrolled(40.0),
+        resized,
+        Message::RightPressed(Point::ORIGIN),
+        Message::SearchChanged("d".into()),
+        // Keys must not do something to fonts behind the menu.
+        Message::DeletePressed,
+        Message::FocusToggleActive,
+    ] {
+        apply_message(&mut state, Message::ClearSearch);
+        assert!(!right_click(&mut state, "a").is_empty());
+        apply_message(&mut state, message.clone());
+        assert!(labels(&state).is_empty(), "{message:?}");
+        assert!(state.confirm.is_none());
+        assert_eq!(state.yafa_state.active.len(), 1);
+    }
+    // A library that is read again doesn't move the fonts.
+    apply_message(&mut state, Message::ClearSearch);
+    right_click(&mut state, "a");
+    let offset = state.scroll_offset_y;
+    apply_message(&mut state, scrolled(offset));
+    assert!(!labels(&state).is_empty());
+
+    // Nothing is changed while the library can't be saved.
+    state.library_loading = true;
+    let toggle = Message::ToggleFamilyActive("a".into());
+    let effects = apply_message(&mut state, Message::MenuChosen(Box::new(toggle)));
+    assert!(effects.is_empty() && state.yafa_state.active.len() == 1);
+}
+
+/// Takes what a test has written into the state for the beginning.
+fn begin(state: &mut AppState) {
+    state.edits.discard(&state.yafa_state);
+    state.undo_stack.clear();
+    state.rebuild_filtered_cards();
+}
+
+fn undo(state: &mut AppState) -> Vec<AppEffect> {
+    assert_eq!(
+        apply_message(state, Message::UndoPressed),
+        [AppEffect::UndoUnlessTyping]
+    );
+    apply_message(state, Message::UndoLast)
+}
+
+#[test]
+fn everything_done_to_the_library_can_be_undone_step_by_step() {
+    let mut state = workspace();
+    state.yafa_state.add_to_collection("Kit", "a");
+    state.yafa_state.add_to_collection("Kit", "c");
+    begin(&mut state);
+    press(&mut state, "a", NONE);
+    press(&mut state, "d", SHIFT);
+    apply_message(&mut state, Message::ModifiersChanged(NONE));
+    // The selection survives most of the steps.
+    let batch = |action| vec![Message::Batch(action)];
+    let steps = [
+        vec![Message::ToggleFamilyActive("a".into())],
+        batch(BatchAction::Activate),
+        batch(BatchAction::Deactivate),
+        vec![Message::SetCollectionActive {
+            collection: "Kit".into(),
+            active: true,
+        }],
+        vec![Message::AskDeactivateAll, Message::AcceptConfirm],
+        vec![Message::ToggleFavorite("e".into())],
+        batch(BatchAction::SetFavorite(true)),
+        batch(BatchAction::AddTag("client".into())),
+        batch(BatchAction::RemoveTag("client".into())),
+        batch(BatchAction::AddToCollection("Kit".into())),
+        batch(BatchAction::RemoveFromCollection("Kit".into())),
+        vec![Message::ToggleCollectionMembership {
+            collection: "Kit".into(),
+            slug: "e".into(),
+        }],
+        vec![
+            Message::SelectCollection(Some("Kit".into())),
+            Message::StartRenameCollection("Kit".into()),
+            Message::RenameCollectionInputChanged("Client".into()),
+            Message::ConfirmRenameCollection,
+        ],
+        vec![Message::DeleteCollection("Client".into())],
+        vec![
+            Message::NewCollectionInputChanged("New".into()),
+            Message::CreateCollection,
+        ],
+    ];
+
+    let mut before = Vec::new();
+    for messages in steps {
+        before.push(state.yafa_state.clone());
+        for message in messages {
+            apply_message(&mut state, message);
+        }
+        let toast = state.toast.as_ref().map(|toast| toast.message.clone());
+        assert_ne!(Some(&state.yafa_state), before.last(), "{toast:?}");
+        assert_eq!(state.undo_stack.len(), before.len(), "{toast:?}");
+    }
+    while let Some(expected) = before.pop() {
+        let current = state.yafa_state.clone();
+        let effects = undo(&mut state);
+        let message = &state.toast.as_ref().unwrap().message;
+        assert!(message.starts_with("Undid: "), "{message}");
+        assert_eq!(state.yafa_state, expected, "{message}");
+        // Fonts are only registered again if that is necessary.
+        let is_sync = effects.contains(&AppEffect::SaveAndSyncActive);
+        assert_eq!(is_sync, current.active != expected.active, "{message}");
+        assert!(is_sync || effects.contains(&AppEffect::SaveStateOnly));
+    }
+    let effects = undo(&mut state);
+    assert!(effects.is_empty());
+    let message = &state.toast.as_ref().unwrap().message;
+    assert_eq!(message, "There is nothing to undo.");
+}
+
+#[test]
+fn all_fonts_are_deactivated_after_asking_and_come_back() {
+    let mut state = workspace();
+    // One font is no reason to ask.
+    apply_message(&mut state, Message::AskDeactivateAll);
+    assert!(state.confirm.is_none() && state.yafa_state.active.is_empty());
+    let toast = state.toast.as_ref().unwrap();
+    assert_eq!(toast.message, "Deactivated B.");
+    assert!(toast.undo.is_some());
+    apply_message(&mut state, Message::TriggerUndo);
+    assert_eq!(state.active_local_count(), 1);
+
+    state.yafa_state.set_file_active("a", "a-bold.ttf", true);
+    // Not in the library right now, so it is not up to this button.
+    state.yafa_state.set_family_active("elsewhere", true);
+    begin(&mut state);
+    apply_message(&mut state, Message::SelectView(NavView::Active));
+    let before = state.yafa_state.active.clone();
+    let effects = apply_message(&mut state, Message::AskDeactivateAll);
+    assert!(effects.is_empty() && state.yafa_state.active == before);
+    assert!(matches!(&state.confirm, Some(ConfirmAction::Deactivate(fonts)) if fonts.len() == 2));
+    // Ctrl+Z belongs to the question now.
+    assert!(apply_message(&mut state, Message::UndoPressed).is_empty());
+
+    let effects = apply_message(&mut state, Message::AcceptConfirm);
+    assert!(effects.contains(&AppEffect::SaveAndSyncActive));
+    assert_eq!(state.active_local_count(), 0);
+    assert_eq!(state.yafa_state.active.len(), 1);
+    let effects = undo(&mut state);
+    assert!(effects.contains(&AppEffect::SaveAndSyncActive));
+    assert_eq!(state.yafa_state.active, before);
+    assert_eq!(state.active_local_count(), 2);
+}
+
+#[test]
+fn undo_remembers_twenty_steps_and_the_toast_its_own() {
+    let mut state = workspace();
+    for _ in 0..30 {
+        apply_message(&mut state, Message::ToggleFavorite("a".into()));
+    }
+    assert_eq!(state.undo_stack.len(), 20);
+
+    // The button takes back what the toast says, even if more has happened since.
+    apply_message(&mut state, Message::AskDeactivateAll);
+    apply_message(&mut state, Message::ToggleFavorite("c".into()));
+    apply_message(&mut state, Message::TriggerUndo);
+    assert!(state.yafa_state.active.contains_key("b"));
+    assert!(state.yafa_state.favorites.contains("c"));
+    // The button has done it, so Ctrl+Z goes on with the step after it.
+    undo(&mut state);
+    assert!(!state.yafa_state.favorites.contains("c"));
+
+    // Another library has nothing to do with it.
+    apply_message(
+        &mut state,
+        Message::NewLibraryFolderPicked(Some("/tmp/Other".into())),
+    );
+    assert!(state.undo_stack.is_empty());
+}
+
+#[test]
+fn a_tag_that_is_undone_leaves_the_index_as_well() {
+    let mut state = workspace();
+    press(&mut state, "a", NONE);
+    let tag = Message::Batch(BatchAction::AddTag("client".into()));
+    apply_message(&mut state, tag);
+    // The library has been read again since.
+    state.local_families[0].tags.insert("client".into());
+    undo(&mut state);
+    assert!(state.local_families[0].tags.is_empty());
+    assert!(state.filtered_cards()[0].tags.is_empty());
 }

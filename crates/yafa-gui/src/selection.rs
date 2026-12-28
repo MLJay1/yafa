@@ -14,7 +14,6 @@ use crate::installs::{InstallJob, plural};
 use crate::library::Rebuild;
 use crate::state::{
     AppEffect, AppState, CompareFontItem, FontCardItem, MAX_COMPARE_FONTS, Message, NavView,
-    ToastNotice,
 };
 use crate::theme::{
     accent, accent_btn_style, danger_btn_style, danger_red, dropdown_style, floating_style,
@@ -56,6 +55,8 @@ impl BatchAction {
 pub enum ConfirmAction {
     /// Slugs and names of installed fonts.
     Uninstall(Vec<(String, String)>),
+    /// Slugs and names of active fonts.
+    Deactivate(Vec<(String, String)>),
     /// Slugs, names and where to get them.
     Install(Vec<(String, String, FontSourceOffer)>),
     /// Other files for an installed font.
@@ -77,9 +78,34 @@ pub(crate) struct SelectionSummary {
     pub favorites: usize,
 }
 
+/// "Lato" or "5 fonts".
+pub(crate) fn name_or_count(names: &[&str]) -> String {
+    match names {
+        [name] => name.to_string(),
+        _ => plural(names.len(), "font"),
+    }
+}
+
+pub(crate) fn active_label(what: &str, is_active: bool) -> String {
+    let verb = if is_active {
+        "Activated"
+    } else {
+        "Deactivated"
+    };
+    format!("{verb} {what}.")
+}
+
+pub(crate) fn favorite_label(what: &str, is_favorite: bool) -> String {
+    if is_favorite {
+        format!("Added {what} to favorites.")
+    } else {
+        format!("Removed {what} from favorites.")
+    }
+}
+
 impl FontCardItem {
     /// Whether the font is in the library folder.
-    fn is_in_library(&self) -> bool {
+    pub(crate) fn is_in_library(&self) -> bool {
         self.source_view != NavView::System && self.local_status != LocalStatus::NotInstalled
     }
 }
@@ -98,7 +124,7 @@ impl AppState {
             .collect()
     }
 
-    fn is_installable(&self, card: &FontCardItem) -> bool {
+    pub(crate) fn is_installable(&self, card: &FontCardItem) -> bool {
         card.local_status == LocalStatus::NotInstalled
             && card.primary_offer.is_some()
             && !self
@@ -140,6 +166,15 @@ impl AppState {
         if let Some(idx) = self.position_of(card_id) {
             self.select_card(idx, self.modifiers.command(), self.modifiers.shift());
         }
+    }
+
+    /// Selects a card and nothing else, whichever keys are held. Returns whether it is there.
+    pub(crate) fn select_only(&mut self, card_id: &str) -> bool {
+        let place = self.position_of(card_id);
+        if let Some(idx) = place {
+            self.select_card(idx, false, false);
+        }
+        place.is_some()
     }
 
     /// Moves there with the arrow keys. Shift extends the selection.
@@ -216,27 +251,28 @@ impl AppState {
             self.selected_cards.retain(|id| shown.contains(id.as_str()));
         }
         self.refresh_selection_summary();
+        self.check_context_menu();
     }
 
     pub(crate) fn run_batch(&mut self, action: BatchAction) -> Vec<AppEffect> {
         let mut effects = Vec::new();
         let selected = self.selected_items();
+        let names: Vec<&str> = selected.iter().map(|card| card.name.as_str()).collect();
+        let fonts = name_or_count(&names);
         match action {
             BatchAction::Activate | BatchAction::Deactivate => {
                 let activate = action == BatchAction::Activate;
-                let mut changed = 0;
+                let mut changed = Vec::new();
                 for card in selected.iter().filter(|card| card.is_in_library()) {
                     if (card.local_status == LocalStatus::Active) != activate {
                         self.yafa_state.set_family_active(&card.slug, activate);
-                        changed += 1;
+                        changed.push(card.name.as_str());
                     }
                 }
-                if changed > 0 {
+                if !changed.is_empty() {
                     self.refresh_local_statuses();
                     self.update_cards(&mut effects);
-                    let verb = if activate { "Activated" } else { "Deactivated" };
-                    let message = format!("{verb} {}.", plural(changed, "font"));
-                    self.notify(ToastNotice::info(message));
+                    self.notify_undoable(active_label(&name_or_count(&changed), activate));
                     effects.push(AppEffect::SaveAndSyncActive);
                 }
             }
@@ -262,6 +298,7 @@ impl AppState {
                     self.yafa_state.set_favorite(&card.slug, is_favorite);
                 }
                 self.update_cards(&mut effects);
+                self.undoable = Some(favorite_label(&fonts, is_favorite));
                 effects.push(AppEffect::SaveStateOnly);
             }
             BatchAction::AddToCollection(name) => {
@@ -269,8 +306,7 @@ impl AppState {
                     self.yafa_state.add_to_collection(&name, &card.slug);
                 }
                 self.update_cards(&mut effects);
-                let fonts = plural(selected.len(), "font");
-                self.notify(ToastNotice::info(format!("Added {fonts} to '{name}'.")));
+                self.notify_undoable(format!("Added {fonts} to '{name}'."));
                 effects.push(AppEffect::SaveStateOnly);
             }
             BatchAction::AddToNewCollection => {
@@ -281,6 +317,7 @@ impl AppState {
                 for card in &selected {
                     self.yafa_state.add_to_collection(&name, &card.slug);
                 }
+                self.undoable = Some(format!("Added {fonts} to '{name}'."));
                 self.favorites_only = false;
                 self.selected_collection = Some(name.clone());
                 self.renaming_collection = Some((name.clone(), name));
@@ -297,8 +334,7 @@ impl AppState {
                         members.remove(&card.slug);
                     }
                     self.update_cards(&mut effects);
-                    let fonts = plural(selected.len(), "font");
-                    self.notify(ToastNotice::info(format!("Removed {fonts} from '{name}'.")));
+                    self.notify_undoable(format!("Removed {fonts} from '{name}'."));
                     effects.push(AppEffect::SaveStateOnly);
                 }
             }
@@ -314,8 +350,7 @@ impl AppState {
                     input.clear();
                 }
                 self.update_cards(&mut effects);
-                let fonts = plural(selected.len(), "font");
-                self.notify(ToastNotice::info(format!("Tagged {fonts} with '{tag}'.")));
+                self.notify_undoable(format!("Tagged {fonts} with '{tag}'."));
                 effects.push(AppEffect::SaveStateOnly);
             }
             BatchAction::RemoveTag(tag) => {
@@ -323,9 +358,7 @@ impl AppState {
                     self.remove_custom_tag(&card.slug, &tag);
                 }
                 self.update_cards(&mut effects);
-                let fonts = plural(selected.len(), "font");
-                let message = format!("Removed the tag '{tag}' from {fonts}.");
-                self.notify(ToastNotice::info(message));
+                self.notify_undoable(format!("Removed the tag '{tag}' from {fonts}."));
                 effects.push(AppEffect::SaveStateOnly);
             }
             BatchAction::Compare => {

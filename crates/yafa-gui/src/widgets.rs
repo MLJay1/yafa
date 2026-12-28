@@ -29,37 +29,12 @@ pub fn view_toggle_switch<'a>(
     message: Message,
 ) -> Element<'a, Message> {
     let color = if is_on { on_color } else { off_color };
-    let knob = container(space::horizontal())
-        .width(Length::Fixed(12.0))
-        .height(Length::Fixed(12.0))
-        .style(move |_| container::Style {
-            background: Some(Background::Color(color)),
-            border: iced::border::rounded(6),
-            ..Default::default()
-        });
-    let track = container(knob)
-        .width(Length::Fixed(32.0))
-        .height(Length::Fixed(18.0))
-        .padding([0, 3])
-        .align_x(if is_on {
-            Alignment::End
-        } else {
-            Alignment::Start
-        })
-        .align_y(Alignment::Center)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(color.scale_alpha(if is_on {
-                0.24
-            } else {
-                0.08
-            }))),
-            border: Border {
-                color: color.scale_alpha(if is_on { 1.0 } else { 0.6 }),
-                width: 1.0,
-                radius: 9.0.into(),
-            },
-            ..Default::default()
-        });
+    let knob_place = if is_on {
+        Alignment::End
+    } else {
+        Alignment::Start
+    };
+    let track = toggle_track(knob_place, color);
 
     // Wide enough for both labels, so that nothing moves when it is switched.
     let label_width = (on_label.len().max(off_label.len()) as f32 * 5.7).max(20.0);
@@ -83,6 +58,41 @@ pub fn view_toggle_switch<'a>(
                 .then(|| Background::Color(off_color.scale_alpha(0.18))),
             text_color: color,
             border: iced::border::rounded(4),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A colored circle.
+pub(crate) fn dot<'a>(size: f32, color: Color) -> Element<'a, Message> {
+    container(space::horizontal())
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: iced::border::rounded(size / 2.0),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A sliding switch without its label. In the middle it is neither on nor off.
+pub(crate) fn toggle_track<'a>(knob_place: Alignment, color: Color) -> Element<'a, Message> {
+    let is_off = knob_place == Alignment::Start;
+    let (fill, outline) = if is_off { (0.08, 0.6) } else { (0.24, 1.0) };
+    container(dot(12.0, color))
+        .width(Length::Fixed(32.0))
+        .height(Length::Fixed(18.0))
+        .padding([0, 3])
+        .align_x(knob_place)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color.scale_alpha(fill))),
+            border: Border {
+                color: color.scale_alpha(outline),
+                width: 1.0,
+                radius: 9.0.into(),
+            },
             ..Default::default()
         })
         .into()

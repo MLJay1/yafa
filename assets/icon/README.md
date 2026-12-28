@@ -2,9 +2,9 @@
 
 `make_icon.py` draws all files here except `yafa.rc`, which builds `yafa.ico` into the Windows program.
 
-The icon can be changed in the settings: the letter alone (`letter-128.png`, `window.png`), or the letter on a cream or black tile (`tile-*.png`, `dark-tile-*.png`). The 48 px files are for the title bar and the taskbar, the 128 px ones for the settings.
+The letter on a cream tile is the icon of the program (`yafa.ico` on Windows, `yafa.png` and `yafa.svg` on Linux) and the default for its window. In the settings, the window can get another one: the letter on a black tile, or the letter alone. For these there are files of 48 px for the title bar and the taskbar, and of 128 px for the settings.
 
-The letter is redrawn from [Letter y on Flaticon](https://www.flaticon.com/free-icon/letter-y_12440735). The cream outline and the thicker lines of the small sizes were added for yafa.
+The letter is redrawn from [Letter y on Flaticon](https://www.flaticon.com/free-icon/letter-y_12440735). The tiles, the cream outline of the letter alone and the thicker lines of the small sizes were added for yafa.
 
 ## Credit
 
