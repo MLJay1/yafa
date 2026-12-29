@@ -53,22 +53,45 @@ impl WindowGeometry {
     }
 }
 
+/// How buttons, cards and corners look, whatever the colors are. Users know it as the theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Design {
+    Standard,
+    Fluent,
+    #[default]
+    #[serde(other)]
+    Editorial,
+}
+
+impl Design {
+    pub const ALL: [Self; 3] = [Self::Editorial, Self::Standard, Self::Fluent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Editorial => "Editorial",
+            Self::Standard => "Standard",
+            Self::Fluent => "Fluent",
+        }
+    }
+}
+
 /// The colors of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum AppTheme {
+pub enum AppPalette {
     Graphite,
     Midnight,
     Espresso,
     Paper,
     Daylight,
-    /// Also stands in for themes this version doesn't know, or the whole file couldn't be read.
+    /// Also stands in for palettes this version doesn't know, or the whole file couldn't be read.
     #[default]
     #[serde(other)]
     Obsidian,
 }
 
-impl AppTheme {
+impl AppPalette {
     pub const ALL: [Self; 6] = [
         Self::Obsidian,
         Self::Graphite,
@@ -124,8 +147,11 @@ impl AppIcon {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
-    pub theme: AppTheme,
-    /// How much the contrast of a theme is raised, from 0 to [`Self::MAX_CONTRAST`].
+    pub design: Design,
+    /// Has the name from before there were designs.
+    #[serde(rename = "theme")]
+    pub palette: AppPalette,
+    /// How much the contrast of a palette is raised, from 0 to [`Self::MAX_CONTRAST`].
     pub contrast: u8,
     pub icon: AppIcon,
 }
@@ -333,10 +359,10 @@ pub struct UserPreferences {
     pub preview_cache_max_mb: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_text: Option<String>,
-    /// Text color of previews, instead of the one of the theme.
+    /// Text color of previews, instead of the one of the palette.
     #[serde(default, with = "hex_color", skip_serializing_if = "Option::is_none")]
     pub preview_fg: Option<[u8; 4]>,
-    /// Background of previews, instead of the one of the theme.
+    /// Background of previews, instead of the one of the palette.
     #[serde(default, with = "hex_color", skip_serializing_if = "Option::is_none")]
     pub preview_bg: Option<[u8; 4]>,
     #[serde(default)]

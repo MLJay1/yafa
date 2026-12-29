@@ -9,13 +9,14 @@ use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
 use iced::widget::{Id, button, column, container, mouse_area, row, slider, space, text};
 use iced::{
-    Alignment, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
-    Vector,
+    Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
+    Renderer, Size, Theme, Vector,
 };
 use yafa_core::LicenseKind;
 use yafa_os::SystemFontOrigin;
 use yafa_sources::LocalStatus;
 
+use crate::design::shape;
 use crate::installs::{InstallJob, plural};
 use crate::shortcuts::ShortcutAction;
 use crate::specimen_input::SpecimenInput;
@@ -189,6 +190,7 @@ pub(crate) fn view_grid<'a>(
     children.push(space::vertical().height(bottom_pad).into());
 
     let list_col: Element<'a, Message> = VirtualColumn { keys, children }.into();
+    let list_col = container(list_col).padding(Padding::from([0.0, state.grid_inset()]));
 
     let grid = slim_scrollable(list_col)
         .id(scrollable_id.clone())
@@ -221,6 +223,10 @@ struct CardLook {
     /// For everything else.
     colors: Palette,
     is_highlighted: bool,
+    /// See [`AppState::card_gap`].
+    gap: f32,
+    /// How round the corners are, if there is a gap.
+    radius: f32,
 }
 
 impl CardLook {
@@ -236,6 +242,10 @@ impl CardLook {
             (true, false) => 0.09,
             _ => 0.0,
         };
+        if state.card_gap() > 0.0 {
+            // The outline says it as well.
+            tint *= 0.5;
+        }
         if is_hovered {
             tint += 0.035;
         }
@@ -265,12 +275,59 @@ impl CardLook {
             },
             colors,
             is_highlighted: is_hovered || is_selected,
+            gap: state.card_gap(),
+            radius: if state.layout().is_list() {
+                shape().tile
+            } else {
+                shape().card
+            },
         }
     }
 
-    /// Fills a card. The line below it and the one beside it belong to this card alone, so
-    /// neighbors share them, selected or not.
+    /// Fills a card and separates it from the others.
     fn frame<'a>(
+        self,
+        content: impl Into<Element<'a, Message>>,
+        height: f32,
+        padding: Padding,
+    ) -> Element<'a, Message> {
+        if self.gap > 0.0 {
+            self.frame_apart(content, height, padding)
+        } else {
+            self.frame_with_lines(content, height, padding)
+        }
+    }
+
+    /// With an outline of its own, and some space around it.
+    fn frame_apart<'a>(
+        self,
+        content: impl Into<Element<'a, Message>>,
+        height: f32,
+        padding: Padding,
+    ) -> Element<'a, Message> {
+        let card = container(content)
+            .width(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(padding)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(self.background)),
+                border: Border {
+                    color: self.bar.unwrap_or(self.line),
+                    width: if self.bar.is_some() { 2.0 } else { 1.0 },
+                    radius: self.radius.into(),
+                },
+                ..Default::default()
+            });
+        container(card)
+            .width(Length::Fill)
+            .height(Length::Fixed(height))
+            .padding(self.gap / 2.0)
+            .into()
+    }
+
+    /// The line below a card and the one beside it belong to this card alone, so neighbors share
+    /// them, selected or not.
+    fn frame_with_lines<'a>(
         self,
         content: impl Into<Element<'a, Message>>,
         height: f32,
@@ -460,7 +517,8 @@ fn view_card<'a>(
         640.0.. => (64, 60),
         480.0.. => (32, 30),
         330.0.. => (18, 18),
-        _ => (14, 12),
+        210.0.. => (14, 12),
+        _ => (10, 9),
     };
     let is_narrow = width < 330.0;
     let view_label = if width < 480.0 { "View" } else { "View Family" };

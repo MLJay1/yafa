@@ -40,14 +40,14 @@
 - Undo activations and changes to collections with `Ctrl+Z`.
 
 **Make it yours**
-- Six themes, a contrast slider, and a choice of icons for the window.
+- Three themes for the shapes (Editorial, Standard, and Fluent like Windows 11), each with any of six color palettes. Also a contrast slider and a choice of icons for the window.
 - Choose the view Yafa starts with, and change almost any keyboard shortcut.
 
 | Overview of a font | Heading and body text as a pair |
 | :---: | :---: |
 | ![The overview of Open Sans with its variable axes](docs/images/overview.png) | ![A heading in Open Sans above text in Lato, on a cream background](docs/images/compare.png) |
-| **Filters and tags** | **The Paper theme, with the right-click menu** |
-| ![The filter panel with sources, moods and scripts](docs/images/filters.png) | ![The library in the light Paper theme](docs/images/paper.png) |
+| **Filters and tags** | **The Paper palette, with the right-click menu** |
+| ![The filter panel with sources, moods and scripts](docs/images/filters.png) | ![The library in the light Paper palette](docs/images/paper.png) |
 
 ## Font sources
 

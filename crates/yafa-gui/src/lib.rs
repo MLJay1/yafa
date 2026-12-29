@@ -5,6 +5,7 @@ mod colors;
 mod compare;
 mod context_menu;
 mod copy;
+mod design;
 mod dialogs;
 pub mod edits;
 mod facets;

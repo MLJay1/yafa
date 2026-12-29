@@ -6,7 +6,7 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, mouse_area, opaque, row, scrollable, slider, space, text, text_input,
 };
-use iced::{Alignment, Background, Element, Length, Size};
+use iced::{Alignment, Element, Length, Size};
 
 use yafa_core::PreviewAlignment;
 
@@ -14,13 +14,13 @@ use crate::colors::wide_color_button;
 use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, CompareChange, CompareFontItem, Message};
 use crate::theme::{
-    Palette, accent, accent_slider_style, bg_base, bg_surface, choice_btn_style, ghost_btn_style,
-    hairline, hairline_border, hairline_hover, minimal_input_style, on_accent,
-    slim_scrollbar_style, text_muted, text_primary,
+    Palette, accent, accent_slider_style, bg_base, choice_btn_style, choice_ink, dialog_style,
+    ghost_btn_style, hairline, minimal_input_style, slim_scrollbar_style, text_muted, text_primary,
+    tile_style,
 };
 use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
-    Picture, horizontal, label_btn, modal, preview_note, slider_reset, specimen_image,
+    Picture, caption, horizontal, label_btn, modal, preview_note, slider_reset, specimen_image,
     style_dropdown, truncate_label,
 };
 
@@ -39,7 +39,7 @@ pub fn view_compare_modal<'a>(
             container(
                 text(label)
                     .size(11)
-                    .color(if active { on_accent() } else { text_muted() })
+                    .color(choice_ink(active))
                     .wrapping(Wrapping::None),
             )
             .center_y(Length::Fill),
@@ -142,11 +142,7 @@ pub fn view_compare_modal<'a>(
     .width(Length::Fill)
     .max_width(state.compare_panel_width() as f32)
     .max_height(740.0)
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_surface())),
-        border: hairline_border(hairline_hover()),
-        ..Default::default()
-    });
+    .style(|_| dialog_style(None));
 
     let modal_card = opaque(mouse_area(panel).on_press(Message::Noop));
 
@@ -412,21 +408,13 @@ fn view_compare_column<'a>(
                 .padding(6)
                 .align_x(horizontal(alignment))
                 .align_y(Alignment::Center)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(canvas.bg_base)),
-                    border: hairline_border(hairline()),
-                    ..Default::default()
-                }),
+                .style(move |_| tile_style(canvas.bg_base, hairline())),
         ]
         .spacing(10),
     )
     .width(Length::Fill)
     .padding(14)
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_base())),
-        border: hairline_border(hairline()),
-        ..Default::default()
-    })
+    .style(|_| tile_style(bg_base(), hairline()))
     .into()
 }
 
@@ -456,11 +444,7 @@ fn view_pairing_layout<'a>(
         .width(Length::Fill)
         .padding([56, 24])
         .center_x(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_base())),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        })
+        .style(|_| tile_style(bg_base(), hairline()))
         .into();
     };
 
@@ -486,10 +470,7 @@ fn view_pairing_layout<'a>(
     let block = |role: &'static str, item: &'a CompareFontItem, idx: usize| {
         let sizes = if idx == 0 { 18.0..=96.0 } else { 12.0..=40.0 };
         let title = row![
-            text(role)
-                .size(10)
-                .color(text_muted())
-                .wrapping(Wrapping::None),
+            caption(role, 10.0),
             text(truncate_label(&item.name, 20))
                 .size(12)
                 .color(accent())
@@ -511,15 +492,11 @@ fn view_pairing_layout<'a>(
         container(column![title, sliders].spacing(8))
             .width(Length::Fill)
             .padding([10, 12])
-            .style(|_| container::Style {
-                background: Some(Background::Color(bg_base())),
-                border: hairline_border(hairline()),
-                ..Default::default()
-            })
+            .style(|_| tile_style(bg_base(), hairline()))
     };
     let controls = row![
-        block("HEADING", heading_item, 0),
-        block("BODY", body_item, 1),
+        block("Heading", heading_item, 0),
+        block("Body", body_item, 1),
     ]
     .spacing(12);
 
@@ -566,11 +543,7 @@ fn view_pairing_layout<'a>(
     .width(Length::Fill)
     .height(Length::Fixed(texts.iter().sum::<f32>().max(318.0) + 74.0))
     .padding(28)
-    .style(move |_| container::Style {
-        background: Some(Background::Color(canvas.bg_base)),
-        border: hairline_border(hairline()),
-        ..Default::default()
-    });
+    .style(move |_| tile_style(canvas.bg_base, hairline()));
 
     column![inputs, controls, artboard].spacing(14).into()
 }

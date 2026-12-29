@@ -2012,26 +2012,35 @@ fn glyphs_are_browsed_in_pages_and_copied() {
 }
 
 #[test]
-fn the_look_is_saved_and_previews_follow_the_theme() {
-    use yafa_core::{AppIcon, AppTheme, Appearance};
+fn the_look_is_saved_and_previews_follow_the_palette() {
+    use yafa_core::{AppIcon, AppPalette, Appearance, Design};
 
     let mut state = sample_workspace();
     // Contrast only concerns the window, so no preview is rendered again.
     let effects = apply_message(&mut state, Message::SetContrast(140));
     let mut appearance = Appearance {
-        theme: AppTheme::Obsidian,
+        design: Design::Editorial,
+        palette: AppPalette::Obsidian,
         contrast: 100,
         icon: AppIcon::Tile,
     };
     assert_eq!(effects, [AppEffect::SaveAppearance(appearance)]);
 
     let epoch = state.render_epoch;
-    let effects = apply_message(&mut state, Message::SetTheme(AppTheme::Paper));
-    appearance.theme = AppTheme::Paper;
+    let effects = apply_message(&mut state, Message::SetPalette(AppPalette::Paper));
+    appearance.palette = AppPalette::Paper;
     assert!(effects.contains(&AppEffect::SaveAppearance(appearance)));
     assert_eq!(state.canvas_theme, CanvasTheme::Light);
     assert!(state.render_epoch > epoch);
-    assert!(apply_message(&mut state, Message::SetTheme(AppTheme::Paper)).is_empty());
+    assert!(apply_message(&mut state, Message::SetPalette(AppPalette::Paper)).is_empty());
+
+    // Cards with a gap between them need more room. Their colors stay.
+    let (epoch, height) = (state.render_epoch, state.card_height());
+    let effects = apply_message(&mut state, Message::SetDesign(Design::Standard));
+    appearance.design = Design::Standard;
+    assert!(effects.contains(&AppEffect::SaveAppearance(appearance)));
+    assert!(state.card_height() > height);
+    assert_eq!(state.render_epoch, epoch);
 
     // The icon is saved and shown right away, and nothing has to be rendered again.
     let epoch = state.render_epoch;
@@ -2051,7 +2060,7 @@ fn the_look_is_saved_and_previews_follow_the_theme() {
     apply_message(&mut state, Message::ToggleCanvasTheme);
     assert_eq!(state.canvas_theme, CanvasTheme::Dark);
     state.library_loading = true;
-    apply_message(&mut state, Message::SetTheme(AppTheme::Midnight));
-    assert_eq!(state.appearance.theme, AppTheme::Midnight);
+    apply_message(&mut state, Message::SetPalette(AppPalette::Midnight));
+    assert_eq!(state.appearance.palette, AppPalette::Midnight);
     assert_eq!(state.canvas_theme, CanvasTheme::Dark);
 }

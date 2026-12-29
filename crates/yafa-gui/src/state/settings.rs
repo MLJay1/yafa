@@ -15,15 +15,16 @@ use crate::installs::InstallJob;
 use crate::theme::Palette;
 
 impl AppState {
-    /// Changes the look of the window. Previews follow a theme that is dark or light, but can be
+    /// Changes the look of the window. Previews follow a palette that is dark or light, but can be
     /// switched on their own afterwards.
     pub(crate) fn set_appearance(&mut self, appearance: Appearance, effects: &mut Vec<AppEffect>) {
         if self.appearance == appearance {
             return;
         }
         let colors = self.canvas_colors();
-        if self.appearance.theme != appearance.theme {
-            self.canvas_theme = CanvasTheme::matching(appearance.theme);
+        let is_new_design = self.appearance.design != appearance.design;
+        if self.appearance.palette != appearance.palette {
+            self.canvas_theme = CanvasTheme::matching(appearance.palette);
         }
         if self.appearance.icon != appearance.icon {
             effects.push(AppEffect::ShowIcon(appearance.icon));
@@ -32,10 +33,13 @@ impl AppState {
         effects.push(AppEffect::SaveAppearance(appearance));
         if self.canvas_colors() != colors {
             effects.extend(self.render_everything_again());
+        } else if is_new_design {
+            // Cards can have another height.
+            effects.extend(self.schedule_visible_renders());
         }
     }
 
-    /// The colors around previews: those of the theme, or what the user has chosen instead.
+    /// The colors around previews: those of the palette, or what the user has chosen instead.
     pub fn canvas_palette(&self) -> Palette {
         self.canvas_palette_with(self.appearance)
     }
@@ -61,7 +65,7 @@ impl AppState {
         preferences.preview_fg.is_some() || preferences.preview_bg.is_some()
     }
 
-    /// Text and background of previews as the user has chosen them, `None` for the theme's.
+    /// Text and background of previews as the user has chosen them, `None` for the palette's.
     pub(super) fn set_preview_colors(
         &mut self,
         text: Option<[u8; 4]>,

@@ -2,8 +2,9 @@ use std::collections::{BTreeSet, HashSet};
 
 use tempfile::TempDir;
 use yafa_core::{
-    ActiveSelection, AppConfig, AppIcon, AppTheme, Appearance, FamilyManifest, FormatPreference,
-    GridLayout, LicenseKind, StartView, ViewLayouts, WindowGeometry, YafaState, parse_hex_color,
+    ActiveSelection, AppConfig, AppIcon, AppPalette, Appearance, Design, FamilyManifest,
+    FormatPreference, GridLayout, LicenseKind, StartView, ViewLayouts, WindowGeometry, YafaState,
+    parse_hex_color,
 };
 
 #[test]
@@ -406,14 +407,15 @@ fn collection_and_family_state_helpers_work_and_replay_via_apply_edit() {
 }
 
 #[test]
-fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
+fn the_appearance_is_kept_and_unknown_choices_do_no_harm() {
     let tmp = TempDir::new().unwrap();
     let cfg_path = tmp.path().join("config.toml");
     let mut cfg = AppConfig {
         library_path: tmp.path().join("YafaFonts"),
         window: None,
         appearance: Appearance {
-            theme: AppTheme::Midnight,
+            design: Design::Fluent,
+            palette: AppPalette::Midnight,
             contrast: 45,
             icon: AppIcon::DarkTile,
         },
@@ -423,13 +425,23 @@ fn the_appearance_is_kept_and_an_unknown_theme_does_no_harm() {
     cfg.save(&cfg_path).unwrap();
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
 
+    // Palettes were called themes before there were designs.
+    let saved = std::fs::read_to_string(&cfg_path).unwrap();
+    let older = saved.replace("design = \"fluent\"\n", "");
+    assert_ne!(older, saved);
+    std::fs::write(&cfg_path, older).unwrap();
+    let loaded = AppConfig::load(&cfg_path).unwrap().appearance;
+    assert_eq!(loaded.design, Design::Editorial);
+    assert_eq!(loaded.palette, AppPalette::Midnight);
+
     // From a newer version of yafa.
-    let newer = std::fs::read_to_string(&cfg_path)
-        .unwrap()
+    let newer = saved
+        .replace("fluent", "baroque")
         .replace("midnight", "aurora")
         .replace("dark_tile", "hologram");
     std::fs::write(&cfg_path, newer).unwrap();
-    cfg.appearance.theme = AppTheme::Obsidian;
+    cfg.appearance.design = Design::Editorial;
+    cfg.appearance.palette = AppPalette::Obsidian;
     cfg.appearance.icon = AppIcon::Tile;
     assert_eq!(AppConfig::load(&cfg_path).unwrap(), cfg);
 }

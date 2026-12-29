@@ -2,16 +2,16 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{column, container, mouse_area, opaque, row, space, text};
-use iced::{Alignment, Background, Color, Element, Length};
+use iced::{Alignment, Color, Element, Length};
 
 use crate::shortcuts::{KeyCombo, ShortcutAction, ShortcutEdit, ShortcutGroup};
 use crate::state::{AppState, Message};
 use crate::theme::{
-    accent, bg_base, choice_btn_style, ghost_btn_style, hairline, hairline_border, on_accent,
-    text_muted, text_primary, warn_amber,
+    accent, bg_base, choice_btn_style, choice_ink, control_label_style, ghost_btn_style, hairline,
+    text_muted, text_primary, tile_style, warn_amber,
 };
 use crate::tooltip::tip;
-use crate::widgets::{label_btn, modal, modal_panel, section_divider, small_btn};
+use crate::widgets::{caption, label_btn, modal, modal_panel, section_divider, small_btn};
 
 /// What can't be changed, with the group it belongs to.
 const FIXED: [(ShortcutGroup, &str, &str); 8] = [
@@ -40,11 +40,7 @@ fn plain<'a>(content: impl text::IntoFragment<'a>, size: f32, color: Color) -> t
 fn keys<'a>(label: String) -> Element<'a, Message> {
     container(plain(label, 11.0, accent()))
         .padding([2, 7])
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_base())),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        })
+        .style(|_| control_label_style(bg_base(), hairline()))
         .into()
 }
 
@@ -79,7 +75,7 @@ pub(crate) fn view_shortcuts(state: &AppState) -> Element<'_, Message> {
         });
         let fixed = FIXED.iter().filter(|(of, ..)| *of == group);
         let fixed = fixed.map(|(_, label, keys)| line(label, vec![keys.to_string()]));
-        column![plain(group.label(), 10.0, text_muted())]
+        column![caption(group.label(), 10.0)]
             .extend(lines)
             .extend(fixed)
             .spacing(7)
@@ -126,7 +122,7 @@ pub(crate) fn view_shortcut_settings(state: &AppState) -> Element<'_, Message> {
         let actions = ShortcutAction::ALL
             .into_iter()
             .filter(|a| a.group() == group);
-        column![plain(group.label(), 11.0, text_muted())]
+        column![caption(group.label(), 11.0)]
             .extend(actions.map(|action| view_shortcut(state, action)))
             .spacing(6)
             .into()
@@ -179,7 +175,11 @@ fn view_shortcut(state: &AppState, action: ShortcutAction) -> Element<'_, Messag
     } else {
         state.shortcuts.describe(action)
     };
-    let color = if is_recording { on_accent() } else { accent() };
+    let color = if is_recording {
+        choice_ink(true)
+    } else {
+        accent()
+    };
     let shortcut = label_btn(label, 11.0, color, 26.0)
         .on_press(Message::EditShortcut(action))
         .style(choice_btn_style(is_recording));
@@ -256,10 +256,6 @@ fn view_shortcut(state: &AppState, action: ShortcutAction) -> Element<'_, Messag
     container(column![line].push(below).spacing(8))
         .width(Length::Fill)
         .padding([5, 12])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg_base())),
-            border: hairline_border(if is_marked { accent() } else { hairline() }),
-            ..Default::default()
-        })
+        .style(move |_| tile_style(bg_base(), if is_marked { accent() } else { hairline() }))
         .into()
 }

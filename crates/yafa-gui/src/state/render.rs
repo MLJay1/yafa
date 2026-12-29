@@ -4,11 +4,13 @@ use std::ops::Range;
 
 use yafa_core::WindowGeometry;
 
+use crate::design::Shape;
+
 use super::{
     AppEffect, AppState, CARD_FOOTER_HEIGHT, CARD_HEADER_HEIGHT, CARD_PADDING, CARD_SPACING,
-    CardSpecimen, DEFAULT_HEADLINE_TEXT, DEFAULT_PANGRAM_TEXT, MAX_CACHED_CARD_SPECIMENS,
-    MAX_CARD_SPECIMEN_BYTES, MAX_EDITED_WIDTH_PX, MIN_CACHED_CARD_SPECIMENS, SIDEBAR_WIDTH,
-    SamplePreset, Screen,
+    CardSpecimen, DEFAULT_HEADLINE_TEXT, DEFAULT_PANGRAM_TEXT, GRID_MARGIN,
+    MAX_CACHED_CARD_SPECIMENS, MAX_CARD_SPECIMEN_BYTES, MAX_EDITED_WIDTH_PX,
+    MIN_CACHED_CARD_SPECIMENS, SIDEBAR_WIDTH, SamplePreset, Screen,
 };
 
 impl AppState {
@@ -20,7 +22,26 @@ impl AppState {
     /// How wide a card is in the grid.
     pub fn card_width(&self) -> f32 {
         let window = self.window_geometry.unwrap_or(WindowGeometry::DEFAULT);
-        (window.width as f32 - SIDEBAR_WIDTH) / self.effective_columns() as f32
+        let width = window.width as f32 - SIDEBAR_WIDTH - 2.0 * self.grid_inset();
+        width / self.effective_columns() as f32 - self.card_gap()
+    }
+
+    /// The empty space between two cards. Half of it is around each of them.
+    pub(crate) fn card_gap(&self) -> f32 {
+        let shape = Shape::of(self.appearance.design);
+        if self.layout().is_list() {
+            shape.row_gap
+        } else {
+            shape.card_gap
+        }
+    }
+
+    /// The space beside the grid.
+    pub(crate) fn grid_inset(&self) -> f32 {
+        match self.card_gap() {
+            0.0 => 0.0,
+            gap => GRID_MARGIN - gap / 2.0,
+        }
     }
 
     /// Effective specimen font size used for rendering cards (capped in Compact List mode
@@ -35,11 +56,13 @@ impl AppState {
 
     /// Dynamically computes card height based on the active preview font size so
     /// small sizes pack more fonts on screen and large sizes give spacious showcases.
+    /// Includes [`Self::card_gap`].
     pub fn card_height(&self) -> f32 {
         if self.layout().is_list() {
-            (self.effective_render_font_size() * 1.55).clamp(46.0, 64.0)
+            self.card_gap() + (self.effective_render_font_size() * 1.55).clamp(46.0, 64.0)
         } else {
-            self.preview_area_height()
+            self.card_gap()
+                + self.preview_area_height()
                 + CARD_HEADER_HEIGHT
                 + CARD_FOOTER_HEIGHT
                 + 2.0 * (CARD_PADDING + CARD_SPACING)
@@ -48,7 +71,7 @@ impl AppState {
 
     pub fn preview_area_height(&self) -> f32 {
         if self.layout().is_list() {
-            (self.card_height() - 12.0).max(28.0)
+            (self.card_height() - self.card_gap() - 12.0).max(28.0)
         } else {
             (self.font_size_px * 1.45).clamp(40.0, 210.0)
         }

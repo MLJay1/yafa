@@ -7,13 +7,17 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     button, container, image, mouse_area, opaque, pick_list, row, scrollable, space, text,
 };
-use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Size};
-use yafa_core::PreviewAlignment;
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Size};
+use yafa_core::{Design, PreviewAlignment};
 
-use crate::state::{AppState, Message, NavView, PreviewFont, PreviewStyleOption, SpecimenBitmap};
+use crate::design::design;
+use crate::state::{
+    AppState, GRID_MARGIN, Message, NavView, PreviewFont, PreviewStyleOption, SpecimenBitmap,
+};
 use crate::theme::{
-    accent_btn_style, bg_surface, dropdown_style, ghost_btn_style, hairline, hairline_border,
-    hairline_hover, menu_style, on_accent, shade, slim_scrollbar_style, text_primary,
+    accent, accent_btn_style, bg_base, bg_surface, dialog_style, dropdown_style, ghost_btn_style,
+    hairline, menu_style, on_accent, shade, slim_scrollbar_style, text_muted, text_primary,
+    tile_style,
 };
 use crate::tooltip::tip;
 
@@ -89,8 +93,19 @@ pub(crate) fn dot<'a>(size: f32, color: Color) -> Element<'a, Message> {
 /// A sliding switch without its label. In the middle it is neither on nor off.
 pub(crate) fn toggle_track<'a>(knob_place: Alignment, color: Color) -> Element<'a, Message> {
     let is_off = knob_place == Alignment::Start;
-    let (fill, outline) = if is_off { (0.08, 0.6) } else { (0.24, 1.0) };
-    container(dot(12.0, color))
+    let on_color = if color.relative_luminance() > 0.3 {
+        Color::BLACK.scale_alpha(0.8)
+    } else {
+        Color::WHITE
+    };
+    let (knob, knob_color, fill, outline) = match (design(), is_off) {
+        (Design::Editorial, true) => (12.0, color, 0.08, 0.6),
+        (Design::Editorial, false) => (12.0, color, 0.24, 1.0),
+        (Design::Standard, true) => (12.0, color, 0.25, 0.0),
+        (Design::Fluent, true) => (10.0, color, 0.0, 0.9),
+        (_, false) => (12.0, on_color, 1.0, 1.0),
+    };
+    container(dot(knob, knob_color))
         .width(Length::Fixed(32.0))
         .height(Length::Fixed(18.0))
         .padding([0, 3])
@@ -106,6 +121,73 @@ pub(crate) fn toggle_track<'a>(knob_place: Alignment, color: Color) -> Element<'
             ..Default::default()
         })
         .into()
+}
+
+/// An entry of a sidebar. In Fluent, a colored mark at its left edge shows which one is open.
+pub(crate) fn nav_btn<'a>(
+    content: impl Into<Element<'a, Message>>,
+    active: bool,
+    height: f32,
+    side_padding: f32,
+) -> button::Button<'a, Message> {
+    const MARK_WIDTH: f32 = 3.0;
+    let has_mark = design() == Design::Fluent;
+    let mark = has_mark.then(|| {
+        container(space::horizontal())
+            .width(Length::Fixed(MARK_WIDTH))
+            .height(Length::Fixed(16.0))
+            .style(move |_| container::Style {
+                background: active.then(|| Background::Color(accent())),
+                border: iced::border::rounded(MARK_WIDTH / 2.0),
+                ..Default::default()
+            })
+    });
+    let left = if has_mark { 0.0 } else { side_padding };
+    let content = row![]
+        .push(mark)
+        .push(content)
+        .spacing(side_padding - MARK_WIDTH)
+        .align_y(Alignment::Center);
+    button(container(content).center_y(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fixed(height))
+        .padding(Padding::from([0.0, side_padding]).left(left))
+}
+
+/// The title of a section or a field. Editorial writes them small and in capitals.
+pub(crate) fn caption<'a>(title: &str, size: f32) -> text::Text<'a> {
+    let (title, size) = match design() {
+        Design::Editorial => (title.to_uppercase(), size),
+        Design::Standard | Design::Fluent => (title.to_string(), size + 1.0),
+    };
+    text(title)
+        .size(size)
+        .color(text_muted())
+        .wrapping(Wrapping::None)
+}
+
+/// A bar between the controls and the fonts, as wide as the fonts.
+pub(crate) fn notice_bar<'a>(
+    content: Element<'a, Message>,
+    padding: f32,
+    outline: Option<Color>,
+) -> Element<'a, Message> {
+    let bar = container(content)
+        .width(Length::Fill)
+        .padding([padding, 16.0])
+        .style(move |_| {
+            let background = match design() {
+                Design::Editorial | Design::Standard => bg_surface(),
+                Design::Fluent => bg_base(),
+            };
+            tile_style(background, outline.unwrap_or_else(hairline))
+        });
+    let margin = match design() {
+        Design::Editorial => Padding::ZERO,
+        Design::Standard => Padding::from([0.0, GRID_MARGIN]).top(10.0),
+        Design::Fluent => Padding::from([0.0, GRID_MARGIN]).bottom(4.0),
+    };
+    container(bar).width(Length::Fill).padding(margin).into()
 }
 
 /// A button of a certain height with its label in the middle. The style is up to the caller.
@@ -157,11 +239,7 @@ pub(crate) fn modal_panel<'a>(
 ) -> container::Container<'a, Message> {
     container(slim_scrollable(content))
         .padding(2)
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_surface())),
-            border: hairline_border(hairline_hover()),
-            ..Default::default()
-        })
+        .style(|_| dialog_style(None))
 }
 
 pub(crate) fn section_divider<'a>() -> Element<'a, Message> {
@@ -198,6 +276,14 @@ pub(crate) fn preview_note(state: &AppState, font: Option<&PreviewFont>) -> Opti
     } else {
         None
     }
+}
+
+pub(crate) fn vertical_divider<'a>() -> Element<'a, Message> {
+    container(space::vertical())
+        .width(Length::Fixed(1.0))
+        .height(Length::Fill)
+        .style(|_| container::Style::from(hairline()))
+        .into()
 }
 
 /// Centers `card` over a dimmed backdrop that keeps the window behind it from reacting.

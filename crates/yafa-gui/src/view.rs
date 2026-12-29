@@ -6,13 +6,14 @@ use iced::widget::{
     stack, text, text_input,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
-use yafa_core::{GridLayout, IssueSeverity, LibraryProblem};
+use yafa_core::{Design, GridLayout, IssueSeverity, LibraryProblem};
 use yafa_os::SystemFontOrigin;
 use yafa_sources::ProviderKind;
 
 use crate::colors::{color_button, view_color_panel};
 use crate::compare::view_compare_modal;
 use crate::context_menu::{RightPresses, view_context_menu};
+use crate::design::{design, shape};
 use crate::dialogs::{
     view_active_bar, view_collection_bar, view_collision_modal, view_confirm_modal,
     view_drag_drop_overlay, view_toast,
@@ -33,15 +34,17 @@ use crate::state::{
     NavView, SIDEBAR_WIDTH, SamplePreset, Screen, SortOrder, SystemOriginFilter,
 };
 use crate::theme::{
-    accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_surface,
-    choice_btn_style, danger_btn_style, danger_red, floating_style, ghost_btn_style, hairline,
-    hairline_border, menu_entry_style, minimal_input_style, on_accent, text_muted, text_primary,
-    transparent_btn_style, use_appearance, warn_amber,
+    CONTENT_LINE, accent, accent_btn_style, accent_slider_style, active_green, bar_style,
+    bg_surface, bg_window, choice_btn_style, choice_ink, content_bg, content_edge_style,
+    content_style, control_label_style, control_line, danger_btn_style, danger_red, floating_style,
+    ghost_btn_style, hairline, menu_entry_style, minimal_input_style, nav_btn_style, nav_ink,
+    on_accent, sidebar_style, text_muted, text_primary, tile_style, transparent_btn_style,
+    use_appearance, warn_amber,
 };
 use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
-    OverviewPictures, Picture, dot, label_btn, slim_scrollable, small_btn, toggle_track,
-    truncate_label,
+    OverviewPictures, Picture, caption, dot, label_btn, nav_btn, notice_bar, section_divider,
+    slim_scrollable, small_btn, toggle_track, truncate_label, vertical_divider,
 };
 
 /// Top-level `iced` view builder.
@@ -82,7 +85,7 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
             .size(14)
             .color(text_muted()),
         space::vertical().height(12),
-        text("PORTABLE LIBRARY FOLDER").size(11).color(text_muted()),
+        caption("Portable library folder", 11.0),
         row![
             text_input("Path to YafaFonts", folder_input)
                 .on_input(Message::OnboardingPathChanged)
@@ -129,19 +132,16 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
         .align_y(Alignment::Center),
     );
 
-    container(container(card).padding(36).style(|_| container::Style {
-        background: Some(Background::Color(bg_surface())),
-        border: hairline_border(hairline()),
-        ..Default::default()
-    }))
+    container(
+        container(card)
+            .padding(36)
+            .style(|_| tile_style(bg_surface(), hairline())),
+    )
     .width(Length::Fill)
     .height(Length::Fill)
     .center_x(Length::Fill)
     .center_y(Length::Fill)
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_base())),
-        ..Default::default()
-    })
+    .style(|_| container::Style::from(bg_window()))
     .into()
 }
 
@@ -190,17 +190,24 @@ fn view_workspace<'a>(
         .width(Length::Fill)
         .height(Length::Fill);
 
-    let panes = row![sidebar, center_pane]
+    let line = if design() == Design::Fluent {
+        CONTENT_LINE
+    } else {
+        0.0
+    };
+    let center_pane = container(container(center_pane).style(|_| content_style()))
+        .padding(Padding::ZERO.top(line).left(line))
+        .style(|_| content_edge_style());
+    let panes = row![sidebar]
+        .push((design() == Design::Standard).then(vertical_divider))
+        .push(center_pane)
         .width(Length::Fill)
         .height(Length::Fill);
 
     let workspace = container(panes)
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_base())),
-            ..Default::default()
-        });
+        .style(|_| container::Style::from(bg_window()));
 
     let right_presses = Element::new(RightPresses);
     let mut root_layers = stack![workspace, right_presses]
@@ -560,16 +567,13 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
             .align_y(Alignment::Center),
         );
     }
-    let accent = if state.installs.iter().any(|job| !job.is_running()) {
-        warn_amber()
-    } else {
-        text_muted()
-    };
+    let has_failed = state.installs.iter().any(|job| !job.is_running());
+    let outline = has_failed.then(warn_amber);
     Some(opaque(
         container(container(slim_scrollable(list)).max_height(MAX_INSTALL_LIST_HEIGHT))
             .max_width(720)
             .padding([10, 14])
-            .style(move |_| floating_style(accent)),
+            .style(move |_| floating_style(outline)),
     ))
 }
 
@@ -651,15 +655,7 @@ fn notice_panel<'a>(
     content: impl Into<Element<'a, Message>>,
     accent: Color,
 ) -> Element<'a, Message> {
-    container(content)
-        .width(Length::Fill)
-        .padding([10, 16])
-        .style(move |_| container::Style {
-            background: Some(Background::Color(bg_surface())),
-            border: hairline_border(accent),
-            ..Default::default()
-        })
-        .into()
+    notice_bar(content.into(), 10.0, Some(accent))
 }
 
 fn view_sidebar(state: &AppState) -> Element<'_, Message> {
@@ -670,24 +666,21 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
 
     let nav_button =
         |label: &'static str, count: String, active: bool, hint: &'static str, message| {
-            let fg = if active { on_accent() } else { text_primary() };
-            let muted = if active { on_accent() } else { text_muted() };
+            let fg = nav_ink(active);
+            let muted = if active && design() != Design::Fluent {
+                fg
+            } else {
+                text_muted()
+            };
             let content = row![
                 text(label).size(13).color(fg).wrapping(Wrapping::None),
                 space::horizontal(),
                 text(count).size(11).color(muted).wrapping(Wrapping::None),
             ]
             .align_y(Alignment::Center);
-            let button = button(container(content).center_y(Length::Fill))
-                .width(Length::Fill)
-                .height(Length::Fixed(38.0))
-                .padding([0, 14])
-                .on_press(message);
-            let button = if active {
-                button.style(accent_btn_style())
-            } else {
-                button.style(ghost_btn_style(false))
-            };
+            let button = nav_btn(content, active, shape().nav_height, 14.0)
+                .on_press(message)
+                .style(nav_btn_style(active));
             with_tooltip(button, hint, None, Side::Right)
         };
     let nav_item = |label: &'static str, count: usize, target: NavView, hint| {
@@ -709,7 +702,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         Message::ToggleFavoritesOnly,
     );
 
-    let mut collections_col = column![text("COLLECTIONS").size(10).color(text_muted())].spacing(4);
+    let mut collections_col = column![caption("Collections", 10.0)].spacing(4);
 
     for name in state.yafa_state.collections.keys() {
         collections_col = collections_col.push(view_collection_row(state, name));
@@ -758,7 +751,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         text_muted()
     };
 
-    let sidebar_col = column![
+    let navigation = column![
         nav_item(
             "Browse Online",
             online_count,
@@ -784,6 +777,11 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             "Fonts that were installed without Yafa. They can't be switched off here."
         ),
         fav_btn,
+    ]
+    .spacing(shape().nav_gap);
+
+    let sidebar_col = column![
+        navigation,
         space::vertical().height(14),
         // The bar gets its own space instead of covering the switches.
         slim_scrollable(collections_col)
@@ -884,11 +882,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         .width(SIDEBAR_WIDTH)
         .height(Length::Fill)
         .padding(16)
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_base())),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        })
+        .style(|_| sidebar_style())
         .into()
 }
 
@@ -929,7 +923,13 @@ fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message>
         .on_press(Message::SelectCollection(
             (!is_selected).then(|| name.to_string()),
         ))
-        .style(ghost_btn_style(is_selected));
+        .style(move |theme, status| {
+            if design() == Design::Editorial {
+                ghost_btn_style(is_selected)(theme, status)
+            } else {
+                nav_btn_style(is_selected)(theme, status)
+            }
+        });
 
     let row = row![].spacing(4).align_y(Alignment::Center);
     if is_confirming {
@@ -1096,11 +1096,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         )
         .center_x(Length::Fixed(122.0))
         .center_y(Length::Fixed(32.0))
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_base())),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        });
+        .style(|_| control_label_style(content_bg(), control_line()));
         tip(label, "Fonts you already have are always listed")
     } else {
         let button = button(
@@ -1166,11 +1162,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     )
     .width(Length::Fill)
     .padding(Padding::from([6, 16]))
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_base())),
-        border: hairline_border(hairline()),
-        ..Default::default()
-    });
+    .style(|_| bar_style());
 
     // Row 2: Your Text (+ Clear) | Presets | Columns (1/2/3) | Fixed-width Canvas | Reset All
     let sample_input = text_input("Your Text", &state.sample_text)
@@ -1208,7 +1200,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
 
     let preset_btn = |label: &'static str, target: SamplePreset, hint: &'static str| {
         let active = state.sample_preset == target;
-        let color = if active { on_accent() } else { text_muted() };
+        let color = choice_ink(active);
         let button = label_btn(label, 11.0, color, 28.0)
             .padding([0, 10])
             .on_press(Message::SelectSamplePreset(target))
@@ -1218,7 +1210,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
 
     let layouts = GridLayout::ALL.map(|layout| {
         let active = state.layout() == layout;
-        let color = if active { on_accent() } else { text_muted() };
+        let color = choice_ink(active);
         let label = text(layout.label())
             .size(11)
             .color(color)
@@ -1324,11 +1316,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     )
     .width(Length::Fill)
     .padding(Padding::from([6, 16]))
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_base())),
-        border: hairline_border(hairline()),
-        ..Default::default()
-    });
+    .style(|_| bar_style());
 
     column![row1, row2].width(Length::Fill).into()
 }
@@ -1502,11 +1490,11 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
         "Back to the first font",
     ));
 
-    container(
+    let bar = container(
         row![
             count,
             view_filter_button(state),
-            SideScroll::new(chips, bg_base()),
+            SideScroll::new(chips, content_bg()),
             sort_row
         ]
         .spacing(16)
@@ -1514,10 +1502,8 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     )
     .width(Length::Fill)
     .padding([9, 16])
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_base())),
-        border: hairline_border(hairline()),
-        ..Default::default()
-    })
-    .into()
+    .style(|_| bar_style());
+    // The other designs have a box or a gap there.
+    let line = (design() == Design::Standard).then(section_divider);
+    column![bar].push(line).into()
 }

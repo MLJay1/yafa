@@ -4,25 +4,27 @@ use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, keyed_column, mouse_area, opaque, row, slider, space, text,
 };
-use iced::{Alignment, Background, Border, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{
-    AppIcon, AppTheme, Appearance, FormatPreference, GridLayout, NerdFontVariant, PreviewAlignment,
-    StartView, ViewLayouts,
+    AppIcon, AppPalette, Appearance, Design, FormatPreference, GridLayout, NerdFontVariant,
+    PreviewAlignment, StartView, ViewLayouts,
 };
 use yafa_sources::{ALL_PROVIDERS, ProviderTagSupport};
 
+use crate::design::{Shape, design};
 use crate::library::describe_age;
 use crate::shortcut_views::view_shortcut_settings;
 use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, Message, SettingsPage};
 use crate::theme::{
-    Palette, accent, accent_slider_style, active_green, bg_base, bg_elevated, bg_surface,
-    choice_btn_style, ghost_btn_style, hairline, hairline_border, hairline_hover, on_accent,
-    text_muted, text_primary, warn_amber,
+    Palette, accent, accent_slider_style, active_green, bg_base, bg_elevated, choice_btn_style,
+    choice_ink, dialog_style, ghost_btn_style, hairline, nav_btn_style, nav_ink,
+    settings_sidebar_style, text_muted, text_primary, tile_style, warn_amber,
 };
 use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
-    label_btn, modal, section_divider, slider_reset, slim_scrollable, view_toggle_switch,
+    label_btn, modal, nav_btn, section_divider, slider_reset, slim_scrollable, vertical_divider,
+    view_toggle_switch,
 };
 
 const ICON_CREDIT_URL: &str = "https://www.flaticon.com/free-icons/letter-y";
@@ -48,10 +50,7 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
     .width(Length::Fixed(PAGES_WIDTH))
     .height(Length::Fill)
     .padding(Padding::from([21, 12]))
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_base())),
-        ..Default::default()
-    });
+    .style(|_| settings_sidebar_style());
 
     let close = label_btn("✕", 14.0, text_muted(), 32.0)
         .padding([0, 10])
@@ -99,23 +98,23 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         .max_height(HEIGHT)
         // Nothing covers the outline.
         .padding(1)
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_surface())),
-            border: hairline_border(hairline_hover()),
-            ..Default::default()
-        });
+        .style(|_| dialog_style(None));
     let modal_card = opaque(mouse_area(panel).on_press(Message::Noop));
 
     modal(modal_card, Message::ToggleSettings)
 }
 
 fn view_page_button<'a>(page: SettingsPage, is_open: bool) -> Element<'a, Message> {
-    let color = if is_open { on_accent() } else { text_primary() };
-    let button = label_btn(page.label(), 13.0, color, 34.0)
-        .width(Length::Fill)
-        .padding([0, 10])
+    let label = text(page.label())
+        .size(13)
+        .color(nav_ink(is_open))
+        .wrapping(Wrapping::None);
+    let button = nav_btn(label, is_open, 34.0, 10.0)
         .on_press(Message::ShowSettingsPage(page))
         .style(move |theme, status| {
+            if design() != Design::Editorial {
+                return nav_btn_style(is_open)(theme, status);
+            }
             let is_marked = is_open || matches!(status, button::Status::Hovered);
             let style = choice_btn_style(is_open)(theme, status);
             button::Style {
@@ -127,20 +126,10 @@ fn view_page_button<'a>(page: SettingsPage, is_open: bool) -> Element<'a, Messag
     with_tooltip(button, page.hint(), None, Side::Right)
 }
 
-fn vertical_divider<'a>() -> Element<'a, Message> {
-    container(space::vertical())
-        .width(Length::Fixed(1.0))
-        .height(Length::Fill)
-        .style(|_| container::Style {
-            background: Some(Background::Color(hairline())),
-            ..Default::default()
-        })
-        .into()
-}
-
 fn view_appearance_page(state: &AppState) -> Element<'_, Message> {
     column![
-        view_theme_setting(state.appearance),
+        view_design_setting(state.appearance),
+        view_palette_setting(state.appearance),
         view_contrast_setting(state.appearance),
         view_icon_setting(state.appearance.icon),
         icon_credit(),
@@ -442,7 +431,7 @@ fn choice_btn<'a>(
         container(
             text(label)
                 .size(11)
-                .color(if chosen { on_accent() } else { text_muted() })
+                .color(choice_ink(chosen))
                 .wrapping(Wrapping::None),
         )
         .center(Length::Fill),
@@ -479,20 +468,186 @@ fn outlined<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
     container(content)
         .width(Length::Fill)
         .padding(14)
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_base())),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        })
+        .style(|_| tile_style(bg_base(), hairline()))
         .into()
 }
 
-/// All themes side by side, each in its own colors.
-fn view_theme_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
-    let tiles = AppTheme::ALL.map(|theme| {
-        let is_chosen = appearance.theme == theme;
+/// A button that shows what it chooses, with the name below.
+fn sample_btn<'a>(
+    sample: impl Into<Element<'a, Message>>,
+    label: &'static str,
+    is_chosen: bool,
+    message: Message,
+) -> button::Button<'a, Message> {
+    let color = if is_chosen {
+        choice_ink(true)
+    } else {
+        text_primary()
+    };
+    let label = text(label).size(11).color(color).wrapping(Wrapping::None);
+    button(
+        column![sample.into(), label]
+            .spacing(6)
+            .align_x(Alignment::Center)
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([5, 5])
+    .on_press(message)
+    .style(choice_btn_style(is_chosen))
+}
+
+/// All designs side by side, each as a small drawing of the window.
+fn view_design_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
+    let tiles = Design::ALL.map(|design| {
+        let sample = view_design_sample(Appearance {
+            design,
+            ..appearance
+        });
+        let is_chosen = appearance.design == design;
+        let tile = sample_btn(
+            sample,
+            design.label(),
+            is_chosen,
+            Message::SetDesign(design),
+        );
+        tip(tile, design_hint(design))
+    });
+    outlined(
+        column![
+            text("Theme").size(14).color(text_primary()),
+            row(tiles).spacing(6),
+            text("How buttons, cards and corners look. Every theme works with every palette.")
+                .size(11)
+                .color(text_muted()),
+        ]
+        .spacing(10),
+    )
+}
+
+/// The sidebar and four fonts, one of them active.
+fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
+    let colors = Palette::of(appearance);
+    let shape = Shape::of(appearance.design);
+    let block = |fill: Color, outline: Color, radius: f32| {
+        container(space::horizontal())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(fill)),
+                border: Border {
+                    color: outline,
+                    width: 1.0,
+                    radius: radius.into(),
+                },
+                ..Default::default()
+            })
+    };
+    let (sidebar_bg, content_bg, chosen, entry) = match appearance.design {
+        Design::Editorial => (colors.bg_window, colors.bg_window, colors.accent, true),
+        Design::Standard => {
+            let chosen = colors.accent.scale_alpha(0.3);
+            (colors.bg_surface, colors.bg_window, chosen, false)
+        }
+        Design::Fluent => {
+            let chosen = colors.text_primary.scale_alpha(0.2);
+            (colors.bg_window, colors.bg_surface, chosen, false)
+        }
+    };
+    let clear = Color::TRANSPARENT;
+    let entries = (0..4).map(|n| {
+        let entry = match n {
+            0 => block(chosen, clear, shape.control / 2.0),
+            _ if entry => block(clear, colors.hairline, 0.0),
+            _ => block(colors.text_muted.scale_alpha(0.35), clear, 2.0),
+        };
+        // Without an outline, only the text of an entry can be seen.
+        let is_text = n > 0 && appearance.design != Design::Editorial;
+        let margin = if is_text { [3.0, 5.0] } else { [0.0, 0.0] };
+        let mark = (n == 0 && appearance.design == Design::Fluent).then(|| {
+            container(space::horizontal())
+                .width(2)
+                .height(Length::Fill)
+                .style(move |_| container::Style::from(colors.accent))
+        });
+        row![]
+            .push(mark)
+            .push(container(entry).padding(margin))
+            .height(9)
+            .into()
+    });
+    let sidebar = container(column(entries).spacing(shape.nav_gap.min(4.0)))
+        .width(42)
+        .height(Length::Fill)
+        .padding(6)
+        .style(move |_| container::Style::from(sidebar_bg));
+
+    // At half the size. Lines instead of a gap are there all the same.
+    let gap = shape.card_gap / 2.0;
+    let card = |is_active: bool| {
+        let line = container(space::horizontal())
+            .width(18)
+            .height(4)
+            .style(move |_| container::Style::from(colors.text_primary));
+        let switch = container(space::horizontal())
+            .width(12)
+            .height(6)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(if is_active {
+                    colors.active_green
+                } else {
+                    colors.text_muted.scale_alpha(0.5)
+                })),
+                border: iced::border::rounded(3),
+                ..Default::default()
+            });
+        let content = row![line, space::horizontal(), switch].align_y(Alignment::Center);
+        container(content)
+            .center_y(Length::Fill)
+            .width(Length::Fill)
+            .padding([0, 8])
+            .style(move |_| container::Style {
+                background: Some(Background::Color(colors.bg_base)),
+                border: Border {
+                    color: colors.hairline,
+                    width: 1.0,
+                    radius: (shape.card * 0.6).into(),
+                },
+                ..Default::default()
+            })
+    };
+    let cards = column![
+        row![card(true), card(false)].spacing(gap),
+        row![card(false), card(true)].spacing(gap),
+    ]
+    .spacing(gap);
+    let content = container(cards)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(gap)
+        .style(move |_| container::Style::from(content_bg));
+    container(row![sidebar, content])
+        .width(Length::Fill)
+        .height(Length::Fixed(78.0))
+        .padding(1)
+        .style(move |_| tile_style(sidebar_bg, colors.hairline))
+        .into()
+}
+
+fn design_hint(design: Design) -> &'static str {
+    match design {
+        Design::Editorial => "Sharp corners and fine lines, like the website of a type foundry",
+        Design::Standard => "Calm and familiar, with soft corners and few accents",
+        Design::Fluent => "Close to the programs of Windows 11",
+    }
+}
+
+/// All palettes side by side, each in its own colors.
+fn view_palette_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
+    let tiles = AppPalette::ALL.map(|palette| {
+        let is_chosen = appearance.palette == palette;
         let colors = Palette::of(Appearance {
-            theme,
+            palette,
             ..appearance
         });
         let line = |width: f32, color| {
@@ -518,34 +673,14 @@ fn view_theme_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
         let sample = container(sample)
             .center_x(Length::Fill)
             .center_y(Length::Fixed(44.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(colors.bg_base)),
-                border: hairline_border(colors.hairline),
-                ..Default::default()
-            });
-        let label = text(theme.label())
-            .size(11)
-            .color(if is_chosen {
-                on_accent()
-            } else {
-                text_primary()
-            })
-            .wrapping(Wrapping::None);
-        let tile = button(
-            column![sample, label]
-                .spacing(6)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([5, 5])
-        .on_press(Message::SetTheme(theme))
-        .style(choice_btn_style(is_chosen));
-        tip(tile, theme_hint(theme))
+            .style(move |_| tile_style(colors.bg_base, colors.hairline));
+        let choose = Message::SetPalette(palette);
+        let tile = sample_btn(sample, palette.label(), is_chosen, choose);
+        tip(tile, palette_hint(palette))
     });
     outlined(
         column![
-            text("Theme").size(14).color(text_primary()),
+            text("Palette").size(14).color(text_primary()),
             row(tiles).spacing(6),
         ]
         .spacing(10),
@@ -564,33 +699,12 @@ fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
         };
         let picture =
             crate::icon::picture(icon).map(|picture| image(picture).width(SIZE).height(SIZE));
-        let label = text(icon.label())
-            .size(11)
-            .color(if is_chosen {
-                on_accent()
-            } else {
-                text_primary()
-            })
-            .wrapping(Wrapping::None);
         let sample = container(column![].push(picture))
             .center_x(Length::Fill)
             .center_y(Length::Fixed(SIZE + 16.0))
-            .style(|_| container::Style {
-                background: Some(Background::Color(bg_elevated())),
-                border: hairline_border(hairline()),
-                ..Default::default()
-            });
-        let tile = button(
-            column![sample, label]
-                .spacing(6)
-                .align_x(Alignment::Center)
-                .width(Length::Fill),
-        )
-        .width(Length::Fixed(110.0))
-        .padding([5, 5])
-        .on_press(Message::SetIcon(icon))
-        .style(choice_btn_style(is_chosen));
-        tip(tile, hint)
+            .style(|_| tile_style(bg_elevated(), hairline()));
+        let tile = sample_btn(sample, icon.label(), is_chosen, Message::SetIcon(icon));
+        tip(tile.width(Length::Fixed(110.0)), hint)
     });
     outlined(
         row![
@@ -608,14 +722,14 @@ fn view_icon_setting<'a>(chosen: AppIcon) -> Element<'a, Message> {
     )
 }
 
-fn theme_hint(theme: AppTheme) -> &'static str {
-    match theme {
-        AppTheme::Obsidian => "Black with cream-colored text",
-        AppTheme::Graphite => "Neutral dark gray",
-        AppTheme::Midnight => "Dark blue",
-        AppTheme::Espresso => "Dark brown",
-        AppTheme::Paper => "Light and warm, like uncoated paper",
-        AppTheme::Daylight => "Light and neutral",
+fn palette_hint(palette: AppPalette) -> &'static str {
+    match palette {
+        AppPalette::Obsidian => "Black with cream-colored text",
+        AppPalette::Graphite => "Neutral dark gray",
+        AppPalette::Midnight => "Dark blue",
+        AppPalette::Espresso => "Dark brown",
+        AppPalette::Paper => "Light and warm, like uncoated paper",
+        AppPalette::Daylight => "Light and neutral",
     }
 }
 
@@ -623,11 +737,7 @@ fn theme_hint(theme: AppTheme) -> &'static str {
 fn view_start_setting<'a>(chosen: StartView) -> Element<'a, Message> {
     let choices = StartView::ALL.map(|view| {
         let label = view.label();
-        let color = if view == chosen {
-            on_accent()
-        } else {
-            text_muted()
-        };
+        let color = choice_ink(view == chosen);
         let button = label_btn(label, 11.0, color, 28.0)
             .padding([0, 10])
             .on_press(Message::SetStartView(view))
@@ -691,7 +801,7 @@ fn view_contrast_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
         row![
             slider_reset(contrast, 0.0, |value| Message::SetContrast(value as u8)),
             text(if appearance.contrast == 0 {
-                "Standard".to_string()
+                "Default".to_string()
             } else {
                 format!("+{contrast:.0}%")
             })

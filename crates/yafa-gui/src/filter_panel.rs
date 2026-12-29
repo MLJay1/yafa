@@ -1,6 +1,5 @@
 //! The filters in use beside the number of fonts, and the panel with all there are.
 
-use iced::widget::text::Wrapping;
 use iced::widget::{column, container, mouse_area, opaque, row, space, text};
 use iced::{Alignment, Element, Length, Padding};
 use yafa_core::script_label;
@@ -8,10 +7,10 @@ use yafa_core::script_label;
 use crate::facets::{Choice, InstallFilter};
 use crate::state::{AppState, Message};
 use crate::theme::{
-    accent, choice_btn_style, floating_style, ghost_btn_style, on_accent, text_muted, text_primary,
+    accent, choice_btn_style, choice_ink, floating_style, ghost_btn_style, text_muted, text_primary,
 };
 use crate::tooltip::tip;
-use crate::widgets::{label_btn, section_divider, slim_scrollable};
+use crate::widgets::{caption, label_btn, section_divider, slim_scrollable};
 
 const CHIP_HEIGHT: f32 = 24.0;
 /// Shown in the bar as long as there is no filter.
@@ -22,7 +21,7 @@ pub(crate) fn chip<'a>(
     is_on: bool,
     message: Message,
 ) -> Element<'a, Message> {
-    let color = if is_on { on_accent() } else { text_muted() };
+    let color = choice_ink(is_on);
     label_btn(label, 11.0, color, CHIP_HEIGHT)
         .padding([0, 8])
         .on_press(message)
@@ -138,7 +137,7 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
             let is_on = filters.install == choice;
             chip(label, is_on, Message::SetInstallFilter(choice))
         });
-        sections = sections.push(section("INSTALL STATUS", chips));
+        sections = sections.push(section("Install status", chips));
     }
 
     let chips = |choices: &[Choice],
@@ -160,30 +159,30 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
             |source| source,
             Message::ToggleSource,
         );
-        sections = push_section(sections, "SOURCE", sources);
+        sections = push_section(sections, "Source", sources);
     }
-    sections = push_section(sections, "CLASSIFICATION", tags(&options.classifications));
-    sections = push_section(sections, "MOOD & STYLE", tags(&options.moods));
+    sections = push_section(sections, "Classification", tags(&options.classifications));
+    sections = push_section(sections, "Mood & style", tags(&options.moods));
     let scripts = chips(
         &options.scripts,
         &|script| filters.scripts.contains(script),
         script_label,
         Message::ToggleScript,
     );
-    sections = push_section(sections, "SCRIPT / LANGUAGE", scripts);
+    sections = push_section(sections, "Script / language", scripts);
     let custom = tags(&options.custom_tags);
     sections = if custom.is_empty() {
         let hint = "None yet. Add them in the overview of a font, or with Tag… while several fonts are selected.";
-        sections.push(column![heading("CUSTOM TAGS"), muted(hint)].spacing(8))
+        sections.push(column![caption("Custom tags", 10.0), muted(hint)].spacing(8))
     } else {
-        sections.push(section("CUSTOM TAGS", custom))
+        sections.push(section("Custom tags", custom))
     };
 
     let panel =
         container(column![header, section_divider(), slim_scrollable(sections)].spacing(14))
             .max_width(680)
             .padding(18)
-            .style(|_| floating_style(text_muted()));
+            .style(|_| floating_style(None));
     let backdrop = container(opaque(panel))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -197,21 +196,12 @@ fn muted<'a>(content: &'a str) -> Element<'a, Message> {
     text(content).size(11).color(text_muted()).into()
 }
 
-fn heading<'a>(title: &'static str) -> Element<'a, Message> {
-    let heading_color = text_muted();
-    text(title)
-        .size(10)
-        .color(heading_color)
-        .wrapping(Wrapping::None)
-        .into()
-}
-
 fn section<'a>(
     title: &'static str,
     chips: impl IntoIterator<Item = Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let chips = row(chips).spacing(5).wrap().vertical_spacing(5);
-    column![heading(title), chips].spacing(8).into()
+    column![caption(title, 10.0), chips].spacing(8).into()
 }
 
 /// Leaves out a category without choices.

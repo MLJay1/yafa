@@ -2,12 +2,12 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{button, column, container, mouse_area, opaque, row, space, text, text_input};
-use iced::{Alignment, Background, Color, Element, Length, Padding};
+use iced::{Alignment, Color, Element, Length, Padding};
 use yafa_core::parse_hex_color;
 
 use crate::state::{AppState, Message, PreviewInk};
 use crate::theme::{
-    accent, contrast_label, floating_style, ghost_btn_style, hairline, hairline_border,
+    accent, contrast_label, control_label_style, floating_style, ghost_btn_style, hairline,
     minimal_input_style, text_muted, text_primary, warn_amber,
 };
 use crate::tooltip::tip;
@@ -41,13 +41,8 @@ fn color([r, g, b, _]: [u8; 4]) -> Color {
 
 /// A letter in the colors of the previews.
 fn sample<'a>(size: f32, ink: Color, paper: Color) -> container::Container<'a, Message> {
-    container(text("Aa").size(size).color(ink).wrapping(Wrapping::None)).style(move |_| {
-        container::Style {
-            background: Some(Background::Color(paper)),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        }
-    })
+    container(text("Aa").size(size).color(ink).wrapping(Wrapping::None))
+        .style(move |_| control_label_style(paper, hairline()))
 }
 
 const COLORS_HINT: &str = "Try fonts in the colors of your project";
@@ -125,11 +120,7 @@ pub(crate) fn view_color_panel(state: &AppState) -> Option<Element<'_, Message>>
         let swatch = container(space::horizontal())
             .width(Length::Fixed(30.0))
             .height(Length::Fixed(30.0))
-            .style(move |_| container::Style {
-                background: Some(Background::Color(color(now))),
-                border: hairline_border(text_muted()),
-                ..Default::default()
-            });
+            .style(move |_| control_label_style(color(now), text_muted()));
         row![
             swatch,
             text(label)
@@ -225,7 +216,7 @@ pub(crate) fn view_color_panel(state: &AppState) -> Option<Element<'_, Message>>
     let content = container(content)
         .width(Length::Fixed(340.0))
         .padding(16)
-        .style(|_| floating_style(text_muted()));
+        .style(|_| floating_style(None));
 
     // Below the button in the bar above the fonts, but out of the way of the text in dialogs.
     let (place, padding) = if state.has_modal_open() {

@@ -135,7 +135,7 @@ impl YafaApp {
             state.appearance = cfg.appearance;
             state.layouts = cfg.layouts;
             state.open_start_view(cfg.start_view);
-            state.canvas_theme = CanvasTheme::matching(cfg.appearance.theme);
+            state.canvas_theme = CanvasTheme::matching(cfg.appearance.palette);
             if let Some(geom) = window {
                 state.viewport_height = (geom.height as f32 - 140.0).max(320.0);
             }
@@ -206,7 +206,7 @@ impl YafaApp {
     }
 
     pub fn theme(&self) -> Theme {
-        app_theme(self.state.appearance.theme)
+        app_theme(self.state.appearance.palette)
     }
 
     pub fn subscription(&self) -> Subscription<Message> {

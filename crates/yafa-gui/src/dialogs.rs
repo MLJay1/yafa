@@ -8,26 +8,23 @@ use iced::widget::{
 use iced::{Alignment, Background, Border, Element, Length};
 use yafa_core::{CollisionPolicy, FormatPreference};
 
+use crate::design::shape;
 use crate::library::Rebuild;
 use crate::selection::ConfirmAction;
 use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, Message, NavView};
 use crate::theme::{
     accent, accent_btn_style, active_green, bg_base, bg_surface, danger_btn_style, danger_red,
-    floating_style, ghost_btn_style, hairline, hairline_border, hairline_hover,
-    minimal_input_style, on_accent, text_muted, text_primary, warn_amber,
+    dialog_style, floating_style, ghost_btn_style, hairline, hairline_hover, minimal_input_style,
+    on_accent, text_muted, text_primary, tile_style, warn_amber,
 };
 use crate::tooltip::{Side, tip, with_tooltip};
-use crate::widgets::{label_btn, modal, small_btn};
+use crate::widgets::{caption, label_btn, modal, notice_bar, small_btn};
 
 /// A short message that disappears after a while, with an optional Undo button.
 pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
     let toast = state.toast.as_ref()?;
-    let accent = if toast.is_warning {
-        warn_amber()
-    } else {
-        text_muted()
-    };
+    let outline = toast.is_warning.then(warn_amber);
     let message = text(&toast.message).size(12).color(if toast.is_warning {
         warn_amber()
     } else {
@@ -56,7 +53,7 @@ pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
         container(content)
             .max_width(640)
             .padding([8, 14])
-            .style(move |_| floating_style(accent)),
+            .style(move |_| floating_style(outline)),
     ))
 }
 
@@ -90,15 +87,7 @@ pub fn view_active_bar(state: &AppState) -> Option<Element<'_, Message>> {
 
 /// Lies above the fonts and says what they have in common.
 fn header_bar(content: Element<'_, Message>) -> Element<'_, Message> {
-    container(content)
-        .width(Length::Fill)
-        .padding([8, 16])
-        .style(|_| container::Style {
-            background: Some(Background::Color(bg_surface())),
-            border: hairline_border(hairline()),
-            ..Default::default()
-        })
-        .into()
+    notice_bar(content, 8.0, None)
 }
 
 /// The field a collection is renamed in. It has the focus as soon as it appears.
@@ -285,17 +274,17 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
     let details = container(
         column![
             row![
-                text("FAMILY").size(10).color(text_muted()).width(84),
+                caption("Family", 10.0).width(84),
                 text(&col.family_slug).size(12).color(text_primary()),
             ]
             .spacing(8),
             row![
-                text("FILE").size(10).color(text_muted()).width(84),
+                caption("File", 10.0).width(84),
                 text(target_name).size(12).color(accent()),
             ]
             .spacing(8),
             row![
-                text("INCOMING").size(10).color(text_muted()).width(84),
+                caption("Incoming", 10.0).width(84),
                 text(format!(
                     "{source_name}  ({})",
                     short_hash(&col.incoming_sha256)
@@ -305,7 +294,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             ]
             .spacing(8),
             row![
-                text("EXISTING").size(10).color(text_muted()).width(84),
+                caption("Existing", 10.0).width(84),
                 text(format!(
                     "In library  ({})",
                     short_hash(&col.existing_sha256)
@@ -319,11 +308,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
     )
     .width(Length::Fill)
     .padding(14)
-    .style(|_| container::Style {
-        background: Some(Background::Color(bg_base())),
-        border: hairline_border(hairline()),
-        ..Default::default()
-    });
+    .style(|_| tile_style(bg_base(), hairline()));
 
     let primary_actions = row![
         button(
@@ -456,11 +441,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
             container(body)
                 .width(Length::Fixed(560.0))
                 .padding(26)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(bg_surface())),
-                    border: hairline_border(warn_amber()),
-                    ..Default::default()
-                }),
+                .style(|_| dialog_style(Some(warn_amber()))),
         )
         .on_press(Message::Noop),
     );
@@ -598,11 +579,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             container(body)
                 .width(Length::Fixed(480.0))
                 .padding(26)
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(bg_surface())),
-                    border: hairline_border(accent),
-                    ..Default::default()
-                }),
+                .style(move |_| dialog_style(Some(accent))),
         )
         .on_press(Message::Noop),
     );
@@ -631,7 +608,7 @@ pub fn view_drag_drop_overlay<'a>() -> Element<'a, Message> {
         border: Border {
             color: accent(),
             width: 2.0,
-            radius: 4.0.into(),
+            radius: shape().panel.max(4.0).into(),
         },
         ..Default::default()
     });

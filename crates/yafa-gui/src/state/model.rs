@@ -7,7 +7,7 @@ use bytes::Bytes;
 use iced::Size;
 use iced::widget::text_editor;
 use yafa_core::{
-    AppTheme, AxisInfo, FamilyCollision, FamilyDetails, FamilySummary, IndexedFontFile,
+    AppPalette, AxisInfo, FamilyCollision, FamilyDetails, FamilySummary, IndexedFontFile,
     LibraryIssue, LibraryProblem, LicenseKind, PreviewAlignment, YafaPaths, YafaState,
 };
 use yafa_os::SystemFontOrigin;
@@ -122,8 +122,8 @@ pub enum CanvasTheme {
 
 impl CanvasTheme {
     /// The canvas that looks like the rest of the window.
-    pub fn matching(theme: AppTheme) -> Self {
-        if theme.is_light() {
+    pub fn matching(palette: AppPalette) -> Self {
+        if palette.is_light() {
             Self::Light
         } else {
             Self::Dark

@@ -318,7 +318,7 @@ fn panel(lines: Element<'_, Message>, height: f32) -> Element<'_, Message> {
         .width(Length::Fixed(MENU_WIDTH))
         .height(Length::Fixed(height))
         .padding(PADDING)
-        .style(|_| floating_style(text_muted()))
+        .style(|_| floating_style(None))
         .into()
 }
 

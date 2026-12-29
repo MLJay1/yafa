@@ -166,9 +166,16 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.preview_color_typed(ink, input, &mut effects)
         }
         Message::PreviewColorEntered(ink) => state.preview_color_entered(ink, &mut effects),
-        Message::SetTheme(theme) => {
+        Message::SetDesign(design) => {
             let appearance = Appearance {
-                theme,
+                design,
+                ..state.appearance
+            };
+            state.set_appearance(appearance, &mut effects);
+        }
+        Message::SetPalette(palette) => {
+            let appearance = Appearance {
+                palette,
                 ..state.appearance
             };
             state.set_appearance(appearance, &mut effects);

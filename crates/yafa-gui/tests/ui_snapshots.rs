@@ -24,7 +24,7 @@ use iced_runtime::core::renderer::{self, Headless};
 use iced_runtime::core::{clipboard, mouse};
 use iced_runtime::user_interface::{self, UserInterface};
 use yafa_core::{
-    AppIcon, AppTheme, AxisInfo, FamilyCollision, FamilySummary, FontFormat, FontStyle,
+    AppIcon, AppPalette, AxisInfo, Design, FamilyCollision, FamilySummary, FontFormat, FontStyle,
     FormatPreference, GridLayout, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind,
     NerdFontVariant, PreviewAlignment, StartView, YafaPaths,
 };
@@ -571,7 +571,7 @@ impl Lab {
     }
 
     fn screenshot(&mut self) -> (Size<u32>, Vec<u8>) {
-        let (scale, theme) = (self.scale, app_theme(self.state.appearance.theme));
+        let (scale, theme) = (self.scale, app_theme(self.state.appearance.palette));
         let size = Size::new(
             (self.window.width * scale) as u32,
             (self.window.height * scale) as u32,
@@ -1315,7 +1315,7 @@ async fn snapshots_of_selections() {
     // Selected neighbors, one with the keyboard on it, and the mouse on another font.
     lab.show(build_library_state());
     lab.send(Message::SetLayout(GridLayout::List));
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.set_window(Size::new(900.0, 600.0));
     lab.click(420.0, 150.0);
     lab.hold(Modifiers::SHIFT);
@@ -1731,9 +1731,9 @@ async fn the_filter_panel_is_used_with_the_mouse() {
 #[ignore = "opt-in headless UI snapshot generator"]
 async fn snapshots_of_the_themes() {
     let mut lab = Lab::new(build_online_state()).await;
-    for (n, theme) in (62..).zip(AppTheme::ALL) {
+    for (n, theme) in (62..).zip(AppPalette::ALL) {
         lab.show(build_state_with_filters());
-        lab.send(Message::SetTheme(theme));
+        lab.send(Message::SetPalette(theme));
         lab.send(Message::ToggleFilterPanel);
         lab.send(Message::ToggleTag("modern".into()));
         let name = theme.label().to_lowercase();
@@ -1750,7 +1750,7 @@ async fn snapshots_of_the_themes() {
 
     // Previews that are the opposite of the window
     lab.show(build_library_state());
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::ToggleCanvasTheme);
     lab.click(THIRD_NAME.0, THIRD_NAME.1);
     lab.send(Message::ActivateCardPreview("local:open-sans".into()));
@@ -1762,9 +1762,56 @@ async fn snapshots_of_the_themes() {
     lab.capture("71_full_contrast_with_light_previews.png");
 
     lab.show(build_library_state());
-    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::SetPalette(AppPalette::Daylight));
     lab.send(Message::ToggleSettings);
     lab.capture("72_settings_daylight.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_designs() {
+    let mut lab = Lab::new(build_library_state()).await;
+    let looks = [
+        (
+            133,
+            Design::Standard,
+            AppPalette::Graphite,
+            AppPalette::Daylight,
+        ),
+        (
+            138,
+            Design::Fluent,
+            AppPalette::Obsidian,
+            AppPalette::Daylight,
+        ),
+    ];
+    for (first, design, dark, light) in looks {
+        let name = design.label().to_lowercase();
+        let capture = |lab: &mut Lab, n: usize, scene: &str| {
+            lab.capture(&format!("{}_{name}_{scene}.png", first + n));
+        };
+        let show = |lab: &mut Lab, state: AppState, palette| {
+            lab.show(state);
+            lab.send(Message::SetDesign(design));
+            lab.send(Message::SetPalette(palette));
+        };
+        show(&mut lab, build_library_state(), dark);
+        lab.click(THIRD_NAME.0, THIRD_NAME.1);
+        capture(&mut lab, 0, "library");
+        lab.send(Message::ToggleSettings);
+        capture(&mut lab, 1, "settings");
+        show(&mut lab, build_library_state(), light);
+        lab.send(Message::SetLayout(GridLayout::List));
+        capture(&mut lab, 2, "list_light");
+        show(&mut lab, build_state_with_filters(), light);
+        lab.send(Message::ToggleFilterPanel);
+        lab.send(Message::ToggleTag("modern".into()));
+        capture(&mut lab, 3, "filters_light");
+        show(&mut lab, build_demo_state(), dark);
+        lab.send(Message::SelectView(NavView::System));
+        open_inspected_overview(&mut lab);
+        capture(&mut lab, 4, "overview");
+    }
 }
 
 /// The overview of Open Sans with everything a look into its file finds.
@@ -1813,7 +1860,7 @@ async fn snapshots_of_the_type_specimen() {
     // The smallest window, in a light theme
     lab.show(build_demo_state());
     lab.set_window(Size::new(900.0, 600.0));
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::SelectView(NavView::System));
     open_inspected_overview(&mut lab);
     lab.send(Message::SetModalMode(OverviewMode::Waterfall));
@@ -1869,7 +1916,7 @@ async fn snapshots_of_details_and_formats() {
 
     lab.show(build_state_with_notes());
     lab.set_window(Size::new(900.0, 600.0));
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::OpenDrawer("local:open-sans".into()));
     lab.send(Message::EditDetails);
     lab.capture("83_details_editor_smallest_window.png");
@@ -1889,7 +1936,7 @@ async fn snapshots_of_details_and_formats() {
     lab.capture("126_overview_with_missing_details.png");
     lab.show(state_with_gaps());
     lab.set_window(Size::new(900.0, 600.0));
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::OpenDrawer("local:open-sans".into()));
     lab.capture("127_missing_details_smallest_window.png");
 
@@ -1911,9 +1958,13 @@ async fn snapshots_of_details_and_formats() {
     lab.capture("130_overview_with_an_update.png");
     lab.show(state_with_updates());
     lab.set_window(Size::new(900.0, 600.0));
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::SetLayout(GridLayout::ThreeColumns));
     lab.capture("131_updates_smallest_window.png");
+    // The one with the narrowest cards
+    lab.send(Message::SetDesign(Design::Standard));
+    lab.capture("143_updates_smallest_window_standard.png");
+    lab.send(Message::SetDesign(Design::Editorial));
     lab.set_window(Size::new(1320.0, 860.0));
     lab.capture("132_updates_in_three_columns.png");
 }
@@ -1940,7 +1991,7 @@ async fn snapshots_of_preview_colors() {
 
     lab.show(build_library_state());
     lab.set_window(Size::new(900.0, 600.0));
-    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::SetPalette(AppPalette::Daylight));
     lab.send(Message::ChoosePreviewColors(Some(PALE)));
     lab.send(Message::ToggleColorPanel);
     lab.capture("89_color_panel_smallest_window.png");
@@ -1974,7 +2025,7 @@ async fn snapshots_of_compared_styles() {
 
     lab.show(build_library_state());
     lab.set_window(Size::new(900.0, 600.0));
-    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::SetPalette(AppPalette::Daylight));
     lab.send(Message::SetIcon(AppIcon::Tile));
     lab.send(Message::ToggleSettings);
     lab.move_to(600.0, 300.0);
@@ -2149,7 +2200,7 @@ async fn snapshots_of_the_context_menu() {
     let mut state = build_demo_state();
     state.local_families.retain(|f| f.slug != "open-sans");
     lab.show(state);
-    lab.send(Message::SetTheme(AppTheme::Daylight));
+    lab.send(Message::SetPalette(AppPalette::Daylight));
     lab.send(Message::SelectView(NavView::System));
     lab.right_click(THIRD_NAME.0, THIRD_NAME.1 + 30.0);
     lab.capture("99_context_menu_system.png");
@@ -2182,7 +2233,7 @@ async fn snapshots_of_active_fonts_and_undo() {
 
     // The button to delete a collection appears under the mouse.
     lab.show(build_state_with_collections());
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::SelectCollection(Some("Drafts".into())));
     lab.send(Message::AskDeleteCollection(Some("Wishlist".into())));
     lab.move_to(100.0, 420.0);
@@ -2218,7 +2269,7 @@ async fn snapshots_of_tooltips_and_shortcuts() {
     ctrl(&mut lab, "f");
     lab.capture("113_shortcut_conflict.png");
     lab.send(Message::ResolveShortcutConflict { swap: false });
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::ResetAllShortcuts);
     lab.move_to(660.0, 500.0);
     lab.scroll(2000.0);
@@ -2331,7 +2382,7 @@ async fn pictures_for_the_readme() {
     lab.capture("readme_filters.png");
 
     lab.show(library());
-    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::FontSizeChanged(76.0));
     window(&mut lab, 700.0);
     lab.right_click(FIRST_NAME.0, FIRST_NAME.1);

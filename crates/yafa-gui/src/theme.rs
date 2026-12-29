@@ -1,7 +1,7 @@
 //! The colors of the interface.
 //!
-//! Every theme is a [`Palette`]. [`use_appearance`] chooses the one that the functions named
-//! after the colors, such as [`text_primary`], answer with. The view does that before it builds
+//! They are a [`Palette`], in the shapes of a [`Design`]. [`use_appearance`] chooses the one that the functions
+//! named after the colors, such as [`text_primary`], answer with. The view does that before it builds
 //! anything, on the thread that also draws the widgets.
 
 use std::cell::Cell;
@@ -9,12 +9,16 @@ use std::cell::Cell;
 use iced::overlay::menu;
 use iced::widget::{button, container, pick_list, scrollable, slider, text_editor, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
-use yafa_core::{AppTheme, Appearance};
+use yafa_core::{AppPalette, Appearance, Design};
 
+use crate::design::{design, shape, use_design};
 use crate::state::CanvasTheme;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
+    /// Behind everything.
+    pub bg_window: Color,
+    /// Behind fonts, and in fields and boxes.
     pub bg_base: Color,
     pub bg_surface: Color,
     pub bg_elevated: Color,
@@ -32,6 +36,7 @@ pub struct Palette {
 
 /// Fontshare-inspired matte black with warm white.
 const OBSIDIAN: Palette = Palette {
+    bg_window: color!(0x0E0E0E),
     bg_base: color!(0x0E0E0E),
     bg_surface: color!(0x121212),
     bg_elevated: color!(0x1C1C1B),
@@ -48,6 +53,7 @@ const OBSIDIAN: Palette = Palette {
 
 /// Dark gray instead of black, which is softer on the eyes.
 const GRAPHITE: Palette = Palette {
+    bg_window: color!(0x1E1F21),
     bg_base: color!(0x1E1F21),
     bg_surface: color!(0x242528),
     bg_elevated: color!(0x303236),
@@ -63,6 +69,7 @@ const GRAPHITE: Palette = Palette {
 };
 
 const MIDNIGHT: Palette = Palette {
+    bg_window: color!(0x0B1120),
     bg_base: color!(0x0B1120),
     bg_surface: color!(0x101829),
     bg_elevated: color!(0x1B2540),
@@ -78,6 +85,7 @@ const MIDNIGHT: Palette = Palette {
 };
 
 const ESPRESSO: Palette = Palette {
+    bg_window: color!(0x17110D),
     bg_base: color!(0x17110D),
     bg_surface: color!(0x1D1611),
     bg_elevated: color!(0x2B211A),
@@ -93,6 +101,7 @@ const ESPRESSO: Palette = Palette {
 };
 
 const PAPER: Palette = Palette {
+    bg_window: color!(0xF6F4EA),
     bg_base: color!(0xF6F4EA),
     bg_surface: color!(0xFCFBF5),
     bg_elevated: color!(0xE9E6D8),
@@ -108,6 +117,7 @@ const PAPER: Palette = Palette {
 };
 
 const DAYLIGHT: Palette = Palette {
+    bg_window: color!(0xFFFFFF),
     bg_base: color!(0xFFFFFF),
     bg_surface: color!(0xFAFAFB),
     bg_elevated: color!(0xECEDF0),
@@ -129,24 +139,45 @@ fn mix(from: Color, to: Color, amount: f32) -> Color {
 
 impl Palette {
     pub fn of(appearance: Appearance) -> Self {
-        let colors = match appearance.theme {
-            AppTheme::Obsidian => OBSIDIAN,
-            AppTheme::Graphite => GRAPHITE,
-            AppTheme::Midnight => MIDNIGHT,
-            AppTheme::Espresso => ESPRESSO,
-            AppTheme::Paper => PAPER,
-            AppTheme::Daylight => DAYLIGHT,
+        let colors = match appearance.palette {
+            AppPalette::Obsidian => OBSIDIAN,
+            AppPalette::Graphite => GRAPHITE,
+            AppPalette::Midnight => MIDNIGHT,
+            AppPalette::Espresso => ESPRESSO,
+            AppPalette::Paper => PAPER,
+            AppPalette::Daylight => DAYLIGHT,
         };
-        let extreme = if appearance.theme.is_light() {
+        let extreme = if appearance.palette.is_light() {
             Color::BLACK
         } else {
             Color::WHITE
         };
+        let colors = match appearance.design {
+            Design::Fluent => colors.in_layers(appearance.palette.is_light()),
+            Design::Editorial | Design::Standard => colors,
+        };
         colors.with_contrast(appearance.contrast_amount(), extreme)
     }
 
+    /// What lies further in front is lighter, like in Windows 11: the window, the area with the
+    /// fonts, and then the cards and buttons on it.
+    fn in_layers(self, is_light: bool) -> Self {
+        let (window, front) = if is_light {
+            (mix(self.bg_surface, self.bg_elevated, 0.7), self.bg_base)
+        } else {
+            let front = mix(self.bg_surface, self.bg_elevated, 0.6);
+            (self.bg_base, front)
+        };
+        Self {
+            bg_window: window,
+            bg_base: front,
+            text_muted: mix(self.text_muted, self.text_primary, 0.2),
+            ..self
+        }
+    }
+
     /// Moves everything that has to be read or made out towards the color of the main text.
-    /// Backgrounds stay as they are, so a theme keeps its character.
+    /// Backgrounds stay as they are, so a palette keeps its character.
     fn with_contrast(self, amount: f32, extreme: Color) -> Self {
         let text = mix(self.text_primary, extreme, amount);
         Self {
@@ -173,6 +204,7 @@ impl Palette {
             .map(|step| between(0.65 + 0.23 * contrast + 0.05 * step as f32))
             .find(|color| color.relative_contrast(background) >= 4.5);
         Self {
+            bg_window: background,
             bg_base: background,
             bg_surface: between(0.03),
             bg_elevated: between(0.1),
@@ -186,15 +218,15 @@ impl Palette {
         }
     }
 
-    /// The colors for previews. They can be as dark or light as the theme, or the opposite.
+    /// The colors for previews. They can be as dark or light as the window, or the opposite.
     pub fn of_canvas(appearance: Appearance, canvas: CanvasTheme) -> Self {
-        let theme = match (canvas, appearance.theme.is_light()) {
-            (CanvasTheme::Dark, true) => AppTheme::Obsidian,
-            (CanvasTheme::Light, false) => AppTheme::Paper,
-            _ => appearance.theme,
+        let palette = match (canvas, appearance.palette.is_light()) {
+            (CanvasTheme::Dark, true) => AppPalette::Obsidian,
+            (CanvasTheme::Light, false) => AppPalette::Paper,
+            _ => appearance.palette,
         };
         Self::of(Appearance {
-            theme,
+            palette,
             ..appearance
         })
     }
@@ -260,9 +292,10 @@ thread_local! {
     static PALETTE: Cell<Palette> = const { Cell::new(OBSIDIAN) };
 }
 
-/// Decides on the colors of everything built and drawn on this thread from now on.
+/// Decides on the colors and shapes of everything built and drawn on this thread from now on.
 pub fn use_appearance(appearance: Appearance) {
     PALETTE.set(Palette::of(appearance));
+    use_design(appearance.design);
 }
 
 macro_rules! colors {
@@ -274,6 +307,7 @@ macro_rules! colors {
 }
 
 colors!(
+    bg_window,
     bg_base,
     bg_surface,
     bg_elevated,
@@ -295,42 +329,165 @@ pub fn shade(strength: f32) -> Color {
 }
 
 /// For the few things that are not given colors of their own.
-pub fn app_theme(theme: AppTheme) -> Theme {
-    if theme.is_light() {
+pub fn app_theme(palette: AppPalette) -> Theme {
+    if palette.is_light() {
         Theme::Light
     } else {
         Theme::Dark
     }
 }
 
-/// What lies in front of the fonts, such as a message.
-pub fn floating_style(accent: Color) -> container::Style {
+/// What lies in front of the fonts, such as a menu. A message can have an outline that stands
+/// out.
+pub fn floating_style(outline: Option<Color>) -> container::Style {
+    let (usual, blur_radius) = match design() {
+        Design::Editorial => (text_muted(), 18.0),
+        Design::Standard | Design::Fluent => (soft_line(), 24.0),
+    };
     container::Style {
-        background: Some(Background::Color(bg_elevated())),
-        border: hairline_border(accent),
+        background: Some(Background::Color(floating_bg())),
+        border: border(outline.unwrap_or(usual), shape().panel.min(8.0)),
         shadow: Shadow {
-            color: shade(0.6),
+            color: shade(if design() == Design::Editorial {
+                0.6
+            } else {
+                0.45
+            }),
             offset: Vector::new(0.0, 4.0),
-            blur_radius: 18.0,
+            blur_radius,
         },
         ..Default::default()
     }
 }
 
-pub fn hairline_border(color: Color) -> Border {
-    Border {
-        color,
-        width: 1.0,
-        radius: 0.0.into(),
+fn floating_bg() -> Color {
+    match design() {
+        Design::Editorial => bg_elevated(),
+        // Buttons have to stand out from it.
+        Design::Standard | Design::Fluent => bg_surface(),
     }
 }
 
-pub fn subtle_border(color: Color) -> Border {
+/// A dialog in front of the dimmed window.
+pub fn dialog_style(outline: Option<Color>) -> container::Style {
+    let usual = match design() {
+        Design::Editorial => hairline_hover(),
+        Design::Standard | Design::Fluent => soft_line(),
+    };
+    container::Style {
+        background: Some(Background::Color(bg_surface())),
+        border: border(outline.unwrap_or(usual), shape().panel),
+        ..Default::default()
+    }
+}
+
+/// An outlined part of a page or a dialog.
+pub fn tile_style(background: Color, outline: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(background)),
+        border: border(outline, shape().tile),
+        ..Default::default()
+    }
+}
+
+/// Something small that is as round as a button, but isn't one.
+pub fn control_label_style(background: Color, outline: Color) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(background)),
+        border: control_border(outline),
+        ..Default::default()
+    }
+}
+
+/// The bars above the fonts. Editorial draws a box around each of them.
+pub fn bar_style() -> container::Style {
+    match design() {
+        Design::Editorial => tile_style(bg_window(), hairline()),
+        Design::Standard | Design::Fluent => container::Style::default(),
+    }
+}
+
+/// The left side of the window or of the settings.
+pub fn sidebar_style() -> container::Style {
+    match design() {
+        Design::Editorial => tile_style(bg_window(), hairline()),
+        Design::Standard => container::Style::from(bg_surface()),
+        Design::Fluent => container::Style::from(bg_window()),
+    }
+}
+
+/// The same in the settings, inside the outline of the dialog.
+pub fn settings_sidebar_style() -> container::Style {
+    let mut style = sidebar_style();
+    style.border = Border {
+        radius: iced::border::left((shape().panel - 1.0).max(0.0)),
+        ..Border::default()
+    };
+    if design() == Design::Standard {
+        style.background = Some(Background::Color(bg_base()));
+    }
+    style
+}
+
+/// The right side of the window, with the fonts.
+pub fn content_style() -> container::Style {
+    container::Style {
+        border: content_corner(CONTENT_LINE),
+        ..container::Style::from(content_bg())
+    }
+}
+
+/// In Fluent, a line separates the content from the sidebar and the title bar. It lies around
+/// [`content_style`], as nothing should be at the edges of the window.
+pub fn content_edge_style() -> container::Style {
+    container::Style {
+        border: content_corner(0.0),
+        ..container::Style::from(hairline())
+    }
+}
+
+/// How wide that line is.
+pub const CONTENT_LINE: f32 = 1.0;
+
+fn content_corner(inset: f32) -> Border {
+    let radius = match design() {
+        Design::Fluent => shape().panel - inset,
+        Design::Editorial | Design::Standard => 0.0,
+    };
+    Border {
+        radius: iced::border::top_left(radius),
+        ..Border::default()
+    }
+}
+
+pub fn content_bg() -> Color {
+    match design() {
+        Design::Editorial | Design::Standard => bg_window(),
+        Design::Fluent => bg_surface(),
+    }
+}
+
+/// Between the usual lines and secondary text.
+fn soft_line() -> Color {
+    mix(hairline(), text_muted(), 0.3)
+}
+
+fn border(color: Color, radius: f32) -> Border {
     Border {
         color,
         width: 1.0,
-        radius: 4.0.into(),
+        radius: radius.into(),
     }
+}
+
+/// The outline of buttons and fields.
+pub fn control_border(color: Color) -> Border {
+    border(color, shape().control)
+}
+
+/// The outline of one of several choices.
+fn choice_border(color: Color) -> Border {
+    border(color, shape().choice)
 }
 
 /// A rounded thumb without a track. It gets brighter when pointed at or dragged.
@@ -366,10 +523,20 @@ pub fn accent_slider_style(theme: &Theme, status: slider::Status) -> slider::Sty
 /// For a slider that lies on a preview, which can have other colors than the window.
 pub fn slider_style_on(colors: Palette) -> impl Fn(&Theme, slider::Status) -> slider::Style {
     move |_, status| {
+        let is_fluent = design() == Design::Fluent;
         let (handle, radius, filled) = match status {
+            // There, a colored dot in a ring grows under the mouse.
+            _ if is_fluent => (colors.accent, 9.0, colors.accent),
             slider::Status::Dragged => (colors.text_primary, 7.0, colors.accent),
             slider::Status::Hovered => (colors.text_primary, 6.5, colors.accent),
             slider::Status::Active => (colors.accent, 6.0, colors.accent.scale_alpha(0.85)),
+        };
+        let (rail, ring, ring_color) = match (design(), status) {
+            (Design::Editorial, _) => (3.0, 1.5, colors.bg_base),
+            (Design::Standard, _) => (4.0, 0.0, colors.bg_base),
+            (Design::Fluent, slider::Status::Active) => (4.0, 4.5, colors.bg_elevated),
+            (Design::Fluent, slider::Status::Hovered) => (4.0, 3.0, colors.bg_elevated),
+            (Design::Fluent, slider::Status::Dragged) => (4.0, 5.0, colors.bg_elevated),
         };
         slider::Style {
             rail: slider::Rail {
@@ -377,54 +544,126 @@ pub fn slider_style_on(colors: Palette) -> impl Fn(&Theme, slider::Status) -> sl
                     Background::Color(filled),
                     Background::Color(colors.hairline),
                 ),
-                width: 3.0,
+                width: rail,
                 border: iced::border::rounded(2),
             },
             handle: slider::Handle {
                 shape: slider::HandleShape::Circle { radius },
                 background: Background::Color(handle),
-                border_width: 1.5,
-                border_color: colors.bg_base,
+                border_width: ring,
+                border_color: ring_color,
             },
         }
     }
 }
 
 pub fn accent_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
-    |_, status| button::Style {
-        background: Some(Background::Color(
-            if matches!(status, button::Status::Hovered) {
-                text_primary()
-            } else {
-                accent()
-            },
-        )),
-        text_color: on_accent(),
-        border: hairline_border(accent()),
-        ..Default::default()
+    |_, status| {
+        let is_used = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = match design() {
+            Design::Editorial if status == button::Status::Hovered => text_primary(),
+            Design::Standard | Design::Fluent if is_used => mix(accent(), bg_base(), 0.12),
+            _ => accent(),
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: on_accent(),
+            border: control_border(match design() {
+                Design::Editorial => accent(),
+                Design::Standard | Design::Fluent => fill,
+            }),
+            ..Default::default()
+        }
     }
 }
 
 pub fn ghost_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
-        background: Some(Background::Color(
-            if active || matches!(status, button::Status::Hovered) {
-                bg_elevated()
-            } else {
-                bg_base()
-            },
-        )),
+        background: Some(Background::Color(control_fill(
+            active || matches!(status, button::Status::Hovered),
+        ))),
         text_color: if active { accent() } else { text_primary() },
-        border: hairline_border(hairline()),
+        border: control_border(control_line()),
+        shadow: lower_edge(),
         ..Default::default()
     }
 }
 
+/// Buttons that are not in an accent color. Standard fills them instead of outlining them.
+fn control_fill(is_marked: bool) -> Color {
+    match (design(), is_marked) {
+        (Design::Standard, false) => mix(bg_base(), bg_elevated(), 0.8),
+        (Design::Standard, true) => mix(bg_elevated(), text_primary(), 0.1),
+        (_, false) => bg_base(),
+        (_, true) => bg_elevated(),
+    }
+}
+
+pub fn control_line() -> Color {
+    match design() {
+        Design::Standard => Color::TRANSPARENT,
+        Design::Editorial | Design::Fluent => hairline(),
+    }
+}
+
+/// Buttons in Windows 11 have a slightly darker line at the bottom.
+fn lower_edge() -> Shadow {
+    match design() {
+        Design::Editorial | Design::Standard => Shadow::default(),
+        Design::Fluent => Shadow {
+            color: shade(0.3),
+            offset: Vector::new(0.0, 1.0),
+            blur_radius: 0.0,
+        },
+    }
+}
+
+/// An entry of the sidebar.
+pub fn nav_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        if design() == Design::Editorial {
+            return if active {
+                accent_btn_style()(theme, status)
+            } else {
+                ghost_btn_style(false)(theme, status)
+            };
+        }
+        let is_used = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let fill = match (design(), active, is_used) {
+            (_, false, false) => None,
+            (Design::Standard, true, _) => Some(accent().scale_alpha(0.14)),
+            (_, true, _) => Some(text_primary().scale_alpha(0.09)),
+            (_, false, true) => Some(text_primary().scale_alpha(0.06)),
+        };
+        button::Style {
+            background: fill.map(Background::Color),
+            text_color: nav_ink(active),
+            border: iced::border::rounded(shape().control),
+            ..Default::default()
+        }
+    }
+}
+
+/// The text on [`nav_btn_style`].
+pub fn nav_ink(active: bool) -> Color {
+    match design() {
+        Design::Editorial if active => on_accent(),
+        Design::Standard if active => accent(),
+        _ => text_primary(),
+    }
+}
+
+/// Without a fill of its own. Except in Editorial, it can be seen that it is a button.
 pub fn transparent_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
-    |_, _| button::Style {
-        background: None,
-        text_color: text_primary(),
-        ..Default::default()
+    |_, status| {
+        let is_marked = design() != Design::Editorial
+            && matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: is_marked.then(|| Background::Color(text_primary().scale_alpha(0.08))),
+            text_color: text_primary(),
+            border: iced::border::rounded(shape().control),
+            ..Default::default()
+        }
     }
 }
 
@@ -436,7 +675,10 @@ pub fn card_action_btn_style(
             button::Style {
                 background: Some(Background::Color(hover_border.scale_alpha(0.12))),
                 text_color: hover_border,
-                border: subtle_border(hover_border),
+                border: match design() {
+                    Design::Editorial => choice_border(hover_border),
+                    Design::Standard | Design::Fluent => iced::border::rounded(shape().choice),
+                },
                 ..Default::default()
             }
         } else {
@@ -460,22 +702,25 @@ pub fn menu_entry_style(
         button::Style {
             background: is_marked.then(|| Background::Color(color.scale_alpha(0.12))),
             text_color: color,
+            border: iced::border::rounded(shape().control),
             ..Default::default()
         }
     }
 }
 
 pub fn minimal_input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
-    let border_color = match status {
-        text_input::Status::Focused { .. } => hairline_hover(),
-        text_input::Status::Hovered => mix(hairline(), text_primary(), 0.17),
-        _ => Color::TRANSPARENT,
+    let border_color = match (design(), status) {
+        (Design::Editorial, text_input::Status::Focused { .. }) => hairline_hover(),
+        (_, text_input::Status::Focused { .. }) => accent(),
+        (_, text_input::Status::Hovered) => mix(hairline(), text_primary(), 0.17),
+        (Design::Editorial | Design::Standard, _) => Color::TRANSPARENT,
+        (Design::Fluent, _) => hairline(),
     };
     text_input::Style {
-        background: Background::Color(bg_base()),
-        border: hairline_border(border_color),
+        background: Background::Color(control_fill(false)),
+        border: control_border(border_color),
         icon: text_muted(),
-        placeholder: text_muted(),
+        placeholder: choice_ink(false),
         value: text_primary(),
         selection: accent().scale_alpha(0.25),
     }
@@ -509,24 +754,39 @@ pub fn danger_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
             },
         )),
         text_color: danger_red(),
-        border: hairline_border(danger_red()),
+        border: control_border(danger_red()),
         ..Default::default()
     }
 }
 
-/// One of several choices, filled while it is the chosen one.
+/// One of several choices, filled or tinted while it is the chosen one.
 pub fn choice_btn_style(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| button::Style {
-        background: Some(Background::Color(if chosen {
-            accent()
-        } else if matches!(status, button::Status::Hovered) {
-            bg_elevated()
-        } else {
-            bg_base()
-        })),
-        text_color: if chosen { on_accent() } else { text_muted() },
-        border: subtle_border(if chosen { accent() } else { hairline() }),
-        ..Default::default()
+    move |_, status| {
+        let (fill, outline) = match (chosen, design()) {
+            (true, Design::Standard) => (mix(bg_base(), accent(), 0.2), Color::TRANSPARENT),
+            (true, _) => (accent(), accent()),
+            (false, _) => {
+                let fill = control_fill(matches!(status, button::Status::Hovered));
+                (fill, control_line())
+            }
+        };
+        button::Style {
+            background: Some(Background::Color(fill)),
+            text_color: choice_ink(chosen),
+            border: choice_border(outline),
+            ..Default::default()
+        }
+    }
+}
+
+/// The text on [`choice_btn_style`].
+pub fn choice_ink(chosen: bool) -> Color {
+    match (chosen, design()) {
+        (true, Design::Standard) => accent(),
+        (true, _) => on_accent(),
+        // Its buttons are closer to the color of the text.
+        (false, Design::Standard) => mix(text_muted(), text_primary(), 0.3),
+        (false, _) => text_muted(),
     }
 }
 
@@ -539,15 +799,21 @@ pub fn dropdown_style(ink: Color) -> impl Fn(&Theme, pick_list::Status) -> pick_
             placeholder_color: ink,
             handle_color: ink.scale_alpha(if is_used { 1.0 } else { 0.6 }),
             background: Background::Color(ink.scale_alpha(if is_used { 0.12 } else { 0.05 })),
-            border: hairline_border(ink.scale_alpha(if is_used { 0.6 } else { 0.25 })),
+            border: control_border(match design() {
+                Design::Standard => Color::TRANSPARENT,
+                _ => ink.scale_alpha(if is_used { 0.6 } else { 0.25 }),
+            }),
         }
     }
 }
 
 pub fn menu_style(_: &Theme) -> menu::Style {
     menu::Style {
-        background: Background::Color(bg_elevated()),
-        border: hairline_border(text_muted()),
+        background: Background::Color(floating_bg()),
+        border: control_border(match design() {
+            Design::Editorial => text_muted(),
+            Design::Standard | Design::Fluent => soft_line(),
+        }),
         text_color: text_primary(),
         selected_text_color: on_accent(),
         selected_background: Background::Color(accent()),
@@ -563,25 +829,36 @@ pub fn menu_style(_: &Theme) -> menu::Style {
 mod tests {
     use super::*;
 
-    fn look(theme: AppTheme, contrast: u8) -> Appearance {
+    fn look_at(palette: AppPalette) -> Appearance {
+        look(palette, 0)
+    }
+
+    fn look(palette: AppPalette, contrast: u8) -> Appearance {
         Appearance {
-            theme,
+            palette,
             contrast,
             ..Appearance::default()
         }
     }
 
-    fn palettes(contrast: u8) -> impl Iterator<Item = (AppTheme, Palette)> {
-        AppTheme::ALL
-            .into_iter()
-            .map(move |theme| (theme, Palette::of(look(theme, contrast))))
+    fn palettes(contrast: u8) -> impl Iterator<Item = ((Design, AppPalette), Palette)> {
+        let palettes = move |design| {
+            AppPalette::ALL.map(|palette| {
+                let look = Appearance {
+                    design,
+                    ..look(palette, contrast)
+                };
+                ((design, palette), Palette::of(look))
+            })
+        };
+        Design::ALL.into_iter().flat_map(palettes)
     }
 
     #[test]
-    fn text_can_be_read_in_every_theme() {
+    fn text_can_be_read_in_every_palette_and_design() {
         for contrast in [0, 50, 100] {
-            for (theme, colors) in palettes(contrast) {
-                let grounds = [colors.bg_base, colors.bg_surface];
+            for (look, colors) in palettes(contrast) {
+                let grounds = [colors.bg_window, colors.bg_base, colors.bg_surface];
                 let texts = [
                     colors.text_primary,
                     colors.text_muted,
@@ -593,11 +870,30 @@ mod tests {
                 for (n, text) in texts.into_iter().enumerate() {
                     for ground in grounds {
                         let ratio = text.relative_contrast(ground);
-                        assert!(ratio >= 4.5, "{theme:?}, text {n}: {ratio:.2}");
+                        assert!(ratio >= 4.5, "{look:?}, text {n}: {ratio:.2}");
                     }
                 }
                 let ratio = colors.on_accent.relative_contrast(colors.accent);
-                assert!(ratio >= 4.5, "{theme:?}, on accent: {ratio:.2}");
+                assert!(ratio >= 4.5, "{look:?}, on accent: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn buttons_can_be_read_in_every_palette_and_design() {
+        for (look, _) in palettes(0) {
+            let (design, palette) = look;
+            use_appearance(Appearance {
+                design,
+                ..look_at(palette)
+            });
+            for chosen in [false, true] {
+                let style = choice_btn_style(chosen)(&Theme::Dark, button::Status::Active);
+                let Some(Background::Color(fill)) = style.background else {
+                    panic!("no fill");
+                };
+                let ratio = style.text_color.relative_contrast(fill);
+                assert!(ratio >= 4.5, "{look:?}, chosen: {chosen}: {ratio:.2}");
             }
         }
     }
@@ -608,7 +904,8 @@ mod tests {
             let ratio = |text: Color, colors: Palette| text.relative_contrast(colors.bg_base);
             // The strictest level of the web accessibility guidelines asks for 7.
             assert!(ratio(high.text_muted, high) >= 10.0, "{theme:?}");
-            assert!(ratio(high.text_muted, high) > ratio(low.text_muted, low) * 1.8);
+            // Fluent starts with brighter text than the others.
+            assert!(ratio(high.text_muted, high) > ratio(low.text_muted, low) * 1.5);
             assert!(ratio(high.hairline, high) > ratio(low.hairline, low) * 1.5);
             // Secondary text still looks different from the main text.
             assert!(ratio(high.text_muted, high) < ratio(high.text_primary, high) * 0.85);
@@ -651,9 +948,9 @@ mod tests {
     }
 
     #[test]
-    fn a_canvas_is_as_dark_as_its_name_in_every_theme() {
-        for theme in AppTheme::ALL {
-            let appearance = look(theme, 0);
+    fn a_canvas_is_as_dark_as_its_name_in_every_palette() {
+        for palette in AppPalette::ALL {
+            let appearance = look(palette, 0);
             let brightness = |canvas| {
                 Palette::of_canvas(appearance, canvas)
                     .bg_base
@@ -661,7 +958,7 @@ mod tests {
             };
             assert!(brightness(CanvasTheme::Dark) < 0.05);
             assert!(brightness(CanvasTheme::Light) > 0.8);
-            let own = Palette::of_canvas(appearance, CanvasTheme::matching(theme));
+            let own = Palette::of_canvas(appearance, CanvasTheme::matching(palette));
             assert_eq!(own, Palette::of(appearance));
         }
     }

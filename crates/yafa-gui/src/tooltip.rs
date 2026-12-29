@@ -17,7 +17,7 @@ use iced::{
 };
 
 use crate::state::Message;
-use crate::theme::{accent, floating_style, hairline_border, text_muted, text_primary};
+use crate::theme::{accent, control_border, floating_style, text_muted, text_primary};
 
 const DELAY: Duration = Duration::from_millis(450);
 const MAX_WIDTH: f32 = 290.0;
@@ -269,7 +269,7 @@ fn view_bubble<'a>(description: &'a str, shortcut: Option<&'a str>) -> Element<'
             .color(accent())
             .wrapping(text::Wrapping::None);
         container(keys).padding([1, 5]).style(|_| container::Style {
-            border: hairline_border(text_muted()),
+            border: control_border(text_muted()),
             ..Default::default()
         })
     });
@@ -280,7 +280,7 @@ fn view_bubble<'a>(description: &'a str, shortcut: Option<&'a str>) -> Element<'
         .align_y(Alignment::Center);
     container(content)
         .padding([5, 9])
-        .style(|_| floating_style(text_muted()))
+        .style(|_| floating_style(None))
         .into()
 }
 

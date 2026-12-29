@@ -22,14 +22,15 @@ use crate::state::{
 };
 use crate::theme::{
     Palette, accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_elevated,
-    choice_btn_style, danger_red, ghost_btn_style, hairline, hairline_border, minimal_editor_style,
-    minimal_input_style, on_accent, text_muted, text_primary, transparent_btn_style, warn_amber,
+    choice_btn_style, choice_ink, control_border, danger_red, ghost_btn_style, hairline,
+    minimal_editor_style, minimal_input_style, on_accent, text_muted, text_primary, tile_style,
+    transparent_btn_style, warn_amber,
 };
 use crate::tooltip::tip;
 use crate::widgets::{
-    OverviewPictures, Picture, active_hint, dropdown, horizontal, label_btn, modal, modal_panel,
-    preview_note, section_divider, slider_reset, small_btn, specimen_image, style_dropdown,
-    view_toggle_switch,
+    OverviewPictures, Picture, active_hint, caption, dropdown, horizontal, label_btn, modal,
+    modal_panel, preview_note, section_divider, slider_reset, small_btn, specimen_image,
+    style_dropdown, view_toggle_switch,
 };
 
 /// Centered floating Font Overview modal (breathable, scrollable, generous whitespace)
@@ -75,7 +76,11 @@ pub(crate) fn view_overview_modal<'a>(
             container(
                 text(if is_fav { "★ Saved" } else { "☆ Save" })
                     .size(12)
-                    .color(if is_fav { on_accent() } else { text_primary() })
+                    .color(if is_fav {
+                        choice_ink(true)
+                    } else {
+                        text_primary()
+                    })
                     .wrapping(Wrapping::None),
             )
             .width(Length::Fill)
@@ -107,7 +112,7 @@ pub(crate) fn view_overview_modal<'a>(
                 })
                 .size(11)
                 .color(if in_compare {
-                    on_accent()
+                    choice_ink(true)
                 } else {
                     text_primary()
                 })
@@ -304,7 +309,7 @@ pub(crate) fn view_overview_modal<'a>(
                         },
                     )),
                     text_color: danger_red(),
-                    border: hairline_border(if matches!(status, button::Status::Hovered) {
+                    border: control_border(if matches!(status, button::Status::Hovered) {
                         danger_red()
                     } else {
                         hairline()
@@ -436,7 +441,7 @@ pub(crate) fn view_overview_modal<'a>(
 
     let modes = OverviewMode::ALL.map(|mode| {
         let is_active = drawer.mode == mode;
-        let color = if is_active { on_accent() } else { text_muted() };
+        let color = choice_ink(is_active);
         let button = label_btn(mode.label(), 11.0, color, 26.0)
             .padding([0, 10])
             .on_press(Message::SetModalMode(mode))
@@ -558,11 +563,7 @@ pub(crate) fn view_overview_modal<'a>(
             .width(Length::Fill)
             .align_x(horizontal(alignment))
             .center_y(box_height)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(canvas.bg_base)),
-                border: hairline_border(hairline()),
-                ..Default::default()
-            }),
+            .style(move |_| tile_style(canvas.bg_base, hairline())),
         row![
             text_input("Type specimen text…", &drawer.modal_text)
                 .on_input(Message::ModalTextChanged)
@@ -625,7 +626,7 @@ pub(crate) fn view_overview_modal<'a>(
     if !drawer.axes.is_empty() {
         let mut axes_grid = column![
             row![
-                text("VARIABLE AXES").size(11).color(text_muted()),
+                caption("Variable axes", 11.0),
                 space::horizontal(),
                 tip(
                     label_btn("Reset Axes", 11.0, text_muted(), 24.0)
@@ -701,11 +702,11 @@ pub(crate) fn view_overview_modal<'a>(
                         row![
                             text(&feat.tag)
                                 .size(11)
-                                .color(if enabled { on_accent() } else { accent() })
+                                .color(if enabled { choice_ink(true) } else { accent() })
                                 .wrapping(Wrapping::None),
                             text(&feat.label)
                                 .size(11)
-                                .color(if enabled { on_accent() } else { text_muted() })
+                                .color(choice_ink(enabled))
                                 .wrapping(Wrapping::None),
                         ]
                         .spacing(6)
@@ -726,9 +727,7 @@ pub(crate) fn view_overview_modal<'a>(
         }
 
         let feat_rows = column![
-            text("OPENTYPE FEATURES & ALTERNATE GLYPHS")
-                .size(11)
-                .color(text_muted()),
+            caption("OpenType features & alternate glyphs", 11.0),
             text("Toggle stylistic sets, ligatures, small caps, figures, and alternates live.")
                 .size(11)
                 .color(text_muted()),
@@ -743,9 +742,7 @@ pub(crate) fn view_overview_modal<'a>(
     if !drawer.files.is_empty() {
         let mut styles_section = column![
             row![
-                text(format!("FAMILY STYLES ({})", drawer.files.len()))
-                    .size(11)
-                    .color(text_muted()),
+                caption(&format!("Family styles ({})", drawer.files.len()), 11.0),
                 space::horizontal(),
                 view_rebuild_choices(state, install),
             ]
@@ -811,14 +808,15 @@ pub(crate) fn view_overview_modal<'a>(
                     .align_y(Alignment::Center),
                 )
                 .padding([8, 12])
-                .style(move |_| container::Style {
-                    background: Some(Background::Color(if is_selected {
-                        bg_elevated()
-                    } else {
-                        bg_base()
-                    })),
-                    border: hairline_border(if is_selected { accent() } else { hairline() }),
-                    ..Default::default()
+                .style(move |_| {
+                    tile_style(
+                        if is_selected {
+                            bg_elevated()
+                        } else {
+                            bg_base()
+                        },
+                        if is_selected { accent() } else { hairline() },
+                    )
                 }),
             );
         }
@@ -835,26 +833,26 @@ pub(crate) fn view_overview_modal<'a>(
     }
 
     // --- Metadata, Alternative Sources, Collections & Custom Tags ---
-    let mut left_meta = column![text("DETAILS & SOURCES").size(11).color(text_muted())]
+    let mut left_meta = column![caption("Details & sources", 11.0)]
         .spacing(8)
         .width(Length::FillPortion(1));
     if drawer.editor.is_none() {
         // The designer alone has a line of their own below.
         if drawer.foundry.is_some() || drawer.designer.is_none() {
-            left_meta = left_meta.push(meta_kv("FOUNDRY", foundry_label));
+            left_meta = left_meta.push(meta_kv("Foundry", foundry_label));
         }
         if let Some(designer) = &drawer.designer
             && drawer.foundry.as_ref() != Some(designer)
         {
-            left_meta = left_meta.push(meta_kv("DESIGNER", designer));
+            left_meta = left_meta.push(meta_kv("Designer", designer));
         }
-        left_meta = left_meta.push(meta_kv("SOURCE", &drawer.source_name));
+        left_meta = left_meta.push(meta_kv("Source", &drawer.source_name));
         left_meta = left_meta.push(match origin_desc {
-            Some(origin) => meta_kv("ORIGIN", origin),
-            None => meta_kv("LICENSE", license_label(drawer.license)),
+            Some(origin) => meta_kv("Origin", origin),
+            None => meta_kv("License", license_label(drawer.license)),
         });
         if let Some(notes) = &drawer.notes {
-            left_meta = left_meta.push(meta_kv("NOTES", notes));
+            left_meta = left_meta.push(meta_kv("Notes", notes));
         }
     }
 
@@ -864,11 +862,7 @@ pub(crate) fn view_overview_modal<'a>(
         let path_str = sys_path.to_string_lossy().into_owned();
         left_meta = left_meta.push(
             row![
-                text("FILE")
-                    .size(10)
-                    .color(text_muted())
-                    .wrapping(Wrapping::None)
-                    .width(78),
+                caption("File", 10.0).width(78),
                 text(path_str).size(11).color(text_muted()),
             ]
             .spacing(8)
@@ -904,7 +898,7 @@ pub(crate) fn view_overview_modal<'a>(
                         container(
                             text(offer.provider.display_name())
                                 .size(11)
-                                .color(if selected { on_accent() } else { text_muted() })
+                                .color(choice_ink(selected))
                                 .wrapping(Wrapping::None),
                         )
                         .center_y(Length::Fill),
@@ -920,7 +914,7 @@ pub(crate) fn view_overview_modal<'a>(
         }
         left_meta = left_meta
             .push(space::vertical().height(6))
-            .push(text("SWITCH SOURCE").size(10).color(text_muted()))
+            .push(caption("Switch source", 10.0))
             .push(alt_col);
     }
 
@@ -931,7 +925,7 @@ pub(crate) fn view_overview_modal<'a>(
         .map(|s| s.iter().cloned().collect())
         .unwrap_or_default();
 
-    let mut right_meta = column![text("CUSTOM TAGS").size(11).color(text_muted())]
+    let mut right_meta = column![caption("Custom tags", 11.0)]
         .spacing(8)
         .width(Length::FillPortion(1));
 
@@ -1008,7 +1002,7 @@ pub(crate) fn view_overview_modal<'a>(
                         container(
                             text(format!("{} {col_name}", if in_col { "✓" } else { "+" }))
                                 .size(11)
-                                .color(if in_col { on_accent() } else { text_muted() })
+                                .color(choice_ink(in_col))
                                 .wrapping(Wrapping::None),
                         )
                         .center_y(Length::Fill),
@@ -1026,7 +1020,7 @@ pub(crate) fn view_overview_modal<'a>(
         }
         right_meta = right_meta
             .push(space::vertical().height(6))
-            .push(text("COLLECTIONS").size(10).color(text_muted()))
+            .push(caption("Collections", 10.0))
             .push(col_rows);
     }
 
@@ -1037,15 +1031,11 @@ pub(crate) fn view_overview_modal<'a>(
     if let Some(lic) = &drawer.license_text {
         body = body.push(section_divider()).push(
             column![
-                text("LICENSE FILE").size(11).color(text_muted()),
+                caption("License file", 11.0),
                 container(text(lic).size(11).color(text_muted()))
                     .padding(14)
                     .width(Length::Fill)
-                    .style(|_| container::Style {
-                        background: Some(Background::Color(bg_base())),
-                        border: hairline_border(hairline()),
-                        ..Default::default()
-                    }),
+                    .style(|_| tile_style(bg_base(), hairline())),
             ]
             .spacing(8),
         );
@@ -1125,11 +1115,7 @@ fn view_named_instances(drawer: &DrawerState) -> Option<Element<'_, Message>> {
     }
     let chips = instances.iter().enumerate().map(|(idx, instance)| {
         let is_current = current == Some(idx);
-        let color = if is_current {
-            on_accent()
-        } else {
-            text_muted()
-        };
+        let color = choice_ink(is_current);
         label_btn(&instance.name, 11.0, color, 26.0)
             .padding([0, 10])
             .on_press(Message::SelectNamedInstance(idx))
@@ -1153,7 +1139,7 @@ fn view_glyph_browser<'a>(
         .enumerate()
         .map(|(idx, group)| {
             let is_active = idx == drawer.selected_charset_idx;
-            let color = if is_active { on_accent() } else { text_muted() };
+            let color = choice_ink(is_active);
             label_btn(&group.label, 11.0, color, 26.0)
                 .padding([0, 10])
                 .on_press(Message::SelectCharsetGroup(idx))
@@ -1195,7 +1181,7 @@ fn view_glyph_browser<'a>(
                     let ink = canvas.accent;
                     button::Style {
                         background: is_used.then(|| Background::Color(ink.scale_alpha(0.12))),
-                        border: hairline_border(if is_used { ink } else { canvas.hairline }),
+                        border: control_border(if is_used { ink } else { canvas.hairline }),
                         ..Default::default()
                     }
                 }),
@@ -1261,16 +1247,12 @@ fn view_glyph_browser<'a>(
     }
 
     column![
-        text("CHARACTER SET & GLYPHS").size(11).color(text_muted()),
+        caption("Character set & glyphs", 11.0),
         row(tabs).spacing(6).wrap().vertical_spacing(6),
         container(column(rows).spacing(4))
             .width(Length::Fill)
             .padding(12)
-            .style(move |_| container::Style {
-                background: Some(Background::Color(canvas.bg_base)),
-                border: hairline_border(hairline()),
-                ..Default::default()
-            }),
+            .style(move |_| tile_style(canvas.bg_base, hairline())),
         footer,
     ]
     .spacing(12)
@@ -1292,12 +1274,7 @@ fn meta_kv<'a>(label: &'static str, value: &'a str) -> Element<'a, Message> {
 }
 
 fn meta_label<'a>(label: &'static str) -> Element<'a, Message> {
-    text(label)
-        .size(10)
-        .color(text_muted())
-        .wrapping(Wrapping::None)
-        .width(78)
-        .into()
+    caption(label, 10.0).width(78).into()
 }
 
 const LICENSES: [LicenseKind; 9] = [
@@ -1372,22 +1349,22 @@ fn view_details_editor(editor: &DetailsEditor) -> Element<'_, Message> {
     .spacing(6);
     let fields = column![
         field(
-            "DESIGNER",
+            "Designer",
             "Who drew it",
             &editor.designer,
             DetailsField::Designer
         ),
         field(
-            "FOUNDRY",
+            "Foundry",
             "Who publishes it",
             &editor.foundry,
             DetailsField::Foundry
         ),
-        row![meta_label("LICENSE"), license]
+        row![meta_label("License"), license]
             .spacing(8)
             .align_y(Alignment::Center),
         field(
-            "SOURCE URL",
+            "Source URL",
             "https://…",
             &editor.source_url,
             DetailsField::SourceUrl
@@ -1395,13 +1372,13 @@ fn view_details_editor(editor: &DetailsEditor) -> Element<'_, Message> {
     ]
     .spacing(6)
     .width(Length::Fill);
-    let notes = column![text("NOTES").size(10).color(text_muted()), notes, buttons]
+    let notes = column![caption("Notes", 10.0), notes, buttons]
         .spacing(6)
         .width(Length::Fill);
     container(row![fields, notes].spacing(20))
         .padding(14)
         .style(|_| container::Style {
-            border: hairline_border(hairline()),
+            border: control_border(hairline()),
             ..Default::default()
         })
         .into()

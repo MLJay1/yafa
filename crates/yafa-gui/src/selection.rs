@@ -602,7 +602,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
                 .spacing(8),
         )
         .padding(10)
-        .style(|_| floating_style(accent())),
+        .style(|_| floating_style(Some(accent()))),
     ))
 }
 

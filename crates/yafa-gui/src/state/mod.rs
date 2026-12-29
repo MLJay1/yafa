@@ -61,6 +61,8 @@ pub(crate) const MAX_INSTALL_LIST_HEIGHT: f32 = 124.0;
 pub const MAX_COMPARE_FONTS: usize = 3;
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 232.0;
+/// Beside font cards that don't reach to the edges, in line with what is above them.
+pub(crate) const GRID_MARGIN: f32 = 16.0;
 
 /// The parts of a font card from top to bottom, in pixels. Card height and layout both use them.
 pub(crate) const CARD_PADDING: f32 = 14.0;

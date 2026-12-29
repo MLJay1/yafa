@@ -45,10 +45,10 @@ impl ShortcutGroup {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Navigation => "NAVIGATION",
-            Self::Selection => "SELECTION & GRID",
-            Self::Tools => "VIEWS & TOOLS",
-            Self::Editing => "EDITING",
+            Self::Navigation => "Navigation",
+            Self::Selection => "Selection & grid",
+            Self::Tools => "Views & tools",
+            Self::Editing => "Editing",
         }
     }
 }

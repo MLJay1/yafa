@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use iced::widget::text_editor;
 use iced::{Point, keyboard, window};
 use yafa_core::{
-    AppIcon, AppTheme, Appearance, CollisionPolicy, ExportReport, FamilyDetails, FormatPreference,
-    GridLayout, LicenseKind, NerdFontVariant, PreviewAlignment, StartView, ViewLayouts,
-    WindowGeometry,
+    AppIcon, AppPalette, Appearance, CollisionPolicy, Design, ExportReport, FamilyDetails,
+    FormatPreference, GridLayout, LicenseKind, NerdFontVariant, PreviewAlignment, StartView,
+    ViewLayouts, WindowGeometry,
 };
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
@@ -76,11 +76,12 @@ pub enum Message {
     FontSizeChanged(f32),
     ToggleCanvasTheme,
     ToggleColorPanel,
-    /// Text and background of all previews, or `None` for the colors of the theme.
+    /// Text and background of all previews, or `None` for the colors of the palette.
     ChoosePreviewColors(Option<([u8; 4], [u8; 4])>),
     PreviewColorTyped(PreviewInk, String),
     PreviewColorEntered(PreviewInk),
-    SetTheme(AppTheme),
+    SetDesign(Design),
+    SetPalette(AppPalette),
     SetContrast(u8),
     SetIcon(AppIcon),
     SetSortOrder(SortOrder),
