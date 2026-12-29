@@ -1,5 +1,6 @@
 /target
 /dist
+/.local
 **/*.rs.bk
 .DS_Store
 Thumbs.db
