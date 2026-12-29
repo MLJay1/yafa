@@ -720,6 +720,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
+            is_removable: false,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -735,6 +736,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 700,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
+            is_removable: false,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -750,6 +752,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            is_removable: false,
             scripts: Default::default(),
         },
     ];
@@ -1691,6 +1694,7 @@ fn a_system_font_is_copied_once_with_all_its_files() {
         weight: 400,
         style: FontStyle::Normal,
         origin: SystemFontOrigin::UserInstalled,
+        is_removable: false,
         scripts: Default::default(),
     };
     let fonts = vec![

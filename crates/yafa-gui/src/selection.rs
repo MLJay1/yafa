@@ -42,6 +42,8 @@ pub enum BatchAction {
     Compare,
     Export,
     Uninstall,
+    /// System fonts that were installed without yafa.
+    MoveToLibrary,
 }
 
 impl BatchAction {
@@ -58,6 +60,11 @@ pub enum ConfirmAction {
     Uninstall(Vec<(String, String)>),
     /// Slugs and names of active fonts.
     Deactivate(Vec<(String, String)>),
+    /// Slugs and names of system fonts, and how many others were selected with them.
+    MoveToLibrary {
+        fonts: Vec<(String, String)>,
+        staying: usize,
+    },
     /// Slugs, names and where to get them.
     Install(Vec<(String, String, FontSourceOffer)>),
     /// Other files for an installed font.
@@ -74,6 +81,7 @@ pub enum ConfirmAction {
 pub(crate) struct SelectionSummary {
     pub total: usize,
     pub installable: usize,
+    pub movable: usize,
     pub active: usize,
     pub inactive: usize,
     pub favorites: usize,
@@ -84,6 +92,15 @@ pub(crate) fn name_or_count(names: &[&str]) -> String {
     match names {
         [name] => name.to_string(),
         _ => plural(names.len(), "font"),
+    }
+}
+
+/// "Move to My Library" or "Move 3 to My Library" if not all fonts are meant.
+pub(crate) fn with_count(verb: &str, rest: &str, count: usize, total: usize) -> String {
+    if count == total {
+        format!("{verb}{rest}")
+    } else {
+        format!("{verb} {count}{rest}")
     }
 }
 
@@ -133,6 +150,10 @@ impl AppState {
                 .is_some_and(InstallJob::is_running)
     }
 
+    pub(crate) fn is_movable(&self, card: &FontCardItem) -> bool {
+        card.is_movable && !self.copying_system_fonts.contains(&card.slug)
+    }
+
     pub(crate) fn selection_summary(&self) -> SelectionSummary {
         self.selection_summary_cached
     }
@@ -149,6 +170,7 @@ impl AppState {
             }
             summary.total += 1;
             summary.favorites += usize::from(card.is_favorite);
+            summary.movable += usize::from(self.is_movable(card));
             if card.is_in_library() {
                 if card.local_status == LocalStatus::Active {
                     summary.active += 1;
@@ -397,6 +419,17 @@ impl AppState {
                     self.confirm = Some(ConfirmAction::Uninstall(families));
                 }
             }
+            BatchAction::MoveToLibrary => {
+                let fonts: Vec<_> = selected
+                    .iter()
+                    .filter(|card| self.is_movable(card))
+                    .map(|card| (card.slug.clone(), card.name.clone()))
+                    .collect();
+                if !fonts.is_empty() {
+                    let staying = selected.len() - fonts.len();
+                    self.confirm = Some(ConfirmAction::MoveToLibrary { fonts, staying });
+                }
+            }
         }
         effects
     }
@@ -439,19 +472,14 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
     let SelectionSummary {
         total,
         installable,
+        movable,
         active,
         inactive,
         favorites,
     } = state.selection_summary();
 
     // Says how many fonts an action is about if it isn't all of them.
-    let label = |verb: &str, count: usize| {
-        if count == total {
-            verb.to_string()
-        } else {
-            format!("{verb} {count}")
-        }
-    };
+    let label = |verb: &str, count: usize| with_count(verb, "", count, total);
     let action = |label: String, action: BatchAction, is_primary: bool| {
         let (hint, shortcut) = match &action {
             BatchAction::Activate => (
@@ -463,6 +491,9 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
                 (inactive == 0).then_some(ShortcutAction::ToggleActive),
             ),
             BatchAction::Install => ("Download them into your library", None),
+            BatchAction::MoveToLibrary => {
+                ("Let Yafa take care of them. Other apps keep them.", None)
+            }
             BatchAction::SetFavorite(true) => ("Add all of them to Favorites", None),
             BatchAction::SetFavorite(false) => ("Remove all of them from Favorites", None),
             BatchAction::Compare => ("See them side by side", None),
@@ -505,6 +536,10 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
     if installable > 0 {
         let install = action(label("Install", installable), BatchAction::Install, true);
         bar = bar.push(install);
+    }
+    if movable > 0 {
+        let label = with_count("Move", " to My Library", movable, total);
+        bar = bar.push(action(label, BatchAction::MoveToLibrary, true));
     }
     if inactive > 0 {
         bar = bar.push(action(

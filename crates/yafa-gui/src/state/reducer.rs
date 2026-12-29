@@ -44,6 +44,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     | AppEffect::UninstallFamilies(_)
                     | AppEffect::ImportDroppedPaths(_)
                     | AppEffect::CopySystemFamily { .. }
+                    | AppEffect::MoveSystemFonts(_)
                     | AppEffect::SaveFamilyDetails { .. }
                     | AppEffect::FillMissingDetails(_)
                     | AppEffect::RediscoverDetails(_)
@@ -368,6 +369,9 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SystemFontCopied { slug, result } => {
             state.system_font_copied(&slug, result, &mut effects)
+        }
+        Message::SystemFontsMoved { slugs, result } => {
+            state.system_fonts_moved(&slugs, result, &mut effects)
         }
         Message::LibraryFilesChanged => state.library_files_changed(&mut effects),
         Message::ResolveCollision {

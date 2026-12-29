@@ -576,6 +576,13 @@ fn verified_copy<'a>(known_fonts: &'a KnownFonts, sha256: &str) -> Option<&'a Pa
         .map(PathBuf::as_path)
 }
 
+/// The identical copy of a font file in the library, if one really is on disk right now. Only
+/// then may the file be deleted.
+pub fn library_copy_of(file: &Path, known_fonts: &KnownFonts) -> Option<PathBuf> {
+    let sha256 = sha256_hex(&fs::read(file).ok()?);
+    verified_copy(known_fonts, &sha256).map(Path::to_path_buf)
+}
+
 /// Name of the family folder a library font is stored in.
 fn family_of(font_path: &Path) -> String {
     font_path

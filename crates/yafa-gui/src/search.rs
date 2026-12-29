@@ -349,6 +349,7 @@ mod tests {
             notes: None,
             source_view: NavView::BrowseOnline,
             system_origin: None,
+            is_movable: false,
             popularity_score: None,
             date_added: None,
             updated_at: 0,

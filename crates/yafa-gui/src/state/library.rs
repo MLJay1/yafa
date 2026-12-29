@@ -1,7 +1,7 @@
 //! Everything that changes which fonts there are: installs, imports, uninstalls, online catalogs
 //! and the library folder itself.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use yafa_core::{
@@ -15,7 +15,7 @@ use super::{
 };
 use crate::edits::UndoStep;
 use crate::installs::{InstallEnd, InstallJob, InstallStatus, plural};
-use crate::library::{Rebuild, UninstallReport};
+use crate::library::{MoveReport, Rebuild, SystemFamily, UninstallReport};
 use crate::selection::{ConfirmAction, active_label, name_or_count};
 use crate::watcher::is_managed_drop_source;
 
@@ -439,6 +439,9 @@ impl AppState {
                 effects.push(AppEffect::UninstallFamilies(slugs));
             }
             Some(ConfirmAction::Deactivate(fonts)) => self.deactivate(&fonts, effects),
+            Some(ConfirmAction::MoveToLibrary { fonts, .. }) => {
+                self.move_system_fonts(fonts, effects);
+            }
             Some(ConfirmAction::Install(fonts)) => {
                 for (slug, name, offer) in fonts {
                     effects.extend(self.start_install(slug, name, offer, None));
@@ -520,6 +523,55 @@ impl AppState {
         self.copying_system_fonts.remove(slug);
         match result {
             Ok(snapshot) => self.library_reloaded(snapshot, effects),
+            Err(problem) => self.notify(ToastNotice::warning(problem)),
+        }
+    }
+
+    fn move_system_fonts(&mut self, fonts: Vec<(String, String)>, effects: &mut Vec<AppEffect>) {
+        let mut files: HashMap<String, BTreeSet<PathBuf>> = HashMap::new();
+        for entry in self.system_fonts.iter().filter(|font| font.is_removable) {
+            files
+                .entry(slugify_family(&entry.family_name))
+                .or_default()
+                .insert(entry.path.clone());
+        }
+        let families: Vec<SystemFamily> = fonts
+            .into_iter()
+            .filter_map(|(slug, name)| {
+                let files = files.remove(&slug)?.into_iter().collect();
+                Some(SystemFamily { slug, name, files })
+            })
+            .collect();
+        if families.is_empty() {
+            return;
+        }
+        let slugs = families.iter().map(|family| family.slug.clone());
+        self.copying_system_fonts.extend(slugs);
+        self.refresh_selection_summary();
+        let names: Vec<&str> = families.iter().map(|f| f.name.as_str()).collect();
+        self.status_banner = Some(format!("Moving {} to My Library…", name_or_count(&names)));
+        effects.push(AppEffect::MoveSystemFonts(families));
+    }
+
+    pub(super) fn system_fonts_moved(
+        &mut self,
+        slugs: &[String],
+        result: Result<(MoveReport, Box<LibrarySnapshot>), String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        for slug in slugs {
+            self.copying_system_fonts.remove(slug);
+        }
+        self.refresh_selection_summary();
+        match result {
+            Ok((report, snapshot)) => {
+                if !self.is_current_library(&snapshot) {
+                    return;
+                }
+                self.library_reloaded(snapshot, effects);
+                self.notify(report.toast());
+                effects.push(AppEffect::ScanSystemFonts);
+            }
             Err(problem) => self.notify(ToastNotice::warning(problem)),
         }
     }

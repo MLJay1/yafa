@@ -37,9 +37,10 @@ use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
     LoadOptions, Rebuild, UpdateCheck, copy_system_family, describe_problem, fill_missing_details,
-    import_dropped_paths, load_library, read_library, read_versions, rebuild_family,
-    recover_library, rediscover_details, resolve_collisions, save_edits, save_family_details,
-    save_update_checks, set_family_source, set_family_version, uninstall_families,
+    import_dropped_paths, load_library, move_system_fonts, read_library, read_versions,
+    rebuild_family, recover_library, rediscover_details, resolve_collisions, save_edits,
+    save_family_details, save_update_checks, set_family_source, set_family_version,
+    uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
@@ -287,7 +288,9 @@ impl YafaApp {
         }
         let is_own_change = matches!(
             &message,
-            Message::LibraryReloaded(_) | Message::FamiliesUninstalled(Ok(_))
+            Message::LibraryReloaded(_)
+                | Message::FamiliesUninstalled(Ok(_))
+                | Message::SystemFontsMoved { result: Ok(_), .. }
         );
         let is_state_saved = matches!(&message, Message::StateSaved { .. });
         let opened_window = match &message {
@@ -1112,6 +1115,25 @@ impl YafaApp {
                         .await
                         .and_then(|inner| inner);
                     Message::SystemFontCopied { slug, result }
+                })
+            }
+            AppEffect::MoveSystemFonts(families) => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let slugs = families.iter().map(|family| family.slug.clone()).collect();
+                    let result = library
+                        .run(move |access| {
+                            let os = PlatformFontManager::new().map_err(|e| e.to_string())?;
+                            let (report, snap) =
+                                move_system_fonts(paths, &os, &families, move_to_trash)?;
+                            Ok((report, Box::new(access.number(snap))))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    Message::SystemFontsMoved { slugs, result }
                 })
             }
             AppEffect::SaveFamilyDetails { slug, details } => {

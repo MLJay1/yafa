@@ -15,10 +15,10 @@ use yafa_core::{
 };
 use yafa_gui::{
     AppEffect, AppState, DetailsLookup, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView,
-    Rebuild, Recovery, SyncScope, apply_message, copy_system_family, fill_missing_details,
-    import_dropped_paths, load_library, read_library, read_versions, rebuild_family,
-    recover_library, rediscover_details, resolve_collision, save_edits, save_family_details,
-    save_update_checks, uninstall_families,
+    Rebuild, Recovery, SyncScope, SystemFamily, apply_message, copy_system_family,
+    fill_missing_details, import_dropped_paths, load_library, move_system_fonts, read_library,
+    read_versions, rebuild_family, recover_library, rediscover_details, resolve_collision,
+    save_edits, save_family_details, save_update_checks, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
@@ -29,8 +29,9 @@ use yafa_sources::{FontSourceOffer, InstalledVersion, ProviderKind, UpdateStatus
 #[path = "../../yafa-core/tests/common/mod.rs"]
 mod common;
 
+/// The active fonts, and the names of files it refuses to activate.
 #[derive(Default)]
-struct FakeOs(Mutex<BTreeSet<(String, String)>>);
+struct FakeOs(Mutex<BTreeSet<(String, String)>>, Mutex<BTreeSet<String>>);
 
 impl FakeOs {
     fn active(&self) -> Vec<String> {
@@ -47,6 +48,9 @@ impl OsFontManager for FakeOs {
     fn activate_fonts(&self, targets: &[ActivationTarget]) -> yafa_os::Result<ActivationReport> {
         let mut report = ActivationReport::default();
         for t in targets {
+            if self.1.lock().unwrap().contains(&t.filename) {
+                continue;
+            }
             let key = (t.family_slug.clone(), t.filename.clone());
             self.0.lock().unwrap().insert(key);
             report.activated.push(t.source_path.clone());
@@ -79,6 +83,13 @@ impl OsFontManager for FakeOs {
     }
     fn system_font_files(&self) -> yafa_os::Result<Vec<(PathBuf, SystemFontOrigin)>> {
         Ok(Vec::new())
+    }
+    fn remove_system_font(
+        &self,
+        path: &Path,
+        trash: &mut dyn FnMut(&Path) -> yafa_os::Result<()>,
+    ) -> yafa_os::Result<()> {
+        trash(path)
     }
     fn flush_os_cache(&self) -> yafa_os::Result<()> {
         Ok(())
@@ -674,6 +685,92 @@ fn a_system_font_is_copied_without_touching_or_activating_it() {
     let again = copy("other-name", "Other Name").unwrap_err();
     assert!(again.contains("already in your library"), "{again}");
     assert!(!lab.paths.family_dir("other-name").exists());
+}
+
+#[test]
+fn system_fonts_are_only_removed_once_their_copies_are_active() {
+    let lab = Lab::used();
+    let mut state = lab.saved_state();
+    state.set_family_active("jetbrains-mono", false);
+    state.save(&lab.paths.state_file).unwrap();
+    lab.os.1.lock().unwrap().insert("Refused.ttf".into());
+
+    let system = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let fixture = |name: &str| {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        fs::read(folder.join(name)).unwrap()
+    };
+    let font = |family: &str| {
+        build_test_font(&TestFontSpec {
+            family: family.into(),
+            ..Default::default()
+        })
+    };
+    let install = |slug: &str, files: &[(&str, Vec<u8>)]| SystemFamily {
+        slug: slug.into(),
+        name: slug.to_uppercase(),
+        files: files
+            .iter()
+            .map(|(name, bytes)| {
+                let path = system.path().join(name);
+                fs::write(&path, bytes).unwrap();
+                path
+            })
+            .collect(),
+    };
+    let source_sans = fixture("SourceSans3-Regular.otf");
+    let mono = fixture("JetBrainsMono-Regular.ttf");
+    let families = [
+        install("source-sans", &[("Source.otf", source_sans.clone())]),
+        // In the library already, but not active there.
+        install("jetbrains-mono", &[("Mono.ttf", mono.clone())]),
+        install(
+            "lato",
+            &[("Lato.ttf", [fixture("Lato-Regular.ttf"), vec![0]].concat())],
+        ),
+        install("damaged", &[("Damaged.ttf", b"not a font".to_vec())]),
+        install("refused", &[("Refused.ttf", font("Refused"))]),
+        install("locked", &[("Locked.ttf", font("Locked"))]),
+    ];
+    let trash = |path: &Path| {
+        let name = path.file_name().unwrap();
+        if name == "Locked.ttf" {
+            return Err(yafa_os::OsError::Config("in use".into()));
+        }
+        fs::rename(path, bin.path().join(name)).unwrap();
+        Ok(())
+    };
+    let (report, snap) = move_system_fonts(lab.paths.clone(), &lab.os, &families, trash).unwrap();
+
+    let names = |dir: &Path| -> BTreeSet<String> {
+        let files = fs::read_dir(dir).unwrap();
+        files
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    assert_eq!(names(bin.path()), set(&["Mono.ttf", "Source.otf"]));
+    let kept: BTreeSet<String> = set(&["Damaged.ttf", "Lato.ttf", "Locked.ttf", "Refused.ttf"]);
+    assert_eq!(names(system.path()), kept);
+    assert_eq!(report.moved, set(&["JETBRAINS-MONO", "SOURCE-SANS"]));
+    let reported: BTreeSet<String> = report.kept.iter().map(|(file, _)| file.clone()).collect();
+    assert_eq!(reported, kept);
+    assert_eq!(snap.issues.len(), kept.len(), "{:?}", snap.issues);
+
+    // Nothing is missing, neither in the library nor in other apps.
+    let in_library = |slug: &str| {
+        let files = fs::read_dir(lab.paths.family_dir(slug)).unwrap();
+        files
+            .map(|file| fs::read(file.unwrap().path()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert!(in_library("source-sans").contains(&source_sans));
+    assert!(in_library("jetbrains-mono").contains(&mono));
+    assert_eq!(
+        lab.os.active(),
+        ["jetbrains-mono", "lato", "locked", "source-sans"]
+    );
 }
 
 #[test]

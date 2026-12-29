@@ -703,6 +703,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            is_removable: true,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -718,6 +719,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            is_removable: true,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -733,6 +735,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
+            is_removable: true,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -748,6 +751,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
+            is_removable: false,
             scripts: Default::default(),
         },
     ];
@@ -1731,7 +1735,8 @@ async fn the_filter_panel_is_used_with_the_mouse() {
 #[ignore = "opt-in headless UI snapshot generator"]
 async fn snapshots_of_the_themes() {
     let mut lab = Lab::new(build_online_state()).await;
-    for (n, theme) in (62..).zip(AppPalette::ALL) {
+    // The numbers from 68 on were already taken when the last six were added.
+    for (n, theme) in (62..68).chain(145..).zip(AppPalette::ALL) {
         lab.show(build_state_with_filters());
         lab.send(Message::SetPalette(theme));
         lab.send(Message::ToggleFilterPanel);
@@ -2204,6 +2209,16 @@ async fn snapshots_of_the_context_menu() {
     lab.send(Message::SelectView(NavView::System));
     lab.right_click(THIRD_NAME.0, THIRD_NAME.1 + 30.0);
     lab.capture("99_context_menu_system.png");
+    lab.send(Message::CloseContextMenu);
+    lab.send(Message::SetPalette(AppPalette::Lavender));
+    lab.send(Message::SelectAllCards);
+    lab.right_click(THIRD_NAME.0, THIRD_NAME.1 + 30.0);
+    lab.capture("151_context_menu_move_to_library.png");
+    lab.send(Message::MenuChosen(Box::new(Message::Batch(
+        BatchAction::MoveToLibrary,
+    ))));
+    lab.capture("152_move_to_library_confirm.png");
+    lab.send(Message::CancelConfirm);
 
     // More collections than fit.
     let mut state = build_state_with_collections();

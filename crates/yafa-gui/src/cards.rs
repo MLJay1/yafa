@@ -113,6 +113,7 @@ impl AppState {
             alternative_sources: alts,
             source_view: NavView::BrowseOnline,
             system_origin: None,
+            is_movable: false,
             popularity_score: fam.popularity_score,
             date_added: fam.date_added.clone(),
             updated_at: 0,
@@ -162,6 +163,7 @@ impl AppState {
             notes: fam.notes.clone(),
             source_view,
             system_origin: None,
+            is_movable: false,
             popularity_score: popularity.get(fam.slug.as_str()).copied(),
             // Here it matters when the font came into the library, not when it was published.
             date_added: None,
@@ -245,6 +247,7 @@ impl AppState {
                     notes: None,
                     source_view: NavView::System,
                     system_origin: Some(origin),
+                    is_movable: entries.iter().any(|e| e.is_removable),
                     popularity_score: None,
                     date_added: None,
                     updated_at: 0,

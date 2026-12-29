@@ -24,7 +24,10 @@ use super::{
 use crate::copy::CopyKind;
 use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
-use crate::library::{DetailsLookup, Rebuild, Recovery, Rediscovery, UninstallReport, UpdateCheck};
+use crate::library::{
+    DetailsLookup, MoveReport, Rebuild, Recovery, Rediscovery, SystemFamily, UninstallReport,
+    UpdateCheck,
+};
 use crate::selection::BatchAction;
 use crate::shortcuts::{KeyCombo, KeyPress, ShortcutAction};
 
@@ -175,6 +178,10 @@ pub enum Message {
     SystemFontCopied {
         slug: String,
         result: Result<Box<LibrarySnapshot>, String>,
+    },
+    SystemFontsMoved {
+        slugs: Vec<String>,
+        result: Result<(MoveReport, Box<LibrarySnapshot>), String>,
     },
     /// All files dropped together have arrived.
     ImportDropped,
@@ -604,6 +611,7 @@ pub enum AppEffect {
         name: String,
         files: Vec<PathBuf>,
     },
+    MoveSystemFonts(Vec<SystemFamily>),
     SaveFamilyDetails {
         slug: String,
         details: FamilyDetails,

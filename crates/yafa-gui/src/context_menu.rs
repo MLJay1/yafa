@@ -12,7 +12,7 @@ use iced::{
 use yafa_sources::LocalStatus;
 
 use crate::installs::InstallJob;
-use crate::selection::{BatchAction, SelectionSummary};
+use crate::selection::{BatchAction, SelectionSummary, with_count};
 use crate::state::{AppState, FontCardItem, MAX_COMPARE_FONTS, Message, NavView};
 use crate::theme::{
     danger_red, floating_style, hairline, menu_entry_style, text_muted, text_primary,
@@ -126,6 +126,12 @@ impl AppState {
                 let copy = Message::CopySystemFontToLibrary(slug());
                 action("Copy to My Library", copy)
             });
+            if self.is_movable(card) {
+                entries.push(action(
+                    "Move to My Library…",
+                    Message::Batch(BatchAction::MoveToLibrary),
+                ));
+            }
         } else if self
             .install_job(&card.slug)
             .is_some_and(InstallJob::is_running)
@@ -174,23 +180,22 @@ impl AppState {
         let SelectionSummary {
             total,
             installable,
+            movable,
             active,
             inactive,
             favorites,
         } = self.selection_summary();
         let action = |label: String, action| MenuEntry::Action(label, Message::Batch(action));
         // Says how many fonts an action is about if it isn't all of them.
-        let label = |verb: &str, count: usize| {
-            if count == total {
-                verb.to_string()
-            } else {
-                format!("{verb} {count}")
-            }
-        };
+        let label = |verb: &str, count: usize| with_count(verb, "", count, total);
 
         let mut entries = vec![MenuEntry::Title(format!("{total} Fonts Selected"))];
         if installable > 0 {
             entries.push(action(label("Install", installable), BatchAction::Install));
+        }
+        if movable > 0 {
+            let label = format!("{}…", with_count("Move", " to My Library", movable, total));
+            entries.push(action(label, BatchAction::MoveToLibrary));
         }
         if inactive > 0 {
             entries.push(action(label("Activate", inactive), BatchAction::Activate));

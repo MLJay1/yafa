@@ -36,11 +36,12 @@
 - Activate fonts only while you need them, one at a time or a whole collection at once. No administrator rights needed.
 - Sort fonts into collections, and add favorites, tags and notes. Export a collection as a `.zip`.
 - Import `.ttf`, `.otf` and `.zip` files with a dialog, by drag and drop, or by putting them into the inbox folder. `.woff2` files can be converted during import.
+- Move fonts you installed without Yafa into the library. They stay available to your other apps, and the old files go to the Recycle Bin.
 - See when a source has a new version of an installed font, and update it with one click. Your notes, tags and collections stay.
 - Undo activations and changes to collections with `Ctrl+Z`.
 
 **Make it yours**
-- Three themes for the shapes (Editorial, Standard, and Fluent like Windows 11), each with any of six color palettes. Also a contrast slider and a choice of icons for the window.
+- Three themes for the shapes (Editorial, Standard, and Fluent like Windows 11), each with any of twelve color palettes. Also a contrast slider and a choice of icons for the window.
 - Choose the view Yafa starts with, and change almost any keyboard shortcut.
 
 | Overview of a font | Heading and body text as a pair |

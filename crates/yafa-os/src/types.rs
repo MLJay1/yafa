@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use yafa_core::{AxisInfo, FontFormat, FontStyle};
 
-use crate::error::Result;
+use crate::error::{OsError, Result};
 use crate::sync::files_match;
 use crate::system_fonts::scan_system_fonts;
 
@@ -111,6 +111,8 @@ pub struct SystemFontEntry {
     pub weight: u16,
     pub style: FontStyle,
     pub origin: SystemFontOrigin,
+    /// See [`OsFontManager::can_remove_system_font`].
+    pub is_removable: bool,
     /// Ids of the writing systems it has letters for.
     pub scripts: BTreeSet<String>,
 }
@@ -143,6 +145,30 @@ pub trait OsFontManager: Send + Sync {
         scan_system_fonts(self, None)
     }
 
+    /// Whether a system font was installed for this user only. Everything else belongs to the
+    /// system or to other programs, and needs administrator rights.
+    fn can_remove_system_font(&self, _path: &Path) -> bool {
+        false
+    }
+
+    /// Takes a system font away from all apps and hands its file to `trash`. If that fails, the
+    /// font is available again as before.
+    /// Call [`Self::flush_os_cache`] after the last change.
+    fn remove_system_font(
+        &self,
+        path: &Path,
+        _trash: &mut dyn FnMut(&Path) -> Result<()>,
+    ) -> Result<()> {
+        Err(not_removable(path))
+    }
+
     /// Notifies the OS font subsystem of changes (`WM_FONTCHANGE` on Windows, `fc-cache` on Linux).
     fn flush_os_cache(&self) -> Result<()>;
+}
+
+pub(crate) fn not_removable(path: &Path) -> OsError {
+    OsError::Config(format!(
+        "{} was not installed for this user alone",
+        path.display()
+    ))
 }

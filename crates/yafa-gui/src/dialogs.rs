@@ -9,6 +9,7 @@ use iced::{Alignment, Background, Border, Element, Length};
 use yafa_core::{CollisionPolicy, FormatPreference};
 
 use crate::design::shape;
+use crate::installs::plural;
 use crate::library::Rebuild;
 use crate::selection::ConfirmAction;
 use crate::shortcuts::ShortcutAction;
@@ -455,6 +456,9 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
         ConfirmAction::Uninstall(fonts) | ConfirmAction::Deactivate(fonts) => {
             fonts.iter().map(|(_, name)| name.as_str()).collect()
         }
+        ConfirmAction::MoveToLibrary { fonts, .. } => {
+            fonts.iter().map(|(_, name)| name.as_str()).collect()
+        }
         ConfirmAction::Install(fonts) => fonts.iter().map(|(_, name, _)| name.as_str()).collect(),
         ConfirmAction::Rebuild { name, .. } => vec![name],
     };
@@ -485,6 +489,30 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             "Deactivate",
             hairline_hover(),
         ),
+        ConfirmAction::MoveToLibrary { staying, .. } => {
+            let mut detail = "Yafa copies the files into your library and activates them, so \
+                              your other apps keep these fonts. The old files then go to the \
+                              Recycle Bin."
+                .to_string();
+            if *staying > 0 {
+                let others = plural(*staying, "other selected font");
+                let (verb, them) = if *staying == 1 {
+                    ("stays", "it")
+                } else {
+                    ("stay", "them")
+                };
+                detail.push_str(&format!(
+                    "\n\n{others} {verb} as before, because Windows or another program \
+                     installed {them} for everyone on this computer."
+                ));
+            }
+            (
+                format!("Move {what} to My Library?"),
+                detail,
+                "Move",
+                hairline_hover(),
+            )
+        }
         ConfirmAction::Install(_) => (
             format!("Install {what}?"),
             "They are downloaded one after another. You can go on working and cancel at any time."

@@ -47,6 +47,7 @@ pub fn scan_system_fonts<O: OsFontManager + ?Sized>(
                 faces
             }
         };
+        let is_removable = os.can_remove_system_font(&path);
         fonts.extend(faces.into_iter().map(|face| SystemFontEntry {
             family_name: face.family_name,
             subfamily_name: face.subfamily_name,
@@ -60,6 +61,7 @@ pub fn scan_system_fonts<O: OsFontManager + ?Sized>(
             weight: face.weight,
             style: face.style,
             origin,
+            is_removable,
             scripts: face.scripts,
         }));
     }

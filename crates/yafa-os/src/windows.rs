@@ -36,7 +36,7 @@ use crate::font_files::{files_in, is_font_file, list_managed};
 use crate::sync::{files_match, remove_dir_if_empty};
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, SystemFontOrigin,
+    OsFontManager, SystemFontOrigin, not_removable,
 };
 use crate::win_path::{self, to_wide_null};
 
@@ -351,6 +351,72 @@ impl OsFontManager for WindowsFontManager {
                 (path, origin)
             })
             .collect())
+    }
+
+    /// Only what lies directly in the font folder of the user, where Windows puts the fonts that
+    /// are not installed for all users. Subfolders belong to other font managers.
+    fn can_remove_system_font(&self, path: &Path) -> bool {
+        let folder = path.parent().map(win_path::key);
+        folder.is_some() && folder == self.yafa_fonts_dir.parent().map(win_path::key)
+    }
+
+    fn remove_system_font(
+        &self,
+        path: &Path,
+        trash: &mut dyn FnMut(&Path) -> Result<()>,
+    ) -> Result<()> {
+        // Every program that loaded the font as well has to let go of it once.
+        const MAX_LOADED: usize = 32;
+
+        if !self.can_remove_system_font(path) {
+            return Err(not_removable(path));
+        }
+        let access = KEY_READ | KEY_WRITE;
+        let reg_key = open_reg_key(HKEY_CURRENT_USER, &self.registry_subkey, access)?;
+        let _guard = reg_key.map(RegKeyGuard);
+        let mut entries = Vec::new();
+        if let Some(hkey) = reg_key {
+            entries = enum_reg_string_values(hkey)?;
+            let key = win_path::key(path);
+            entries.retain(|(_, value)| win_path::key(Path::new(value)) == key);
+        }
+
+        let unregister = || {
+            for (name, _) in &entries {
+                let wide_name = to_wide_null(name);
+                let status =
+                    unsafe { RegDeleteValueW(reg_key.unwrap_or_default(), wide_name.as_ptr()) };
+                if !matches!(status, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND) {
+                    return Err(OsError::Win32 {
+                        operation: "RegDeleteValueW",
+                        code: status,
+                    });
+                }
+            }
+            Ok(())
+        };
+        let wide_path = to_wide_null(path);
+        let mut was_loaded = false;
+        let result = unregister().and_then(|()| {
+            for _ in 0..MAX_LOADED {
+                if unsafe { RemoveFontResourceW(wide_path.as_ptr()) } == 0 {
+                    break;
+                }
+                was_loaded = true;
+            }
+            trash(path)
+        });
+        if result.is_err() {
+            if let Some(hkey) = reg_key {
+                for (name, value) in &entries {
+                    let _ = set_reg_sz(hkey, name, value);
+                }
+            }
+            if was_loaded {
+                unsafe { AddFontResourceW(wide_path.as_ptr()) };
+            }
+        }
+        result
     }
 
     fn flush_os_cache(&self) -> Result<()> {

@@ -30,7 +30,7 @@ pub use error::{Result, YafaError};
 pub use export::{ExportReport, export_collection_zip, export_families_zip};
 pub use ingest::{
     CollisionPolicy, FamilyCollision, IngestNotice, IngestOptions, IngestReport, InstallFamily,
-    KnownFonts, ingest_path, ingest_with_options,
+    KnownFonts, ingest_path, ingest_with_options, library_copy_of,
 };
 pub use license::is_license_page;
 pub use metadata::{parse_font_bytes, parse_font_file};

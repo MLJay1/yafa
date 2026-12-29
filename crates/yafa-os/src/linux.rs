@@ -11,7 +11,7 @@ use crate::font_files::{files_in, is_font_file, list_managed};
 use crate::sync::remove_dir_if_empty;
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, SystemFontOrigin,
+    OsFontManager, SystemFontOrigin, not_removable,
 };
 
 /// Linux font activation manager using symlinks under `~/.local/share/fonts/yafa/`
@@ -143,6 +143,34 @@ impl OsFontManager for LinuxFontManager {
                 (path, origin)
             })
             .collect())
+    }
+
+    /// Fonts in the folders of the user. A linked folder, such as one managed by Nix, only looks
+    /// as if it was there.
+    fn can_remove_system_font(&self, path: &Path) -> bool {
+        let Some(folder) = path.parent().and_then(|dir| dir.canonicalize().ok()) else {
+            return false;
+        };
+        let data_fonts = self.yafa_fonts_dir.parent().map(Path::to_path_buf);
+        let home_fonts = BaseDirs::new().map(|base| base.home_dir().join(".fonts"));
+        !path.starts_with(&self.yafa_fonts_dir)
+            && [data_fonts, home_fonts]
+                .into_iter()
+                .flatten()
+                .filter_map(|dir| dir.canonicalize().ok())
+                .any(|dir| folder.starts_with(dir))
+    }
+
+    /// Being in the folder is all it takes to be available.
+    fn remove_system_font(
+        &self,
+        path: &Path,
+        trash: &mut dyn FnMut(&Path) -> Result<()>,
+    ) -> Result<()> {
+        if !self.can_remove_system_font(path) {
+            return Err(not_removable(path));
+        }
+        trash(path)
     }
 
     fn flush_os_cache(&self) -> Result<()> {

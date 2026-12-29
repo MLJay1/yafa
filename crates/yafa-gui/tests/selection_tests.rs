@@ -603,21 +603,7 @@ fn the_menu_fits_the_font_it_is_about() {
     assert_eq!(right_click(&mut state, "a")[1], "Activate");
 
     // System fonts can be copied, unless they are in the library.
-    let entry = |name: &str| SystemFontEntry {
-        family_name: name.into(),
-        subfamily_name: "Regular".into(),
-        designer: None,
-        foundry: None,
-        format: FontFormat::Ttf,
-        path: format!("C:/Fonts/{name}.ttf").into(),
-        face_index: 0,
-        is_variable: false,
-        axes: Vec::new(),
-        weight: 400,
-        style: FontStyle::Normal,
-        origin: SystemFontOrigin::UserInstalled,
-        scripts: Default::default(),
-    };
+    let entry = |name: &str| system_font(name, &format!("C:/Fonts/{name}.ttf"), false);
     let fonts = vec![entry("A"), entry("Other")];
     apply_message(&mut state, Message::SystemFontsScanned(fonts));
     apply_message(&mut state, Message::SelectView(NavView::System));
@@ -636,6 +622,48 @@ fn the_menu_fits_the_font_it_is_about() {
         effects,
         [AppEffect::RevealFolder("C:/Fonts/Other.ttf".into())]
     );
+}
+
+fn system_font(name: &str, path: &str, is_removable: bool) -> SystemFontEntry {
+    SystemFontEntry {
+        family_name: name.into(),
+        subfamily_name: "Regular".into(),
+        designer: None,
+        foundry: None,
+        format: FontFormat::Ttf,
+        path: path.into(),
+        face_index: 0,
+        is_variable: false,
+        axes: Vec::new(),
+        weight: 400,
+        style: FontStyle::Normal,
+        origin: SystemFontOrigin::UserInstalled,
+        is_removable,
+        scripts: Default::default(),
+    }
+}
+
+#[test]
+fn only_files_of_the_user_are_moved_to_the_library() {
+    let mut state = workspace();
+    let fonts = vec![
+        system_font("Mine", "C:/Users/me/Mine.ttf", true),
+        system_font("Mine", "C:/Windows/Fonts/Mine.ttf", false),
+        system_font("Theirs", "C:/Windows/Fonts/Theirs.ttf", false),
+    ];
+    apply_message(&mut state, Message::SystemFontsScanned(fonts));
+    apply_message(&mut state, Message::SelectView(NavView::System));
+    assert!(!right_click(&mut state, "theirs").contains(&"Move to My Library…".to_string()));
+    apply_message(&mut state, Message::SelectAllCards);
+    right_click(&mut state, "theirs");
+    choose(&mut state, "Move 1 to My Library…");
+    let effects = apply_message(&mut state, Message::AcceptConfirm);
+    let [AppEffect::MoveSystemFonts(families)] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(families.len(), 1);
+    assert_eq!(families[0].slug, "mine");
+    assert_eq!(families[0].files, [PathBuf::from("C:/Users/me/Mine.ttf")]);
 }
 
 #[test]

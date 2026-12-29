@@ -481,6 +481,8 @@ pub struct FontCardItem {
     pub id: String,
     pub slug: String,
     pub name: String,
+    /// A system font that can be moved to the library.
+    pub is_movable: bool,
     pub designer: Option<String>,
     pub foundry: Option<String>,
     pub license: LicenseKind,

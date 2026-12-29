@@ -11,7 +11,7 @@ use yafa_core::{
     FontBuild, FontStyle, FontUpdate, FormatPreference, IndexedFontFile, IngestOptions,
     IngestReport, InstallFamily, LibraryIssue, LibraryProblem, LicenseKind, ReconcileOptions,
     ReconcileReport, YafaPaths, YafaState, ingest_and_settle_source_with_woff2,
-    ingest_with_options, latest_state_backup, open_library_state, parse_font_file,
+    ingest_with_options, latest_state_backup, library_copy_of, open_library_state, parse_font_file,
     reconcile_library, record_state_backup, replace_library_state,
 };
 use yafa_os::{OsFontManager, sync_active_fonts};
@@ -792,6 +792,180 @@ pub fn copy_system_family(
     let files = plural(copied, "font file");
     snap.notice = Some(format!("Copied '{name}' to My Library ({files})."));
     Ok(snap)
+}
+
+/// A font that was installed without yafa, and the files of it that can be taken over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemFamily {
+    pub slug: String,
+    pub name: String,
+    pub files: Vec<PathBuf>,
+}
+
+/// What became of the system fonts that were to be moved to the library.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MoveReport {
+    /// Names of the fonts of which at least one file was moved.
+    pub moved: BTreeSet<String>,
+    /// Files that are still where they were, and why.
+    pub kept: Vec<(String, String)>,
+}
+
+impl MoveReport {
+    pub fn toast(&self) -> ToastNotice {
+        let kept = plural(self.kept.len(), "file");
+        let what = match self.moved.first() {
+            Some(name) if self.moved.len() == 1 => format!("'{name}'"),
+            _ => plural(self.moved.len(), "font"),
+        };
+        if self.moved.is_empty() {
+            return ToastNotice::warning(match &self.kept[..] {
+                [] => "There was nothing left to move.".to_string(),
+                [(file, reason)] => format!("{file} was not moved. {reason}"),
+                _ => format!("Nothing was moved. The library notes say why {kept} stayed."),
+            });
+        }
+        let moved = format!("Moved {what} to My Library.");
+        if self.kept.is_empty() {
+            ToastNotice::info(format!("{moved} The old files are in the Recycle Bin."))
+        } else {
+            ToastNotice::warning(format!("{moved} The library notes say why {kept} stayed."))
+        }
+    }
+}
+
+/// Moves fonts that were installed without yafa to the library.
+///
+/// They stay available to other apps all the time: a file only goes to `trash` once its copy in
+/// the library is identical and active. Files for which that fails stay installed as they were.
+pub fn move_system_fonts(
+    paths: YafaPaths,
+    os: &dyn OsFontManager,
+    families: &[SystemFamily],
+    mut trash: impl FnMut(&Path) -> yafa_os::Result<()>,
+) -> Result<(MoveReport, LibrarySnapshot), String> {
+    let mut state =
+        open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+    let known_fonts = || {
+        let db = CacheDb::open(&paths.cache_db).map_err(|err| err.to_string())?;
+        db.known_font_paths(&paths.library)
+            .map_err(|err| err.to_string())
+    };
+    let mut known =
+        known_fonts().map_err(|err| format!("The font index could not be opened: {err}"))?;
+
+    // 1. Copy everything into the library.
+    let mut report = MoveReport::default();
+    let mut copied: Vec<(&str, &Path)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for family in families {
+        let options = IngestOptions {
+            policy: CollisionPolicy::KeepBoth,
+            source_label: Some("system"),
+            family: Some(InstallFamily {
+                slug: &family.slug,
+                name: &family.name,
+            }),
+            ..Default::default()
+        };
+        let builds = font_builds(&paths.family_dir(&family.slug));
+        for file in &family.files {
+            // A collection with several families is among the files of each. Others may have
+            // been removed since the fonts were listed.
+            if !seen.insert(file) || !file.exists() {
+                continue;
+            }
+            let mut copy = library_copy_of(file, &known);
+            if copy.is_none() {
+                if has_other_version(file, &builds) {
+                    let reason = "My Library has another version of this style. Uninstall one of \
+                                  the two to keep only the other.";
+                    report.kept.push((file_name(file), reason.to_string()));
+                    continue;
+                }
+                let failure = match ingest_with_options(file, &paths, &known, &options) {
+                    Ok(ingested) => {
+                        let failure = ingested.write_failure().map(str::to_string);
+                        known.extend(ingested.installed_hashes);
+                        failure
+                    }
+                    Err(err) => Some(err.to_string()),
+                };
+                copy = library_copy_of(file, &known);
+                if copy.is_none() {
+                    let reason = failure.unwrap_or_else(|| "Yafa can't use this file.".to_string());
+                    let reason = format!("Could not be copied: {reason}");
+                    report.kept.push((file_name(file), reason));
+                }
+            }
+            if let Some(copy) = copy {
+                let (slug, name) = place_in_library(&copy);
+                if state.active.contains_key(&slug) {
+                    state.set_file_active(&slug, &name, true);
+                } else {
+                    state.set_family_active(&slug, true);
+                }
+                copied.push((&family.name, file));
+            }
+        }
+    }
+
+    // 2. Activate the copies.
+    if !copied.is_empty() {
+        let saved = state.save(&paths.state_file);
+        saved
+            .map_err(|err| format!("Nothing was moved, because yafa.toml can't be saved: {err}"))?;
+    }
+    let mut snap = load_library(paths.clone(), Some(os), LoadOptions::again());
+
+    // 3. Only now the old files can go.
+    let known = known_fonts().unwrap_or_default();
+    let active: BTreeSet<(String, String)> = os
+        .list_active_managed()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|font| font.is_registered)
+        .map(|font| (font.family_slug, font.filename))
+        .collect();
+    for (name, file) in copied {
+        let is_replaced = library_copy_of(file, &known)
+            .is_some_and(|copy| active.contains(&place_in_library(&copy)));
+        let removed = if is_replaced {
+            os.remove_system_font(file, &mut trash).map_err(|err| {
+                format!("In My Library, but the old file could not be removed: {err}")
+            })
+        } else {
+            Err("The copy in My Library could not be activated.".to_string())
+        };
+        match removed {
+            Ok(()) => {
+                report.moved.insert(name.to_string());
+            }
+            Err(reason) => report.kept.push((file_name(file), reason)),
+        }
+    }
+    if !report.moved.is_empty() {
+        let _ = os.flush_os_cache();
+    }
+    let notes = report.kept.iter();
+    snap.issues
+        .extend(notes.map(|(file, reason)| LibraryIssue::warning(file, reason)));
+    Ok((report, snap))
+}
+
+/// Whether one of `builds` is the same style as the font in this file.
+fn has_other_version(file: &Path, builds: &[(PathBuf, FontBuild)]) -> bool {
+    let faces = parse_font_file(file).unwrap_or_default();
+    let [font] = &faces[..] else {
+        return false;
+    };
+    let build = FontBuild::of(font);
+    builds.iter().any(|(_, other)| other.is_same_style(&build))
+}
+
+/// The family folder and the name of a file in the library.
+fn place_in_library(file: &Path) -> (String, String) {
+    (file_name(file.parent().unwrap_or(file)), file_name(file))
 }
 
 /// Resolves a filename collision by re-ingesting `source` with the user's chosen `policy`.

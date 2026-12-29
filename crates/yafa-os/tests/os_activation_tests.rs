@@ -46,6 +46,64 @@ mod windows_tests {
         }
     }
 
+    #[test]
+    fn a_system_font_is_removed_completely_or_not_at_all() {
+        let reg = TestRegistryGuard::new();
+        let tmp = TempDir::new().unwrap();
+        let fonts = tmp.path().join("Fonts");
+        let family = format!("Yafa Removal Test {}", std::process::id());
+        let manager = WindowsFontManager::with_config(fonts.join("yafa"), &reg.fonts_subkey);
+
+        // Activated by another manager, whose folder is the font folder of the user here.
+        let source = tmp.path().join("Source.ttf");
+        fs::write(&source, build_valid_gdi_ttf(&family)).unwrap();
+        let installer =
+            WindowsFontManager::with_config(tmp.path().to_path_buf(), &reg.fonts_subkey);
+        let target = ActivationTarget {
+            family_slug: "Fonts".into(),
+            filename: "Test.ttf".into(),
+            source_path: source.clone(),
+            display_name: None,
+            format: FontFormat::Ttf,
+        };
+        let installed = installer.activate_fonts(&[target]).unwrap();
+        assert_eq!(installed.activated.len(), 1, "{:?}", installed.failed);
+        let font = fonts.join("Test.ttf");
+        let is_registered = || installer.list_active_managed().unwrap()[0].is_registered;
+
+        // Neither the fonts of Yafa, nor those of other font managers, nor those for all users.
+        for other in [
+            fonts.join(r"yafa\inter\Inter.ttf"),
+            fonts.join(r"other\Inter.ttf"),
+            source,
+        ] {
+            assert!(!manager.can_remove_system_font(&other));
+            let removed = manager.remove_system_font(&other, &mut |_| panic!("not its business"));
+            assert!(removed.is_err());
+        }
+
+        assert!(manager.can_remove_system_font(&font));
+        let refused = manager.remove_system_font(&font, &mut |_| {
+            assert!(!is_registered());
+            Err(yafa_os::OsError::Config("in use".into()))
+        });
+        assert!(refused.is_err());
+        assert!(is_registered());
+        assert!(is_font_family_loaded_in_gdi(&family));
+
+        let bin = tmp.path().join("bin.ttf");
+        manager
+            .remove_system_font(&font, &mut |path| {
+                fs::rename(path, &bin).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert!(!is_font_family_loaded_in_gdi(&family));
+        // With the file back in place, only the registry entry is missing.
+        fs::rename(&bin, &font).unwrap();
+        assert!(!is_registered());
+    }
+
     /// Builds a complete, Windows GDI-valid TrueType font (`.ttf`) with `.notdef` and `'A'`.
     fn build_valid_gdi_ttf(family: &str) -> Vec<u8> {
         let head = build_head_table();
