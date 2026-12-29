@@ -30,7 +30,7 @@ use crate::shortcuts::ShortcutAction;
 use crate::side_scroll::SideScroll;
 use crate::state::{
     AppState, CanvasTheme, MAX_FONT_SIZE_PX, MAX_INSTALL_LIST_HEIGHT, MIN_FONT_SIZE_PX, Message,
-    NavView, SamplePreset, Screen, SortOrder, SystemOriginFilter,
+    NavView, SIDEBAR_WIDTH, SamplePreset, Screen, SortOrder, SystemOriginFilter,
 };
 use crate::theme::{
     accent, accent_btn_style, accent_slider_style, active_green, bg_base, bg_surface,
@@ -182,6 +182,7 @@ fn view_workspace<'a>(
         )
         .push(view_library_issues(state))
         .push(view_provider_failures(state))
+        .push(view_font_updates(state))
         .width(Length::Fill);
 
     let center_pane = column![controls, meta_bar, notes]
@@ -475,6 +476,47 @@ fn view_provider_failures(state: &AppState) -> Option<Element<'_, Message>> {
     ))
 }
 
+/// Tells about new versions of fonts in the library.
+fn view_font_updates(state: &AppState) -> Option<Element<'_, Message>> {
+    let is_library = state.active_view == NavView::MyLibrary
+        && !state.favorites_only
+        && state.selected_collection.is_none();
+    if !is_library || state.updates_dismissed {
+        return None;
+    }
+    let fonts = state.outdated_fonts();
+    let names: Vec<&str> = fonts.iter().map(|font| font.name.as_str()).collect();
+    let (title, action) = match names[..] {
+        [] => return None,
+        [name] => (format!("There is a new version of {name}"), "Update"),
+        _ => (
+            format!("{} fonts have a new version", names.len()),
+            "Update All",
+        ),
+    };
+    const MAX_LISTED: usize = 6;
+    let list = (names.len() > 1).then(|| {
+        let mut list = names[..names.len().min(MAX_LISTED)].join(", ");
+        if names.len() > MAX_LISTED {
+            list.push_str(&format!(" and {} more", names.len() - MAX_LISTED));
+        }
+        text(list).size(12).color(text_muted())
+    });
+    Some(notice_panel(
+        row![
+            column![text(title).size(12).color(text_primary())]
+                .push(list)
+                .spacing(4)
+                .width(Length::Fill),
+            small_btn(action, Message::UpdateAllFonts, true),
+            small_btn("Dismiss", Message::DismissUpdates, false),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        hairline(),
+    ))
+}
+
 fn failure_line<'a>(who: String, reason: &'a str) -> Element<'a, Message> {
     text(format!("{who}: {reason}."))
         .size(12)
@@ -667,28 +709,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         Message::ToggleFavoritesOnly,
     );
 
-    let mut collections_col = column![
-        text("COLLECTIONS").size(10).color(text_muted()),
-        button(
-            container(
-                text("All Fonts")
-                    .size(12)
-                    .color(if state.selected_collection.is_none() {
-                        accent()
-                    } else {
-                        text_muted()
-                    })
-                    .wrapping(Wrapping::None)
-            )
-            .center_y(Length::Fill)
-        )
-        .width(Length::Fill)
-        .height(Length::Fixed(30.0))
-        .padding([0, 10])
-        .on_press(Message::SelectCollection(None))
-        .style(ghost_btn_style(state.selected_collection.is_none())),
-    ]
-    .spacing(4);
+    let mut collections_col = column![text("COLLECTIONS").size(10).color(text_muted())].spacing(4);
 
     for name in state.yafa_state.collections.keys() {
         collections_col = collections_col.push(view_collection_row(state, name));
@@ -738,8 +759,6 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     };
 
     let sidebar_col = column![
-        text("Yafa").size(26).color(text_primary()),
-        space::vertical().height(10),
         nav_item(
             "Browse Online",
             online_count,
@@ -862,7 +881,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     .height(Length::Fill);
 
     container(sidebar_col)
-        .width(232)
+        .width(SIDEBAR_WIDTH)
         .height(Length::Fill)
         .padding(16)
         .style(|_| container::Style {
@@ -906,7 +925,10 @@ fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message>
         .width(Length::Fill)
         .height(Length::Fixed(COLLECTION_ROW_HEIGHT))
         .padding([0, 10])
-        .on_press(Message::SelectCollection(Some(name.to_string())))
+        // A second click goes back to the fonts of the view above.
+        .on_press(Message::SelectCollection(
+            (!is_selected).then(|| name.to_string()),
+        ))
         .style(ghost_btn_style(is_selected));
 
     let row = row![].spacing(4).align_y(Alignment::Center);

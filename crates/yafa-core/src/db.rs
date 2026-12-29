@@ -19,7 +19,19 @@ use crate::model::{
 /// 7 added the scripts of fonts.
 /// 8 added the notes from `family.toml`.
 /// 9 has no new columns, but more fonts in the catalogs, which must be fetched again.
-const SCHEMA_VERSION: i32 = 9;
+/// 10 added [`FONT_UPDATES_TABLE`] and versions in the catalogs.
+const SCHEMA_VERSION: i32 = 10;
+
+/// Installed fonts that had a newer version when their sources were asked last.
+const FONT_UPDATES_TABLE: &str = "
+    DROP TABLE IF EXISTS font_updates;
+    CREATE TABLE font_updates (
+        slug TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        installed_version TEXT,
+        latest_version TEXT NOT NULL
+    );
+";
 
 /// Remember which files were read last, so unchanged ones are not read again.
 /// An older yafa version leaves these tables behind when it resets a newer database.
@@ -99,6 +111,16 @@ pub struct SystemFontFile {
 pub struct FileFingerprint {
     pub stamp: FileStamp,
     pub sha256: String,
+}
+
+/// A newer version of an installed font. It only counts while the font still comes from `source`
+/// in `installed_version`, as it can be updated on another computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontUpdate {
+    pub slug: String,
+    pub source: String,
+    pub installed_version: Option<String>,
+    pub latest_version: String,
 }
 
 /// Persisted record for a family in `local_families`.
@@ -255,7 +277,7 @@ impl CacheDb {
             return Ok(());
         }
 
-        if matches!(version, 7 | 8) {
+        if matches!(version, 7..=9) {
             if version == 7 {
                 // Without its stamp, a `family.toml` is read again. It may already have notes.
                 tx.execute_batch(
@@ -264,6 +286,7 @@ impl CacheDb {
                 )?;
             }
             tx.execute_batch("DELETE FROM provider_sync_state;")?;
+            tx.execute_batch(FONT_UPDATES_TABLE)?;
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
             return Ok(());
@@ -287,6 +310,7 @@ impl CacheDb {
                  ON catalog_entries(provider, slug);",
             )?;
             tx.execute_batch(CHANGE_TRACKING_TABLES)?;
+            tx.execute_batch(FONT_UPDATES_TABLE)?;
             if version < 6 {
                 // Re-align families_fts.rowid with local_families.rowid for O(log N) deletes.
                 tx.execute_batch("DELETE FROM families_fts;")?;
@@ -418,6 +442,7 @@ impl CacheDb {
             ",
         )?;
         tx.execute_batch(CHANGE_TRACKING_TABLES)?;
+        tx.execute_batch(FONT_UPDATES_TABLE)?;
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
 
@@ -1038,6 +1063,41 @@ impl CacheDb {
                 state.last_synced_at,
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn font_updates(&self) -> Result<Vec<FontUpdate>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT slug, source, installed_version, latest_version FROM font_updates")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(FontUpdate {
+                slug: row.get(0)?,
+                source: row.get(1)?,
+                installed_version: row.get(2)?,
+                latest_version: row.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_font_update(&self, update: &FontUpdate) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO font_updates (slug, source, installed_version, latest_version)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                update.slug,
+                update.source,
+                update.installed_version,
+                update.latest_version,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_font_update(&self, slug: &str) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM font_updates WHERE slug = ?1", [slug])?;
         Ok(())
     }
 

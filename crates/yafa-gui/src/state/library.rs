@@ -75,6 +75,10 @@ impl AppState {
         self.copying_system_fonts.clear();
         self.looked_up_details.clear();
         self.rediscovering = None;
+        self.font_updates.clear();
+        self.updates_dismissed = false;
+        self.has_checked_updates = false;
+        self.checking_update = None;
         self.bump_render_epoch();
         self.library_loading = true;
         self.refresh_local_statuses();
@@ -175,6 +179,9 @@ impl AppState {
         self.local_preview_files = snap.local_preview_files;
         self.local_files_by_family = snap.local_files_by_family;
         self.license_texts = snap.license_texts;
+        let is_known = |slug| self.font_updates.contains_key(slug);
+        self.updates_dismissed &= snap.font_updates.keys().all(is_known);
+        self.font_updates = snap.font_updates;
         self.refresh_compared_files(&changed_local_slugs, effects);
         self.refresh_edited_preview(&changed_local_slugs, effects);
         self.refresh_local_statuses();
@@ -206,6 +213,7 @@ impl AppState {
             effects.extend(self.render_everything_again());
         }
         self.fill_missing_details(effects);
+        self.check_all_for_updates(effects);
     }
 
     /// Someone with an empty library starts with the online fonts, once there are any.

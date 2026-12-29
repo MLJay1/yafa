@@ -132,6 +132,7 @@ fn sample_workspace() -> AppState {
                 download_url: Some(
                     "https://api.fontshare.com/v2/fonts/download/clash-display".into(),
                 ),
+                version: None,
                 preview_font_url: Some("https://cdn.fontshare.com/wf/clash-display.ttf".into()),
                 styles: Vec::new(),
                 missing_charsets: Vec::new(),
@@ -163,6 +164,7 @@ fn sample_workspace() -> AppState {
                 download_url: Some(
                     "https://fonts.google.com/download/list?family=Bona+Nova".into(),
                 ),
+                version: None,
                 preview_font_url: None,
                 styles: Vec::new(),
                 missing_charsets: Vec::new(),
@@ -192,6 +194,7 @@ fn sample_workspace() -> AppState {
                 homepage_url: Some("https://www.fontsquirrel.com/fonts/nova-sans".into()),
                 is_variable: false,
                 download_url: Some("https://www.fontsquirrel.com/fonts/download/nova-sans".into()),
+                version: None,
                 preview_font_url: None,
                 styles: Vec::new(),
                 missing_charsets: Vec::new(),

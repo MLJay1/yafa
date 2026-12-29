@@ -181,6 +181,7 @@ fn catalog_entry(family: Family, site: &str) -> CatalogEntry {
         axes: Vec::new(),
         styles,
         download_url: Some(format!("{site}/api/catalogue/{id}/download")),
+        version: None,
         preview_font_url: Some(format!("{site}/face/{id}")),
         tags,
         tag_weights: BTreeMap::new(),

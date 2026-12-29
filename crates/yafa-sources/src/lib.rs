@@ -11,11 +11,13 @@ pub mod preview_cache;
 pub mod provider;
 pub mod providers;
 pub mod sync;
+pub mod updates;
 
 pub use dedupe::{filter_catalog, merge_catalog_entries};
 pub use error::{Result, SourceError};
 pub use http::{
-    BoxFuture, ByteProgress, HttpClient, HttpRequestHeaders, HttpResponse, ReqwestHttpClient,
+    BoxFuture, ByteProgress, FileInfo, HttpClient, HttpRequestHeaders, HttpResponse,
+    ReqwestHttpClient,
 };
 pub use install::{
     DownloadProgress, DownloadedBundle, InstallRequest, download_offer_bundle,
@@ -35,4 +37,7 @@ pub use providers::{
 pub use sync::{
     DEFAULT_CATALOG_TTL_SECS, ProviderSyncOutcome, ProviderSyncStatus, SyncOptions,
     commit_provider_fetch_result, load_merged_catalog, sync_all_providers, sync_provider,
+};
+pub use updates::{
+    InstalledVersion, UpdateStatus, UpstreamVersion, check_for_updates, upstream_version,
 };

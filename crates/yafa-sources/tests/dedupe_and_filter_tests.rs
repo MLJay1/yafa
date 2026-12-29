@@ -28,6 +28,7 @@ fn entry(
         axes: Vec::new(),
         styles: Vec::new(),
         download_url: Some(format!("https://example.com/{slug}.zip")),
+        version: None,
         preview_font_url: None,
         tags: tags.iter().map(|s| s.to_string()).collect(),
         tag_weights: BTreeMap::new(),
@@ -102,6 +103,7 @@ fn ranking(offers: Vec<CatalogEntry>) -> Vec<ProviderKind> {
 /// An offer with everything one could wish for.
 fn complete(provider: ProviderKind) -> CatalogEntry {
     CatalogEntry {
+        version: None,
         preview_font_url: Some("https://example.com/regular.ttf".into()),
         ..entry(
             provider,
@@ -136,6 +138,7 @@ fn the_most_useful_offer_comes_first() {
     );
     // Even a source without previews has the better files then.
     let plain = CatalogEntry {
+        version: None,
         preview_font_url: None,
         is_variable: false,
         ..complete(FontSquirrel)

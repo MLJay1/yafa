@@ -141,6 +141,7 @@ pub fn parse_font_squirrel_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             styles,
             download_url: (!urlname.is_empty())
                 .then(|| format!("https://www.fontsquirrel.com/fonts/download/{urlname}")),
+            version: None,
             preview_font_url: None,
             tags,
             tag_weights: BTreeMap::new(),

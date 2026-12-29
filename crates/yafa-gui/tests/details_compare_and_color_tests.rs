@@ -14,9 +14,9 @@ use yafa_gui::{
     AppEffect, AppState, CatalogSyncResult, CompareChange, CompareFontItem, ConfirmAction,
     DetailsEditor, DetailsField, DetailsLookup, DrawerState, InstallEnd, InstallOutcome,
     LibrarySnapshot, Message, PreviewFont, PreviewInk, Rebuild, RebuildReport, Rediscovery,
-    apply_message,
+    UpdateCheck, apply_message,
 };
-use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
+use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind, UpdateStatus};
 
 const TO_VARIABLE: Rebuild = Rebuild::Switch(FormatPreference::VariablePreferred);
 const TO_STATIC: Rebuild = Rebuild::Switch(FormatPreference::StaticPreferred);
@@ -85,6 +85,7 @@ fn offer(provider: ProviderKind, is_variable: bool) -> FontSourceOffer {
         homepage_url: Some("https://example.com/font".into()),
         is_variable,
         download_url: Some("https://example.com/font.zip".into()),
+        version: None,
         preview_font_url: None,
         styles: Vec::new(),
         missing_charsets: Vec::new(),
@@ -123,6 +124,8 @@ fn reload(state: &mut AppState, mut snap: LibrarySnapshot) -> Vec<AppEffect> {
 fn workspace() -> AppState {
     let paths = YafaPaths::from_roots(PathBuf::from("/tmp/YafaFonts"), PathBuf::from("/tmp/cache"));
     let mut state = AppState::workspace(paths);
+    // Tests of updates switch it on.
+    state.yafa_state.preferences.check_font_updates = false;
     let snap = snapshot(&state);
     reload(&mut state, snap);
     state.online_families = ["fixed", "fluid"]
@@ -758,4 +761,153 @@ fn a_font_without_a_website_can_be_searched_at_its_source() {
     // The license is better than nothing.
     assert_eq!(search(&mut state, license, "inbox"), None);
     assert_eq!(overview(&state).source_url.as_deref(), license);
+}
+
+#[test]
+fn installed_fonts_are_checked_for_updates_once_after_the_start() {
+    let mut state = workspace();
+    let mut online = state.online_families.clone();
+    // Google Fonts has no variable `fluid` here, so it can't update the one that is installed.
+    online[0].primary_source.version = Some("3".into());
+    load_catalogs(&mut state, online.clone());
+    let effects = apply_message(&mut state, Message::ToggleUpdateChecks);
+    let [
+        AppEffect::SaveStateOnly,
+        AppEffect::CheckAllForUpdates(fonts),
+    ] = &effects[..]
+    else {
+        panic!("{effects:?}");
+    };
+    let slugs: Vec<_> = fonts.iter().map(|font| font.slug.as_str()).collect();
+    assert_eq!(slugs, ["fixed"]);
+    assert_eq!(fonts[0].offer.provider, ProviderKind::GoogleFonts);
+    assert!(fonts[0].installed_at.is_some());
+    let is_check = |effect: &AppEffect| matches!(effect, AppEffect::CheckAllForUpdates(_));
+    let snap = snapshot(&state);
+    assert!(!reload(&mut state, snap).iter().any(is_check));
+
+    // Sources the user has switched off are left alone.
+    let mut state = workspace();
+    let google = Message::ToggleProvider("google_fonts".into());
+    apply_message(&mut state, google);
+    load_catalogs(&mut state, online);
+    let effects = apply_message(&mut state, Message::ToggleUpdateChecks);
+    assert!(!effects.iter().any(is_check));
+}
+
+fn with_updates(state: &AppState, slugs: &[&str]) -> LibrarySnapshot {
+    let mut snap = snapshot(state);
+    let updates = slugs.iter().map(|slug| (slug.to_string(), "v2".into()));
+    snap.font_updates = updates.collect();
+    snap
+}
+
+#[test]
+fn new_versions_are_installed_in_place_of_the_old_ones() {
+    let mut state = workspace();
+    let mut online = state.online_families.clone();
+    online[1].alternative_sources[0].is_variable = true;
+    load_catalogs(&mut state, online);
+    let outdated = |state: &AppState| {
+        let fonts = state.outdated_fonts();
+        fonts.iter().map(|f| f.slug.clone()).collect::<Vec<_>>()
+    };
+    assert!(outdated(&state).is_empty());
+    let snap = with_updates(&state, &["fixed", "fluid"]);
+    reload(&mut state, snap);
+    assert_eq!(outdated(&state), ["fixed", "fluid"]);
+
+    let effects = apply_message(&mut state, Message::UpdateAllFonts);
+    let updates: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::InstallOffer {
+                slug,
+                offer,
+                rebuild,
+                ..
+            } => Some((slug.as_str(), offer.provider.as_str(), rebuild.unwrap())),
+            _ => None,
+        })
+        .collect();
+    let update = |format| Rebuild::Update(format);
+    let expected = [
+        (
+            "fixed",
+            "google_fonts",
+            update(FormatPreference::StaticPreferred),
+        ),
+        (
+            "fluid",
+            "google_fonts",
+            update(FormatPreference::VariablePreferred),
+        ),
+    ];
+    assert_eq!(updates, expected);
+    // They are on their way, so nothing is offered twice.
+    assert!(outdated(&state).is_empty());
+    let snap = with_updates(&state, &["fluid"]);
+    reload(&mut state, snap);
+    let report = RebuildReport {
+        written: 2,
+        has_wanted_format: true,
+        ..RebuildReport::default()
+    };
+    let outcome = InstallOutcome {
+        installed_files: 2,
+        rebuilt: Some((update(FormatPreference::StaticPreferred), report)),
+        ..InstallOutcome::default()
+    };
+    let end = InstallEnd::Done(outcome);
+    let slug = "fixed".to_string();
+    apply_message(&mut state, Message::InstallFinished { slug, end });
+    let toast = state.toast.take().unwrap();
+    assert_eq!(toast.message, "Updated FIXED (2 files).");
+    // A cancelled update is offered again.
+    let slug = "fluid".to_string();
+    let end = InstallEnd::Cancelled;
+    apply_message(&mut state, Message::InstallFinished { slug, end });
+    assert_eq!(outdated(&state), ["fluid"]);
+
+    // The note stays closed until there is something new.
+    apply_message(&mut state, Message::DismissUpdates);
+    let snap = with_updates(&state, &["fluid"]);
+    reload(&mut state, snap);
+    assert!(state.updates_dismissed);
+    let snap = with_updates(&state, &["fixed", "fluid"]);
+    reload(&mut state, snap);
+    assert!(!state.updates_dismissed);
+}
+
+#[test]
+fn the_user_can_check_a_single_font() {
+    let mut state = workspace();
+    apply_message(&mut state, Message::OpenDrawer("local:fixed".into()));
+    let ask = |state: &mut AppState| {
+        let effects = apply_message(state, Message::CheckForUpdate);
+        assert!(matches!(&effects[..], [AppEffect::CheckForUpdate(font)] if font.slug == "fixed"));
+        assert_eq!(apply_message(state, Message::CheckForUpdate), []);
+    };
+    let mut answer = |status, words: &str, is_warning| {
+        ask(&mut state);
+        let found = matches!(status, UpdateStatus::Available(_));
+        let snapshot = found.then(|| {
+            let mut snap = with_updates(&state, &["fixed"]);
+            snap.sequence = state.library_sequence + 1;
+            Box::new(snap)
+        });
+        let result = Ok(UpdateCheck { snapshot, status });
+        let slug = "fixed".to_string();
+        apply_message(&mut state, Message::UpdateChecked { slug, result });
+        let toast = state.toast.take().unwrap();
+        assert!(toast.message.contains(words), "{}", toast.message);
+        assert_eq!(toast.is_warning, is_warning);
+    };
+    let id = || "v2".to_string();
+    answer(UpdateStatus::UpToDate(id()), "is up to date", false);
+    answer(UpdateStatus::CannotTell(id()), "doesn't say", false);
+    let offline = UpdateStatus::Failed("no connection".into());
+    answer(offline, "no connection", true);
+    answer(UpdateStatus::Available(id()), "new version", false);
+    assert_eq!(state.font_updates["fixed"], "v2");
 }

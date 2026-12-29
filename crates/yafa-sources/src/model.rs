@@ -289,6 +289,9 @@ pub struct CatalogEntry {
     pub styles: Vec<CatalogStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
+    /// Only for providers that name it in their catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_font_url: Option<String>,
     #[serde(default)]
@@ -317,6 +320,9 @@ pub struct FontSourceOffer {
     pub homepage_url: Option<String>,
     pub is_variable: bool,
     pub download_url: Option<String>,
+    /// See [`CatalogEntry::version`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     pub preview_font_url: Option<String>,
     pub styles: Vec<CatalogStyle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -333,6 +339,7 @@ impl From<&CatalogEntry> for FontSourceOffer {
             homepage_url: entry.homepage_url.clone(),
             is_variable: entry.is_variable,
             download_url: entry.download_url.clone(),
+            version: entry.version.clone(),
             preview_font_url: entry.preview_font_url.clone(),
             styles: entry.styles.clone(),
             missing_charsets: entry.missing_charsets.clone(),

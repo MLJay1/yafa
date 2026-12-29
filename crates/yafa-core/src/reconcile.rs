@@ -1001,6 +1001,7 @@ fn refresh_family_record(
                 slug: slug.to_string(),
                 name: detail.family.name,
                 source: detail.family.source,
+                source_version: None,
                 source_url: detail.family.source_url,
                 designer: detail.family.designer,
                 foundry: detail.family.foundry,

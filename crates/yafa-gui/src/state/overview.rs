@@ -31,7 +31,7 @@ fn is_from(offer: &FontSourceOffer, family: &FamilySummary) -> bool {
     family.source.as_deref() == Some(offer.provider.as_str())
 }
 
-fn offers_of(family: &MergedCatalogFamily) -> impl Iterator<Item = &FontSourceOffer> {
+pub(super) fn offers_of(family: &MergedCatalogFamily) -> impl Iterator<Item = &FontSourceOffer> {
     std::iter::once(&family.primary_source).chain(&family.alternative_sources)
 }
 

@@ -171,6 +171,7 @@ pub fn parse_nerd_fonts_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             // The list doesn't say which styles a font has.
             styles: Vec::new(),
             download_url,
+            version: None,
             preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),

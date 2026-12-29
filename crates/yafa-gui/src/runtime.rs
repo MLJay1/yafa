@@ -14,8 +14,8 @@ use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
     AppConfig, AppIcon, Appearance, CacheDb, CollisionPolicy, FormatPreference, InstallFamily,
-    NerdFontVariant, StartView, ViewLayouts, WindowGeometry, YafaPaths, YafaState,
-    default_config_file, default_library_root, export_families_zip, open_library_state,
+    NerdFontVariant, ProviderSyncState, StartView, ViewLayouts, WindowGeometry, YafaPaths,
+    YafaState, default_config_file, default_library_root, export_families_zip, open_library_state,
 };
 use yafa_os::{
     OsFontManager, PlatformFontManager, move_to_trash, open_web_url, reveal_in_file_manager,
@@ -26,9 +26,9 @@ use yafa_sources::{
     ALL_PROVIDERS, DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle,
     FontLibraryProvider, FontProvider, FontSourceOffer, FontSquirrelProvider, FontshareProvider,
     FontsourceProvider, GoogleFontsProvider, HttpRequestHeaders, IndieFoundriesProvider,
-    InstallRequest, NerdFontsProvider, PreviewCache, ReqwestHttpClient,
-    commit_provider_fetch_result, download_offer_bundle, ingest_downloaded_bundle,
-    load_merged_catalog,
+    InstallRequest, InstalledVersion, NerdFontsProvider, PreviewCache, ReqwestHttpClient,
+    UpdateStatus, check_for_updates, commit_provider_fetch_result, download_offer_bundle,
+    ingest_downloaded_bundle, load_merged_catalog, upstream_version,
 };
 
 use crate::dialogs::RENAME_INPUT_ID;
@@ -36,10 +36,10 @@ use crate::edits::StateEdit;
 use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
-    LoadOptions, Rebuild, copy_system_family, describe_problem, fill_missing_details,
-    import_dropped_paths, load_library, read_library, rebuild_family, recover_library,
-    rediscover_details, resolve_collisions, save_edits, save_family_details, set_family_source,
-    uninstall_families,
+    LoadOptions, Rebuild, UpdateCheck, copy_system_family, describe_problem, fill_missing_details,
+    import_dropped_paths, load_library, read_library, read_versions, rebuild_family,
+    recover_library, rediscover_details, resolve_collisions, save_edits, save_family_details,
+    save_update_checks, set_family_source, set_family_version, uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
@@ -1174,6 +1174,39 @@ impl YafaApp {
                     Message::DetailsRediscovered { slug, result }
                 })
             }
+            AppEffect::CheckAllForUpdates(fonts) => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let http = Arc::clone(&self.http);
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    // Problems with this can wait until the next start.
+                    match check_all_fonts(paths, fonts, &http, library).await {
+                        Ok(Some(snap)) => Message::LibraryReloaded(Box::new(snap)),
+                        _ => Message::Noop,
+                    }
+                })
+            }
+            AppEffect::CheckForUpdate(font) => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let http = Arc::clone(&self.http);
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let slug = font.slug.clone();
+                    let result = check_fonts(paths, vec![font], &http, library).await;
+                    let result = result.and_then(|(snapshot, answers)| {
+                        let status = answers.into_iter().next();
+                        Ok(UpdateCheck {
+                            snapshot: snapshot.map(Box::new),
+                            status: status.ok_or("it comes from another source now")?,
+                        })
+                    });
+                    Message::UpdateChecked { slug, result }
+                })
+            }
             AppEffect::CopyToClipboard(text) => iced::clipboard::write(text),
             AppEffect::ResolveCollisions { items, policy } => {
                 let Some(paths) = self.state.paths.clone() else {
@@ -1833,11 +1866,7 @@ async fn sync_catalog(
     .await
     .map_err(|e| e.to_string())??;
 
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
+    let now = unix_now_secs();
     let mut requests = tokio::task::JoinSet::new();
     let mut attempted = BTreeSet::new();
     for provider in providers {
@@ -1896,6 +1925,82 @@ async fn sync_catalog(
     .map_err(|e| e.to_string())?
 }
 
+/// The time of the last [`check_all_fonts`] is kept among those of the catalogs.
+const UPDATE_CHECK_ID: &str = "font_updates";
+const UPDATE_CHECK_INTERVAL_SECS: i64 = 24 * 60 * 60;
+
+fn unix_now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Asks the sources of `fonts` for new versions. Returns their answers, and the library if they
+/// have changed anything.
+async fn check_fonts(
+    paths: YafaPaths,
+    fonts: Vec<InstalledVersion>,
+    http: &ReqwestHttpClient,
+    library: Arc<LibraryAccess>,
+) -> Result<(Option<LibrarySnapshot>, Vec<UpdateStatus>), String> {
+    let at = paths.clone();
+    let fonts = tokio::task::spawn_blocking(move || read_versions(&at, fonts))
+        .await
+        .map_err(|e| e.to_string())?;
+    let answers = check_for_updates(&fonts, http).await;
+    let work = move |access: &LibraryAccess| {
+        let manager = PlatformFontManager::new().ok();
+        let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+        let snap = save_update_checks(paths, os, &fonts, &answers)?;
+        Ok((snap.map(|snap| access.number(snap)), answers))
+    };
+    library.run(work).await.and_then(|result| result)
+}
+
+/// Like [`check_fonts`], unless that was done today already.
+async fn check_all_fonts(
+    paths: YafaPaths,
+    fonts: Vec<InstalledVersion>,
+    http: &ReqwestHttpClient,
+    library: Arc<LibraryAccess>,
+) -> Result<Option<LibrarySnapshot>, String> {
+    let cache_db = paths.cache_db.clone();
+    let last = tokio::task::spawn_blocking(move || {
+        let db = CacheDb::open(&cache_db).map_err(|e| e.to_string())?;
+        let last = db.get_provider_sync_state(UPDATE_CHECK_ID);
+        last.map_err(|e| e.to_string())
+    });
+    let last = last.await.map_err(|e| e.to_string())??;
+    let now = unix_now_secs();
+    if last
+        .is_some_and(|last| (0..UPDATE_CHECK_INTERVAL_SECS).contains(&(now - last.last_synced_at)))
+    {
+        return Ok(None);
+    }
+    let cache_db = paths.cache_db.clone();
+    let (snapshot, answers) = check_fonts(paths, fonts, http, library).await?;
+    // Without a connection, the next start tries again.
+    let is_offline = answers
+        .iter()
+        .all(|answer| matches!(answer, UpdateStatus::Failed(_)));
+    if !is_offline {
+        let saved = tokio::task::spawn_blocking(move || {
+            let mut db = CacheDb::open(&cache_db).ok()?;
+            let time = ProviderSyncState {
+                provider: UPDATE_CHECK_ID.to_string(),
+                etag: None,
+                last_modified: None,
+                last_synced_at: now,
+            };
+            db.upsert_provider_sync_state(&time).ok()
+        });
+        // Otherwise the sources are just asked more often.
+        let _ = saved.await;
+    }
+    Ok(snapshot)
+}
+
 /// Everything one install needs, so it can run on its own.
 struct InstallTask {
     slug: String,
@@ -1940,11 +2045,11 @@ impl InstallTask {
         let end = match downloaded {
             None => InstallEnd::Cancelled,
             Some(Err(reason)) => InstallEnd::Failed(reason),
-            Some(Ok(bundle)) => {
+            Some(Ok((bundle, version))) => {
                 let _ = messages.send(Message::InstallSaving(slug.clone()));
                 let library = Arc::clone(&self.library);
                 let saved = library.run(move |access| {
-                    let (outcome, snapshot) = self.save(&bundle)?;
+                    let (outcome, snapshot) = self.save(&bundle, version.as_deref())?;
                     Ok((outcome, access.number(snapshot)))
                 });
                 match saved.await.and_then(|result| result) {
@@ -1962,7 +2067,7 @@ impl InstallTask {
     async fn download(
         &self,
         messages: &mpsc::UnboundedSender<Message>,
-    ) -> Result<DownloadedBundle, String> {
+    ) -> Result<(DownloadedBundle, Option<String>), String> {
         let _permit = self.turn.acquire().await;
         let (progress, mut latest) = watch::channel(DownloadProgress::default());
         let report = async {
@@ -1980,19 +2085,25 @@ impl InstallTask {
         let on_progress = move |now: DownloadProgress| {
             let _ = progress.send(now);
         };
-        tokio::select! {
+        let bundle = tokio::select! {
             result = download_offer_bundle(&request, self.http.as_ref(), &on_progress) => {
-                result.map_err(|e| e.to_string())
+                result.map_err(|e| e.to_string())?
             }
             () = report => unreachable!("progress reports never finish first"),
-        }
+        };
+        let version = upstream_version(&self.offer, self.http.as_ref()).await;
+        Ok((bundle, version))
     }
 
     /// Adds the files to the library, activates them if wanted and reads the library again.
-    fn save(&self, bundle: &DownloadedBundle) -> Result<(InstallOutcome, LibrarySnapshot), String> {
+    fn save(
+        &self,
+        bundle: &DownloadedBundle,
+        version: Option<&str>,
+    ) -> Result<(InstallOutcome, LibrarySnapshot), String> {
         let paths = &self.paths;
         if let Some(rebuild) = self.rebuild {
-            return self.replace_files(rebuild, bundle);
+            return self.replace_files(rebuild, bundle, version);
         }
         // Never install on top of a state that can't be read and saved.
         let mut state =
@@ -2000,8 +2111,15 @@ impl InstallTask {
         let report = {
             let db = CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
             let policy = CollisionPolicy::Prompt;
-            ingest_downloaded_bundle(bundle, &self.request(), paths, &db, policy)
-                .map_err(|e| e.to_string())?
+            let report = ingest_downloaded_bundle(bundle, &self.request(), paths, &db, policy)
+                .map_err(|e| e.to_string())?;
+            if !report.installed_files.is_empty() && report.collisions.is_empty() {
+                let source = self.offer.provider.as_str();
+                for slug in &report.touched_families {
+                    set_family_version(paths, &db, slug, source, version);
+                }
+            }
+            report
         };
 
         let mut outcome = InstallOutcome {
@@ -2051,6 +2169,7 @@ impl InstallTask {
         &self,
         rebuild: Rebuild,
         bundle: &DownloadedBundle,
+        version: Option<&str>,
     ) -> Result<(InstallOutcome, LibrarySnapshot), String> {
         let paths = &self.paths;
         let manager = self
@@ -2064,6 +2183,8 @@ impl InstallTask {
             if !report.installed_files.is_empty() {
                 set_family_source(paths, &self.slug, &self.offer);
             }
+            let source = self.offer.provider.as_str();
+            set_family_version(paths, db, &self.slug, source, version);
             Ok(report)
         };
         let (report, snapshot) = rebuild_family(
@@ -2249,6 +2370,7 @@ mod tests {
                 homepage_url: None,
                 is_variable: false,
                 download_url: Some(url),
+                version: None,
                 preview_font_url: None,
                 styles: Vec::new(),
                 missing_charsets: Vec::new(),

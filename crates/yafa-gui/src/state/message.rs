@@ -12,7 +12,9 @@ use yafa_core::{
 };
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
-use yafa_sources::{CacheStats, DownloadProgress, FontSourceOffer, MergedCatalogFamily};
+use yafa_sources::{
+    CacheStats, DownloadProgress, FontSourceOffer, InstalledVersion, MergedCatalogFamily,
+};
 
 use super::{
     CatalogSyncResult, CompareChange, DetailsField, GlyphTile, LibrarySnapshot, NavView,
@@ -22,7 +24,7 @@ use super::{
 use crate::copy::CopyKind;
 use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
-use crate::library::{DetailsLookup, Rebuild, Recovery, Rediscovery, UninstallReport};
+use crate::library::{DetailsLookup, Rebuild, Recovery, Rediscovery, UninstallReport, UpdateCheck};
 use crate::selection::BatchAction;
 use crate::shortcuts::{KeyCombo, KeyPress, ShortcutAction};
 
@@ -321,6 +323,16 @@ pub enum Message {
         slug: String,
         result: Result<Rediscovery, String>,
     },
+    /// Asks the source of the font in the overview for a new version.
+    CheckForUpdate,
+    UpdateChecked {
+        slug: String,
+        result: Result<UpdateCheck, String>,
+    },
+    UpdateFont(String),
+    UpdateAllFonts,
+    DismissUpdates,
+    ToggleUpdateChecks,
     /// Asks before the font in the overview gets other files.
     AskRebuild(Rebuild),
     ModalTextChanged(String),
@@ -433,6 +445,10 @@ impl Message {
                 | Self::EditDetails
                 | Self::SaveDetails
                 | Self::RediscoverDetails
+                | Self::CheckForUpdate
+                | Self::UpdateFont(_)
+                | Self::UpdateAllFonts
+                | Self::ToggleUpdateChecks
                 | Self::AskRebuild(_)
                 | Self::SetPreviewCacheCapMb(_)
                 | Self::ShortcutTyped(Some(_))
@@ -594,6 +610,9 @@ pub enum AppEffect {
     /// Without asking, so nothing is said about it either.
     FillMissingDetails(Vec<DetailsLookup>),
     RediscoverDetails(DetailsLookup),
+    /// Unless that was done today.
+    CheckAllForUpdates(Vec<InstalledVersion>),
+    CheckForUpdate(InstalledVersion),
     CopyToClipboard(String),
     ResolveCollisions {
         items: Vec<PendingCollision>,

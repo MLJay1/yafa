@@ -793,6 +793,7 @@ fn online_family(
             homepage_url: None,
             is_variable: false,
             download_url: Some(format!("https://example.com/{slug}.zip")),
+            version: None,
             preview_font_url: styles.first().and_then(|s| s.download_url.clone()),
             styles,
             missing_charsets: missing_charsets.iter().map(|s| s.to_string()).collect(),
@@ -1891,6 +1892,30 @@ async fn snapshots_of_details_and_formats() {
     lab.send(Message::SetTheme(AppTheme::Paper));
     lab.send(Message::OpenDrawer("local:open-sans".into()));
     lab.capture("127_missing_details_smallest_window.png");
+
+    let state_with_updates = || {
+        let mut state = build_state_with_notes();
+        state.catalog_status = LoadStatus::Done;
+        let updates = [("open-sans", "v44"), ("lato", "v25")];
+        state.font_updates = updates
+            .map(|(slug, version)| (slug.into(), version.into()))
+            .into();
+        state
+    };
+    lab.show(state_with_updates());
+    lab.set_window(Size::new(1320.0, 860.0));
+    lab.capture("128_library_with_updates.png");
+    lab.send(Message::SetLayout(GridLayout::List));
+    lab.capture("129_list_with_updates.png");
+    lab.send(Message::OpenDrawer("local:open-sans".into()));
+    lab.capture("130_overview_with_an_update.png");
+    lab.show(state_with_updates());
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.send(Message::SetTheme(AppTheme::Paper));
+    lab.send(Message::SetLayout(GridLayout::ThreeColumns));
+    lab.capture("131_updates_smallest_window.png");
+    lab.set_window(Size::new(1320.0, 860.0));
+    lab.capture("132_updates_in_three_columns.png");
 }
 
 #[tokio::test]

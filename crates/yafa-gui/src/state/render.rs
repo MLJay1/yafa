@@ -2,16 +2,25 @@
 
 use std::ops::Range;
 
+use yafa_core::WindowGeometry;
+
 use super::{
     AppEffect, AppState, CARD_FOOTER_HEIGHT, CARD_HEADER_HEIGHT, CARD_PADDING, CARD_SPACING,
     CardSpecimen, DEFAULT_HEADLINE_TEXT, DEFAULT_PANGRAM_TEXT, MAX_CACHED_CARD_SPECIMENS,
-    MAX_CARD_SPECIMEN_BYTES, MAX_EDITED_WIDTH_PX, MIN_CACHED_CARD_SPECIMENS, SamplePreset, Screen,
+    MAX_CARD_SPECIMEN_BYTES, MAX_EDITED_WIDTH_PX, MIN_CACHED_CARD_SPECIMENS, SIDEBAR_WIDTH,
+    SamplePreset, Screen,
 };
 
 impl AppState {
     /// Effective number of grid columns (`1` for the list).
     pub fn effective_columns(&self) -> usize {
         self.layout().columns()
+    }
+
+    /// How wide a card is in the grid.
+    pub fn card_width(&self) -> f32 {
+        let window = self.window_geometry.unwrap_or(WindowGeometry::DEFAULT);
+        (window.width as f32 - SIDEBAR_WIDTH) / self.effective_columns() as f32
     }
 
     /// Effective specimen font size used for rendering cards (capped in Compact List mode

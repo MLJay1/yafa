@@ -122,6 +122,8 @@ struct FsFont {
     slug: String,
     name: String,
     #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
     category: Option<String>,
     #[serde(default)]
     script: Option<String>,
@@ -406,6 +408,7 @@ fn parse_fontshare_page(raw: &str) -> Result<FsPage> {
             styles,
             download_url: (!api_slug.is_empty())
                 .then(|| format!("https://api.fontshare.com/v2/fonts/download/{api_slug}")),
+            version: font.version,
             preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),

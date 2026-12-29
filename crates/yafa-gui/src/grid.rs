@@ -68,7 +68,7 @@ pub(crate) fn view_grid<'a>(
                 format!("Collection '{col}' is empty"),
                 "Right-click a font and choose Add to Collection, or use the overview of a font."
                     .to_string(),
-                "All Fonts",
+                "Close Collection",
                 Message::SelectCollection(None),
             )
         } else {
@@ -455,18 +455,26 @@ fn view_card<'a>(
     handle: Option<&'a Picture>,
     look: CardLook,
 ) -> Element<'a, Message> {
-    let (max_title_chars, max_foundry_chars, view_label) = match state.effective_columns() {
-        1 => (64, 60, "View Family"),
-        2 => (32, 30, "View Family"),
-        _ => (18, 18, "View"),
+    let width = state.card_width();
+    let (max_title_chars, max_foundry_chars) = match width {
+        640.0.. => (64, 60),
+        480.0.. => (32, 30),
+        330.0.. => (18, 18),
+        _ => (14, 12),
     };
+    let is_narrow = width < 330.0;
+    let view_label = if width < 480.0 { "View" } else { "View Family" };
 
     let mut details = row![].spacing(10).align_y(Alignment::Center);
-    if card.style_count > 0 {
-        details = details.push(small_text(plural(card.style_count, "style"), look.detail));
-    }
-    if card.is_variable {
-        details = details.push(small_text("Variable", look.detail));
+    if width >= 480.0 {
+        if card.style_count > 0 {
+            details = details.push(small_text(plural(card.style_count, "style"), look.detail));
+        }
+        if card.is_variable {
+            details = details.push(small_text("Variable", look.detail));
+        }
+    } else if !is_narrow {
+        details = details.push(small_text(short_styles(card), look.detail));
     }
     let header = row![
         text(truncate_label(&card.name, max_title_chars))
@@ -486,13 +494,16 @@ fn view_card<'a>(
         _ if card.source_view == NavView::System => None,
         _ => Some(card.source_name.as_str()),
     };
+    let update = update_button(state, card, look);
+    let has_room = !is_narrow || update.is_none();
     let footer = row![]
-        .push(made_by.map(|name| {
+        .push(made_by.filter(|_| has_room).map(|name| {
             let name = truncate_label(name, max_foundry_chars);
             small_text(format!("By {name}"), look.detail)
         }))
         .push(space::horizontal())
         .push(license_warning(card, look))
+        .push(update)
         .push(build_card_action(state, card, look))
         .spacing(10)
         .align_y(Alignment::Center);
@@ -538,6 +549,32 @@ fn license_warning<'a>(card: &FontCardItem, look: CardLook) -> Option<Element<'a
         _ => "Check the terms of the maker before you use it for paid work",
     };
     Some(tip(small_text(label, look.colors.warn_amber), hint))
+}
+
+/// How many styles a font has, where there is little room.
+fn short_styles(card: &FontCardItem) -> String {
+    match (card.style_count, card.is_variable) {
+        (0, true) => "Variable".to_string(),
+        (0, false) => String::new(),
+        (count, true) => format!("{count} · Var"),
+        (count, false) => plural(count, "style"),
+    }
+}
+
+/// Gets the new version of an installed font, if there is one.
+fn update_button<'a>(
+    state: &AppState,
+    card: &FontCardItem,
+    look: CardLook,
+) -> Option<Element<'a, Message>> {
+    let is_outdated = card.source_view != NavView::System && state.has_update(&card.slug);
+    is_outdated.then(|| {
+        let update = Message::UpdateFont(card.slug.clone());
+        tip(
+            text_btn("Update", look.colors.active_green, update),
+            "There is a new version of this font",
+        )
+    })
 }
 
 /// Installs the font or switches it on and off, or says where it comes from.
@@ -617,19 +654,14 @@ fn view_compact_row<'a>(
     .spacing(6)
     .align_y(Alignment::Center);
 
-    let styles = match (card.style_count, card.is_variable) {
-        (0, true) => "Variable".to_string(),
-        (0, false) => String::new(),
-        (count, true) => format!("{count} · Var"),
-        (count, false) => plural(count, "style"),
-    };
     let row = row![
         container(name).width(Length::Fixed(COMPACT_NAME_WIDTH)),
         view_specimen(state, card, handle, look),
     ]
     .push(license_warning(card, look))
+    .push(update_button(state, card, look))
     .push(
-        container(small_text(styles, look.detail))
+        container(small_text(short_styles(card), look.detail))
             .width(Length::Fixed(62.0))
             .align_x(Alignment::End),
     )

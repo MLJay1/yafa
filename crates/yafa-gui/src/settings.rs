@@ -237,6 +237,21 @@ fn view_installing_page(state: &AppState) -> Element<'_, Message> {
         ),
         view_nerd_font_setting(state),
         setting_box(
+            "Check for font updates",
+            tip(
+                on_off(
+                    preferences.check_font_updates,
+                    Message::ToggleUpdateChecks
+                ),
+                if preferences.check_font_updates {
+                    "Turn off to only look for new versions yourself, in the overview of a font"
+                } else {
+                    "Turn on to see in My Library which fonts have a new version"
+                }
+            ),
+            "Ask the sources of your installed fonts for new versions once a day. Nothing is replaced until you click Update.",
+        ),
+        setting_box(
             "Convert .woff2 webfonts on import",
             tip(
                 on_off(

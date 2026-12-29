@@ -4,7 +4,9 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, USER_AGENT};
+use reqwest::header::{
+    CONTENT_LENGTH, ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED, USER_AGENT,
+};
 use tokio::io::AsyncWriteExt;
 
 static PART_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -46,6 +48,16 @@ impl HttpResponse {
     }
 }
 
+/// What a server says about a file without sending it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    /// The address the file really is at, after all redirects.
+    pub url: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub size: Option<u64>,
+}
+
 fn require_ok_status(status: u16, url: &str) -> Result<()> {
     if status == 200 {
         Ok(())
@@ -64,6 +76,22 @@ pub trait HttpClient: Send + Sync {
         url: &'a str,
         headers: &'a HttpRequestHeaders,
     ) -> BoxFuture<'a, Result<HttpResponse>>;
+
+    /// Asks about a file. Fails for anything but `200 OK`.
+    fn file_info<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<FileInfo>> {
+        Box::pin(async move {
+            let resp = self
+                .get(url, &HttpRequestHeaders::default())
+                .await?
+                .require_ok(url)?;
+            Ok(FileInfo {
+                url: url.to_string(),
+                etag: resp.etag,
+                last_modified: resp.last_modified,
+                size: Some(resp.body.len() as u64),
+            })
+        })
+    }
 
     /// Saves `url` to `dest`. Fails for anything but a complete `200 OK` answer.
     fn download<'a>(
@@ -147,7 +175,27 @@ async fn read_body(
     Ok(())
 }
 
+fn header(resp: &reqwest::Response, name: HeaderName) -> Option<String> {
+    let value = resp.headers().get(name)?;
+    value.to_str().ok().map(str::to_string)
+}
+
 impl HttpClient for ReqwestHttpClient {
+    fn file_info<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<FileInfo>> {
+        Box::pin(async move {
+            let request = self.client.head(url).header(USER_AGENT, "yafa/0.1");
+            let resp = request.send().await.map_err(|e| request_error(url, &e))?;
+            require_ok_status(resp.status().as_u16(), url)?;
+            Ok(FileInfo {
+                url: resp.url().to_string(),
+                etag: header(&resp, ETAG),
+                last_modified: header(&resp, LAST_MODIFIED),
+                // The body of this answer is empty, so its own length says nothing.
+                size: header(&resp, CONTENT_LENGTH).and_then(|size| size.parse().ok()),
+            })
+        })
+    }
+
     fn get<'a>(
         &'a self,
         url: &'a str,
@@ -164,16 +212,8 @@ impl HttpClient for ReqwestHttpClient {
 
             let resp = req.send().await.map_err(|e| request_error(url, &e))?;
             let status = resp.status().as_u16();
-            let etag = resp
-                .headers()
-                .get(ETAG)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
-            let last_modified = resp
-                .headers()
-                .get(LAST_MODIFIED)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string);
+            let etag = header(&resp, ETAG);
+            let last_modified = header(&resp, LAST_MODIFIED);
             let mut body = Vec::new();
             read_body(url, resp, MAX_BODY_BYTES, |chunk| {
                 body.extend_from_slice(chunk);

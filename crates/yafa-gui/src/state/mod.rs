@@ -10,6 +10,7 @@ mod overview;
 mod reducer;
 mod render;
 mod settings;
+mod updates;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -58,6 +59,8 @@ pub(crate) const MAX_INSTALL_LIST_HEIGHT: f32 = 124.0;
 
 /// Maximum number of fonts pinned simultaneously in the side-by-side comparison modal.
 pub const MAX_COMPARE_FONTS: usize = 3;
+
+pub(crate) const SIDEBAR_WIDTH: f32 = 232.0;
 
 /// The parts of a font card from top to bottom, in pixels. Card height and layout both use them.
 pub(crate) const CARD_PADDING: f32 = 14.0;
@@ -172,6 +175,13 @@ pub struct AppState {
     pub(crate) looked_up_details: HashSet<String>,
     /// The font whose missing details the user has asked for.
     pub rediscovering: Option<String>,
+    /// New versions of installed fonts by slug, as their sources call them.
+    pub font_updates: HashMap<String, String>,
+    /// The note about new versions has been closed.
+    pub updates_dismissed: bool,
+    pub(crate) has_checked_updates: bool,
+    /// The font whose new version the user has asked about.
+    pub checking_update: Option<String>,
     /// Files whose conflict the user wants to decide later.
     pub snoozed_collisions: HashSet<PathBuf>,
     /// Something that needs a second click before it happens.
@@ -299,6 +309,10 @@ impl AppState {
             copying_system_fonts: HashSet::new(),
             looked_up_details: HashSet::new(),
             rediscovering: None,
+            font_updates: HashMap::new(),
+            updates_dismissed: false,
+            has_checked_updates: false,
+            checking_update: None,
             snoozed_collisions: HashSet::new(),
             confirm: None,
             compare_items: Vec::new(),

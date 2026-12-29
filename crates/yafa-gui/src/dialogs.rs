@@ -531,7 +531,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
                     );
                     (title, detail, "Switch", hairline_hover())
                 }
-                Rebuild::Again(_) => (
+                Rebuild::Again(_) | Rebuild::Update(_) => (
                     format!("Download {what} again?"),
                     format!(
                         "The files of this font will be replaced by the current ones from \

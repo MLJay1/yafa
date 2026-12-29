@@ -190,6 +190,7 @@ fn family_manifest_round_trip() {
         slug: "clash-display".to_string(),
         name: "Clash Display".to_string(),
         source: Some("fontshare".to_string()),
+        source_version: None,
         source_url: Some("https://www.fontshare.com/fonts/clash-display".to_string()),
         designer: Some("Indian Type Foundry".to_string()),
         foundry: Some("Indian Type Foundry".to_string()),

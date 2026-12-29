@@ -16,13 +16,15 @@ use yafa_core::{
 use yafa_gui::{
     AppEffect, AppState, DetailsLookup, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView,
     Rebuild, Recovery, SyncScope, apply_message, copy_system_family, fill_missing_details,
-    import_dropped_paths, load_library, read_library, rebuild_family, recover_library,
-    rediscover_details, resolve_collision, save_edits, save_family_details, uninstall_families,
+    import_dropped_paths, load_library, read_library, read_versions, rebuild_family,
+    recover_library, rediscover_details, resolve_collision, save_edits, save_family_details,
+    save_update_checks, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
     SystemFontOrigin,
 };
+use yafa_sources::{FontSourceOffer, InstalledVersion, ProviderKind, UpdateStatus};
 
 #[path = "../../yafa-core/tests/common/mod.rs"]
 mod common;
@@ -427,6 +429,7 @@ fn an_empty_library_opens_with_the_online_fonts() {
             homepage_url: None,
             is_variable: false,
             download_url: None,
+            version: None,
             preview_font_url: None,
             styles: Vec::new(),
             missing_charsets: Vec::new(),
@@ -974,4 +977,89 @@ fn missing_details_come_from_the_files_and_online_sources() {
     assert!(fill().is_none());
     assert!(ask(&lookup).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "not = [valid");
+}
+
+#[test]
+fn new_versions_are_remembered_until_they_are_installed() {
+    let lab = Lab::used();
+    let file = lab.paths.family_manifest("lato");
+    let version = || FamilyManifest::load(&file).unwrap().source_version;
+    let mut manifest = FamilyManifest::load(&file).unwrap();
+    manifest.source = Some("google_fonts".into());
+    manifest.save(&file).unwrap();
+    let font = |slug: &str| InstalledVersion {
+        slug: slug.into(),
+        offer: FontSourceOffer {
+            provider: ProviderKind::GoogleFonts,
+            provider_font_id: slug.into(),
+            license: LicenseKind::Ofl,
+            license_url: None,
+            homepage_url: None,
+            is_variable: false,
+            download_url: None,
+            version: None,
+            preview_font_url: None,
+            styles: Vec::new(),
+            missing_charsets: Vec::new(),
+        },
+        version: None,
+        installed_at: None,
+    };
+    // The other font comes from somewhere else, and the last one is gone.
+    let fonts = ["lato", "jetbrains-mono", "gone"].map(font).to_vec();
+    let check = |answer: UpdateStatus| {
+        let fonts = read_versions(&lab.paths, fonts.clone());
+        assert_eq!(fonts.len(), 1);
+        save_update_checks(lab.paths.clone(), Some(&lab.os), &fonts, &[answer]).unwrap()
+    };
+    let id = |id: &str| id.to_string();
+
+    // Fonts from before versions were remembered get the one they are found to be.
+    assert!(check(UpdateStatus::Failed(id("offline"))).is_none());
+    assert_eq!(version(), None);
+    assert!(check(UpdateStatus::UpToDate(id("v1"))).is_none());
+    assert_eq!(version(), Some(id("v1")));
+
+    let snap = check(UpdateStatus::Available(id("v2"))).unwrap();
+    assert_eq!(snap.font_updates["lato"], "v2");
+    assert_eq!(version(), Some(id("v1")));
+    // Nothing new, and a failed check doesn't make it forget.
+    assert!(check(UpdateStatus::Available(id("v2"))).is_none());
+    assert!(check(UpdateStatus::Failed(id("offline"))).is_none());
+    assert_eq!(lab.load().font_updates.len(), 1);
+
+    // Another computer has updated the font in the synced folder.
+    let mut manifest = FamilyManifest::load(&file).unwrap();
+    manifest.source_version = Some(id("v2"));
+    manifest.save(&file).unwrap();
+    assert!(lab.load().font_updates.is_empty());
+    assert!(check(UpdateStatus::UpToDate(id("v2"))).is_some());
+}
+
+#[test]
+fn an_update_can_replace_static_fonts_with_a_variable_one() {
+    let lab = lab_with_kept_sans();
+    let update = |format| {
+        let mut trashed = Vec::new();
+        let (report, _) = rebuild_family(
+            lab.paths.clone(),
+            Some(&lab.os),
+            "kept-sans",
+            Rebuild::Update(format),
+            |db| add_kept_sans(&lab, db, &[("Kept-VF.ttf", variable_font())]),
+            |file| {
+                trashed.push(file.to_path_buf());
+                fs::remove_file(file).map_err(|err| err.to_string())
+            },
+        )
+        .unwrap();
+        (report, trashed.len())
+    };
+    // The new font isn't as heavy as the heaviest old one, which therefore stays.
+    let (report, trashed) = update(FormatPreference::StaticPreferred);
+    assert!(report.has_wanted_format);
+    assert_eq!((report.written, report.removed, trashed), (1, 2, 2));
+    let state = lab.saved_state();
+    let active = ActiveSelection::files(["Kept-VF.ttf", "Kept-Black.ttf"].map(String::from));
+    assert_eq!(state.active["kept-sans"], active);
 }

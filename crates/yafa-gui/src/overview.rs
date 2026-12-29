@@ -28,7 +28,7 @@ use crate::theme::{
 use crate::tooltip::tip;
 use crate::widgets::{
     OverviewPictures, Picture, active_hint, dropdown, horizontal, label_btn, modal, modal_panel,
-    preview_note, section_divider, slider_reset, specimen_image, style_dropdown,
+    preview_note, section_divider, slider_reset, small_btn, specimen_image, style_dropdown,
     view_toggle_switch,
 };
 
@@ -335,6 +335,21 @@ pub(crate) fn view_overview_modal<'a>(
         .style(ghost_btn_style(false)),
     );
 
+    let update = state.font_updates.get(&drawer.slug);
+    let update = update.filter(|_| state.has_update(&drawer.slug) && drawer.is_installed);
+    let new_version = update.map(|version| {
+        row![
+            text(format!("A new version is available{}", in_words(version)))
+                .size(12)
+                .color(active_green()),
+            space::horizontal(),
+            tip(
+                small_btn("Update", Message::UpdateFont(drawer.slug.clone()), true),
+                "Download it and put it in the place of the current files",
+            ),
+        ]
+        .align_y(Alignment::Center)
+    });
     let missing = state.missing_details();
     let missing_details = (!missing.is_empty() && drawer.editor.is_none()).then(|| {
         let is_looking = state.rediscovering.as_deref() == Some(&drawer.slug);
@@ -386,6 +401,7 @@ pub(crate) fn view_overview_modal<'a>(
         .align_y(Alignment::Center),
         secondary_actions,
     ]
+    .push(new_version)
     .push(missing_details)
     .push(drawer.editor.as_ref().map(view_details_editor))
     .spacing(12);
@@ -1412,7 +1428,9 @@ fn view_rebuild_choices<'a>(
                 "Switch to Static…",
                 "Replace the file with one per style, for older apps",
             ),
-            Rebuild::Again(_) => ("Re-download…", "Get the current version of these files"),
+            Rebuild::Again(_) | Rebuild::Update(_) => {
+                ("Re-download…", "Get the current version of these files")
+            }
         };
         let button = label_btn(label, 11.0, text_primary(), 24.0)
             .padding([0, 10])
@@ -1420,7 +1438,32 @@ fn view_rebuild_choices<'a>(
             .style(ghost_btn_style(false));
         tip(button, hint)
     });
-    row(buttons).spacing(6).into()
+    let check = state.can_check_for_update().then(|| {
+        let is_checking = state.checking_update.as_deref() == state.drawer_slug();
+        let label = if is_checking {
+            "Checking…"
+        } else {
+            "Check for Updates"
+        };
+        let is_free = state.checking_update.is_none();
+        let button = label_btn(label, 11.0, text_primary(), 24.0)
+            .padding([0, 10])
+            .on_press_maybe(is_free.then_some(Message::CheckForUpdate))
+            .style(ghost_btn_style(false));
+        tip(button, "Ask the source of this font for a new version")
+    });
+    row(check.into_iter().chain(buttons)).spacing(6).into()
+}
+
+/// Adds the number of a version. Many sources only have codes for them.
+fn in_words(version: &str) -> String {
+    let number = version.strip_prefix('v').unwrap_or(version);
+    let is_number = |c: char| c.is_ascii_digit() || c == '.';
+    if number.len() <= 12 && !number.is_empty() && number.chars().all(is_number) {
+        format!(": {version}")
+    } else {
+        String::new()
+    }
 }
 
 /// The license by name, unless it isn't known.

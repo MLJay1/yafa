@@ -319,6 +319,9 @@ pub struct UserPreferences {
     pub commercial_safe_only: bool,
     #[serde(default = "default_true")]
     pub activate_on_install: bool,
+    /// Asks the online sources of installed fonts for new versions once a day.
+    #[serde(default = "default_true")]
+    pub check_font_updates: bool,
     #[serde(default)]
     pub convert_woff2_on_import: bool,
     /// A click on a preview lets the user type in it. Otherwise it selects the font.
@@ -428,6 +431,7 @@ impl Default for UserPreferences {
             format_preference: FormatPreference::default(),
             commercial_safe_only: true,
             activate_on_install: true,
+            check_font_updates: true,
             convert_woff2_on_import: false,
             edit_previews: true,
             preview_alignment: PreviewAlignment::default(),
@@ -582,6 +586,7 @@ impl YafaState {
             format_preference,
             commercial_safe_only,
             activate_on_install,
+            check_font_updates,
             convert_woff2_on_import,
             edit_previews,
             preview_alignment,
@@ -608,6 +613,11 @@ impl YafaState {
             &mut to.activate_on_install,
             &from.activate_on_install,
             activate_on_install,
+        );
+        merge_value(
+            &mut to.check_font_updates,
+            &from.check_font_updates,
+            check_font_updates,
         );
         merge_value(
             &mut to.convert_woff2_on_import,
@@ -847,6 +857,10 @@ pub struct FamilyManifest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// What `source` called the version of the files when they were downloaded. Only comparable
+    /// with what the same source says later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1026,6 +1040,7 @@ impl FamilyManifest {
             slug,
             name: meta.family_name.clone(),
             source,
+            source_version: None,
             source_url: meta.license_url.clone(),
             designer: meta.designer.clone(),
             foundry: meta.manufacturer.clone(),
@@ -1127,6 +1142,7 @@ mod tests {
             slug: "lato".into(),
             name: "Lato".into(),
             source: Some("google_fonts".into()),
+            source_version: None,
             source_url: Some(LICENSE_PAGE.into()),
             designer: Some("Me".into()),
             foundry: Some("  ".into()),

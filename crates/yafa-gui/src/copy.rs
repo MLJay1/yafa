@@ -155,6 +155,7 @@ mod tests {
             homepage_url: Some("https://fonts.google.com/specimen/Open+Sans".into()),
             is_variable: false,
             download_url: None,
+            version: None,
             preview_font_url: None,
             styles: cuts
                 .iter()

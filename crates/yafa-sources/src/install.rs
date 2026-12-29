@@ -225,6 +225,14 @@ struct GfInlineFile {
 struct GfFileRef {
     filename: String,
     url: String,
+    #[serde(default)]
+    date: Option<GfDate>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GfDate {
+    #[serde(default)]
+    seconds: i64,
 }
 
 impl GfFileRef {
@@ -242,6 +250,25 @@ impl GfFileRef {
 }
 
 impl GfDownloadList {
+    /// What Google calls this version of the family, and when it was published.
+    pub(crate) fn version(&self) -> Option<(String, Option<i64>)> {
+        // Every address has it: https://fonts.gstatic.com/s/inter/v21/….ttf
+        let version_of = |file: &GfFileRef| {
+            let is_version = |part: &&str| {
+                part.strip_prefix('v')
+                    .is_some_and(|number| number.parse::<u32>().is_ok())
+            };
+            file.url.split('/').find(is_version).map(str::to_string)
+        };
+        let fonts = || self.file_refs.iter().filter(|file| file.is_font());
+        let versions: BTreeSet<String> = fonts().filter_map(version_of).collect();
+        let date = fonts()
+            .filter_map(|file| Some(file.date.as_ref()?.seconds))
+            .max();
+        let version = versions.into_iter().collect::<Vec<_>>().join(" ");
+        (!version.is_empty()).then_some((version, date))
+    }
+
     /// Web address of the variable font for one slope.
     pub(crate) fn variable_font_url(&self, italic: bool) -> Option<&str> {
         let vars: Vec<&GfFileRef> = self

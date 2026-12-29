@@ -58,6 +58,7 @@ fn online(slug: &str) -> MergedCatalogFamily {
             homepage_url: None,
             is_variable: false,
             download_url: Some(format!("https://example.com/{slug}.zip")),
+            version: None,
             preview_font_url: None,
             styles: Vec::new(),
             missing_charsets: Vec::new(),

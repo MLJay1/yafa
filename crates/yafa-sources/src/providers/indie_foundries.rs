@@ -191,6 +191,7 @@ fn catalog_entry(font: OpenFoundryFont) -> CatalogEntry {
         axes: font.axes,
         styles,
         download_url: Some(font.base),
+        version: None,
         preview_font_url,
         tags,
         tag_weights: BTreeMap::new(),

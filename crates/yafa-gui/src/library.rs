@@ -8,14 +8,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use yafa_core::{
     ActiveSelection, CacheDb, CollisionPolicy, FamilyCollision, FamilyDetails, FamilyManifest,
-    FontBuild, FontStyle, FormatPreference, IndexedFontFile, IngestOptions, IngestReport,
-    InstallFamily, LibraryIssue, LibraryProblem, LicenseKind, ReconcileOptions, ReconcileReport,
-    YafaPaths, YafaState, ingest_and_settle_source_with_woff2, ingest_with_options,
-    latest_state_backup, open_library_state, parse_font_file, reconcile_library,
-    record_state_backup, replace_library_state,
+    FontBuild, FontStyle, FontUpdate, FormatPreference, IndexedFontFile, IngestOptions,
+    IngestReport, InstallFamily, LibraryIssue, LibraryProblem, LicenseKind, ReconcileOptions,
+    ReconcileReport, YafaPaths, YafaState, ingest_and_settle_source_with_woff2,
+    ingest_with_options, latest_state_backup, open_library_state, parse_font_file,
+    reconcile_library, record_state_backup, replace_library_state,
 };
 use yafa_os::{OsFontManager, sync_active_fonts};
-use yafa_sources::FontSourceOffer;
+use yafa_sources::{FontSourceOffer, InstalledVersion, UpdateStatus};
 
 use crate::edits::StateEdit;
 use crate::installs::{listed, plural};
@@ -480,12 +480,14 @@ pub enum Rebuild {
     Switch(FormatPreference),
     /// The same files again, as the source has them now.
     Again(FormatPreference),
+    /// A new version of the same files.
+    Update(FormatPreference),
 }
 
 impl Rebuild {
     pub fn format(self) -> FormatPreference {
         match self {
-            Self::Switch(format) | Self::Again(format) => format,
+            Self::Switch(format) | Self::Again(format) | Self::Update(format) => format,
         }
     }
 }
@@ -550,7 +552,10 @@ pub fn rebuild_family(
     let wants_variable = rebuild.format() == FormatPreference::VariablePreferred;
     let is_switch = matches!(rebuild, Rebuild::Switch(_));
     let is_wanted = |build: &FontBuild| build.is_variable() == wants_variable;
-    report.has_wanted_format = files.iter().any(|(_, build)| is_wanted(build));
+    // A new version can come as a variable font only.
+    let is_update = matches!(rebuild, Rebuild::Update(_));
+    let may_become_variable = is_update && !wants_variable;
+    report.has_wanted_format = is_update || files.iter().any(|(_, build)| is_wanted(build));
 
     let mut selection_changed = false;
     for (old, old_build) in files.iter().filter(|(path, _)| !is_new(path)) {
@@ -559,7 +564,8 @@ pub fn rebuild_family(
             .filter(|(path, build)| {
                 path != old
                     && (is_new(path) && build.is_same_style(old_build)
-                        || is_switch && is_wanted(build) && build.covers(old_build))
+                        || is_switch && is_wanted(build) && build.covers(old_build)
+                        || may_become_variable && is_new(path) && build.covers(old_build))
             })
             .map(|(path, _)| path.as_path())
             .collect();
@@ -608,6 +614,103 @@ pub(crate) fn set_family_source(paths: &YafaPaths, slug: &str, offer: &FontSourc
         // Only the name of the source would be outdated.
         let _ = manifest.save(&file);
     }
+}
+
+/// Remembers which version of a font has just been downloaded from `source`.
+pub(crate) fn set_family_version(
+    paths: &YafaPaths,
+    db: &CacheDb,
+    slug: &str,
+    source: &str,
+    version: Option<&str>,
+) {
+    let file = paths.family_manifest(slug);
+    if let Ok(mut manifest) = FamilyManifest::load(&file)
+        && manifest.source.as_deref() == Some(source)
+    {
+        manifest.source_version = version.map(str::to_string);
+        // Without it, Yafa goes by the dates of the files.
+        let _ = manifest.save(&file);
+        let _ = db.delete_font_update(slug);
+    }
+}
+
+/// What the user wants to know about a font, and the library if it has changed.
+#[derive(Debug, Clone)]
+pub struct UpdateCheck {
+    pub snapshot: Option<Box<LibrarySnapshot>>,
+    pub status: UpdateStatus,
+}
+
+/// Fills in the versions of `fonts` that `family.toml` knows, and leaves out the fonts that come
+/// from another source by now.
+pub fn read_versions(paths: &YafaPaths, fonts: Vec<InstalledVersion>) -> Vec<InstalledVersion> {
+    let read = |mut font: InstalledVersion| {
+        let manifest = FamilyManifest::load(&paths.family_manifest(&font.slug)).ok()?;
+        font.version = manifest.source_version;
+        (manifest.source.as_deref() == Some(font.offer.provider.as_str())).then_some(font)
+    };
+    fonts.into_iter().filter_map(read).collect()
+}
+
+/// Remembers what the sources have said about `fonts`. Returns the library if that has changed
+/// which ones can be updated.
+pub fn save_update_checks(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    fonts: &[InstalledVersion],
+    answers: &[UpdateStatus],
+) -> Result<Option<LibrarySnapshot>, String> {
+    let index_error = |err| format!("The font index could not be opened: {err}");
+    let db = CacheDb::open(&paths.cache_db).map_err(index_error)?;
+    let before = db.font_updates().map_err(index_error)?;
+    for (font, answer) in fonts.iter().zip(answers) {
+        let file = paths.family_manifest(&font.slug);
+        let source = font.offer.provider.as_str();
+        // It can have been updated or removed while the source was asked.
+        let Ok(mut manifest) = FamilyManifest::load(&file) else {
+            continue;
+        };
+        if manifest.source.as_deref() != Some(source) || manifest.source_version != font.version {
+            continue;
+        }
+        let saved = match answer {
+            UpdateStatus::Available(latest) => db.set_font_update(&FontUpdate {
+                slug: font.slug.clone(),
+                source: source.to_string(),
+                installed_version: font.version.clone(),
+                latest_version: latest.clone(),
+            }),
+            UpdateStatus::UpToDate(version) | UpdateStatus::CannotTell(version) => {
+                if font.version.is_none() {
+                    manifest.source_version = Some(version.clone());
+                    // Tried again next time.
+                    let _ = manifest.save(&file);
+                }
+                db.delete_font_update(&font.slug)
+            }
+            UpdateStatus::Failed(_) => Ok(()),
+        };
+        saved.map_err(index_error)?;
+    }
+    let has_changed = db.font_updates().map_err(index_error)? != before;
+    drop(db);
+    Ok(has_changed.then(|| load_library(paths, os, LoadOptions::again())))
+}
+
+/// New versions that are still newer than what is in the library.
+fn valid_updates(paths: &YafaPaths, db: &CacheDb) -> HashMap<String, String> {
+    let updates = db.font_updates().unwrap_or_default().into_iter();
+    let is_valid = |update: &FontUpdate| {
+        FamilyManifest::load(&paths.family_manifest(&update.slug)).is_ok_and(|manifest| {
+            manifest.source.as_ref() == Some(&update.source)
+                && manifest.source_version == update.installed_version
+        })
+    };
+    updates
+        .filter(is_valid)
+        .map(|update| (update.slug, update.latest_version))
+        .collect()
 }
 
 /// The fonts in a folder that hold a single style or are variable.
@@ -882,6 +985,7 @@ fn read_index(snap: &mut LibrarySnapshot, db: &CacheDb) {
             snap.license_texts.insert(fam.slug.clone(), text);
         }
     }
+    snap.font_updates = valid_updates(&snap.paths, db);
     snap.local_preview_files = previews;
     snap.local_families = families;
 }
@@ -923,6 +1027,7 @@ impl LibrarySnapshot {
             local_preview_files: HashMap::<String, PathBuf>::new(),
             local_files_by_family: HashMap::new(),
             license_texts: HashMap::new(),
+            font_updates: HashMap::new(),
             notice: None,
             problem: None,
             backup_age: None,

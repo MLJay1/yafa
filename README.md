@@ -36,6 +36,7 @@
 - Activate fonts only while you need them, one at a time or a whole collection at once. No administrator rights needed.
 - Sort fonts into collections, and add favorites, tags and notes. Export a collection as a `.zip`.
 - Import `.ttf`, `.otf` and `.zip` files with a dialog, by drag and drop, or by putting them into the inbox folder. `.woff2` files can be converted during import.
+- See when a source has a new version of an installed font, and update it with one click. Your notes, tags and collections stay.
 - Undo activations and changes to collections with `Ctrl+Z`.
 
 **Make it yours**

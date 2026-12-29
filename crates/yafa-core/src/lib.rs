@@ -24,7 +24,7 @@ pub use config::{
 };
 pub use db::{
     CacheDb, CatalogCacheRow, FamilyDetail, FamilyRecord, FamilySummary, FileFingerprint,
-    FileStamp, IndexedFontFile, ProviderSyncState, SearchQuery, SystemFontFile,
+    FileStamp, FontUpdate, IndexedFontFile, ProviderSyncState, SearchQuery, SystemFontFile,
 };
 pub use error::{Result, YafaError};
 pub use export::{ExportReport, export_collection_zip, export_families_zip};

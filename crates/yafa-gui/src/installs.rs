@@ -160,7 +160,13 @@ fn rebuild_summary(name: &str, rebuild: Rebuild, report: &RebuildReport) -> Stri
             kind(rebuild.format())
         ),
         Rebuild::Switch(format) => format!("{name} is installed as {} now.", kind(format)),
-        Rebuild::Again(_) if report.written == 0 => format!("{name} was up to date already."),
+        Rebuild::Again(_) | Rebuild::Update(_) if report.written == 0 => {
+            format!("{name} was up to date already.")
+        }
+        Rebuild::Update(_) => {
+            let files = plural(report.written, "file");
+            format!("Updated {name} ({files}).")
+        }
         Rebuild::Again(_) => {
             let files = plural(report.written, "file");
             format!("Downloaded {name} again ({files}).")

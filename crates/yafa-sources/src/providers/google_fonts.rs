@@ -315,6 +315,7 @@ pub fn parse_metadata_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             axes,
             styles,
             download_url: Some(download_url),
+            version: None,
             preview_font_url,
             tags,
             tag_weights: BTreeMap::new(),

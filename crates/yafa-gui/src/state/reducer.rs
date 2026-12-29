@@ -47,6 +47,8 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     | AppEffect::SaveFamilyDetails { .. }
                     | AppEffect::FillMissingDetails(_)
                     | AppEffect::RediscoverDetails(_)
+                    | AppEffect::CheckAllForUpdates(_)
+                    | AppEffect::CheckForUpdate(_)
                     | AppEffect::ResolveCollisions { .. }
             )
         });
@@ -481,6 +483,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::CatalogSynced(result) => {
             state.catalog_synced(result, &mut effects);
             state.fill_missing_details(&mut effects);
+            state.check_all_for_updates(&mut effects);
         }
         Message::RetryFailedProviders => state.retry_failed_providers(&mut effects),
         Message::DismissProviderFailures => state.provider_failures.clear(),
@@ -573,6 +576,24 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::RediscoverDetails => state.rediscover_details(&mut effects),
         Message::DetailsRediscovered { slug, result } => {
             state.details_rediscovered(&slug, result, &mut effects)
+        }
+        Message::CheckForUpdate => state.check_for_update(&mut effects),
+        Message::UpdateChecked { slug, result } => {
+            state.update_checked(&slug, result, &mut effects)
+        }
+        Message::UpdateFont(slug) => state.update_fonts(vec![slug], &mut effects),
+        Message::UpdateAllFonts => {
+            let slugs = state.font_updates.keys().cloned();
+            let mut slugs: Vec<String> = slugs.collect();
+            slugs.sort();
+            state.update_fonts(slugs, &mut effects);
+        }
+        Message::DismissUpdates => state.updates_dismissed = true,
+        Message::ToggleUpdateChecks => {
+            let preferences = &mut state.yafa_state.preferences;
+            preferences.check_font_updates = !preferences.check_font_updates;
+            effects.push(AppEffect::SaveStateOnly);
+            state.check_all_for_updates(&mut effects);
         }
         Message::AskRebuild(rebuild) => state.ask_rebuild(rebuild),
         Message::ModalTextChanged(text) => {

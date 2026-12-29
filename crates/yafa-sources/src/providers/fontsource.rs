@@ -217,6 +217,7 @@ pub fn parse_fontsource_json(raw: &str) -> Result<Vec<CatalogEntry>> {
             axes: Vec::new(),
             styles,
             download_url: Some(format!("https://api.fontsource.org/v1/fonts/{}", item.id)),
+            version: None,
             preview_font_url: Some(fontsource_file_url(
                 &item.id,
                 &def_subset,
