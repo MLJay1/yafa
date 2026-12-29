@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Builds and packages Yafa for Windows (x86_64) into a distributable ZIP archive with a SHA-256 checksum.
+    Builds and packages Yafa for Windows (x86_64) as a ZIP archive and as a single yafa.exe, each with a SHA-256 checksum.
 
 .PARAMETER Version
     Version in the name of the archive (default: the one in Cargo.toml).
 
 .PARAMETER OutDir
-    Output directory for the generated ZIP and .sha256 files (default: dist).
+    Output directory for the generated .zip, .exe and .sha256 files (default: dist).
 
 .PARAMETER SkipBuild
     Skip running `cargo build --release -p yafa-gui` and package the existing release binary.
@@ -140,7 +140,10 @@ if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
 $archiveBaseName = "yafa-$Version-windows-x86_64"
 $archiveName = "$archiveBaseName.zip"
 $archivePath = Join-Path $outDirFull $archiveName
-$shaPath = "$archivePath.sha256"
+
+# No version in the name, so that a new version replaces the old file and shortcuts keep working.
+$standaloneName = "yafa.exe"
+$standalonePath = Join-Path $outDirFull $standaloneName
 
 $stagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("yafa-stage-" + [System.Guid]::NewGuid().ToString("N"))
 $stageDir = Join-Path $stagingRoot $archiveBaseName
@@ -175,21 +178,19 @@ try {
         $false
     )
 
-    $hashInfo = Get-FileHash -LiteralPath $archivePath -Algorithm SHA256
-    $hashHex = $hashInfo.Hash.ToLowerInvariant()
+    Copy-Item -LiteralPath $binaryPath -Destination $standalonePath -Force
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($shaPath, "$hashHex  $archiveName`n", $utf8NoBom)
-
-    $archiveItem = Get-Item -LiteralPath $archivePath
-    $sizeMb = "{0:N2}" -f ($archiveItem.Length / 1MB)
-
     Write-Host ""
-    Write-Host "Package created successfully:"
-    Write-Host "  Archive : $archivePath"
-    Write-Host "  Size    : $sizeMb MB"
-    Write-Host "  SHA-256 : $hashHex"
-    Write-Host "  Checksum: $shaPath"
+    Write-Host "Packages created successfully:"
+    foreach ($name in @($archiveName, $standaloneName)) {
+        $path = Join-Path $outDirFull $name
+        $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        [System.IO.File]::WriteAllText("$path.sha256", "$hash  $name`n", $utf8NoBom)
+        $sizeMb = "{0:N2}" -f ((Get-Item -LiteralPath $path).Length / 1MB)
+        Write-Host "  $path"
+        Write-Host "    $sizeMb MB, SHA-256 $hash"
+    }
 } finally {
     if (Test-Path -LiteralPath $stagingRoot) {
         Remove-Item -LiteralPath $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
