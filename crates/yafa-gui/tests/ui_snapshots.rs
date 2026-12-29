@@ -2422,10 +2422,9 @@ async fn pictures_for_the_readme() {
     lab.capture("readme_filters.png");
 
     lab.show(library());
-    lab.send(Message::SetPalette(AppPalette::Paper));
-    lab.send(Message::FontSizeChanged(76.0));
-    window(&mut lab, 700.0);
-    lab.right_click(FIRST_NAME.0, FIRST_NAME.1);
-    lab.send(Message::ShowMenuCollections);
-    lab.capture("readme_paper.png");
+    lab.send(Message::SetDesign(Design::Cupertino));
+    lab.send(Message::SetPalette(AppPalette::Sky));
+    lab.send(Message::ToggleSettings);
+    window(&mut lab, 760.0);
+    lab.capture("readme_themes.png");
 }

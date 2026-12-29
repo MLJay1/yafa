@@ -545,6 +545,8 @@ fn view_design_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
 fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
     let colors = Palette::of(appearance);
     let shape = Shape::of(appearance.design);
+    // Suits the button around it, which has the design that is chosen.
+    let corner = crate::design::shape().choice.min(6.0);
     let block = |fill: Color, outline: Color, radius: f32| {
         container(space::horizontal())
             .width(Length::Fill)
@@ -606,7 +608,10 @@ fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
         .width(36)
         .height(Length::Fill)
         .padding(5)
-        .style(move |_| container::Style::from(sidebar_bg));
+        .style(move |_| container::Style {
+            border: iced::border::rounded(iced::border::left(corner)),
+            ..container::Style::from(sidebar_bg)
+        });
 
     // Smaller than in the window. Lines instead of a gap are there all the same.
     let gap = shape.card_gap * 0.3;
@@ -676,12 +681,22 @@ fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(gap)
-        .style(move |_| container::Style::from(content_bg));
+        .style(move |_| container::Style {
+            border: iced::border::rounded(iced::border::right(corner)),
+            ..container::Style::from(content_bg)
+        });
     container(row![sidebar, content])
         .width(Length::Fill)
         .height(Length::Fixed(78.0))
         .padding(1)
-        .style(move |_| tile_style(sidebar_bg, colors.hairline))
+        .style(move |_| container::Style {
+            border: Border {
+                color: colors.hairline,
+                width: 1.0,
+                radius: corner.into(),
+            },
+            ..Default::default()
+        })
         .into()
 }
 

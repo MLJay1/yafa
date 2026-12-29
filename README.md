@@ -5,8 +5,8 @@
 <h1 align="center">Yafa</h1>
 
 <p align="center">
-  Yet Another Font App: a fast font manager for designers, for Windows and Linux.<br>
-  Browse free fonts from seven sources, try them with your own text, and install them with one click.
+  A font manager for Windows and Linux.<br>
+  Find free fonts online, install them, and activate only the ones you need.
 </p>
 
 <p align="center">
@@ -16,103 +16,89 @@
 
 ![The library in Yafa, with four fonts in two columns and collections on the left](docs/images/library.png)
 
-> **Status:** Yafa is young (version 0.1.0). There are no ready-made downloads yet, so for now you [build it yourself](#build-and-run).
-
 ## Features
 
-**Find fonts**
-- Search the fonts on your computer and the online catalogs in one place: fuzzy, exact, or with a `"quoted phrase"`.
-- Filter by source, classification, mood, script, install status and your own tags.
-- Browse Online shows only fonts marked as free for commercial use, unless you switch that off.
-- See your own text in every font, as a list or in one to three columns. Each view remembers its layout.
+**Find and install**
+- Search seven online catalogs and your own fonts in one place, with typo-tolerant or exact search.
+- Filter by source, classification, style, script, license and your own tags.
+- Preview every font with your own text, as a list or in up to three columns.
+- Install with one click, and update when the source has a new version.
 
-**Look closer**
-- Preview a font as a headline, a paragraph, or a waterfall of sizes.
-- Move the axes of variable fonts, pick their named instances, and switch OpenType features on and off.
-- Browse all glyphs, and check whether a font has the characters you need.
-- Compare fonts side by side, or as a pair of heading and body text, in your own colors with their contrast ratio.
+**Inspect and compare**
+- View a font as a headline, a paragraph, or in a range of sizes.
+- Adjust variable axes, toggle OpenType features, and browse all glyphs.
+- Check whether a font has the characters you need.
+- Compare up to three fonts, or pair a heading with body text, in your own colors.
 
-**Keep order**
-- Activate fonts only while you need them, one at a time or a whole collection at once. No administrator rights needed.
-- Sort fonts into collections, and add favorites, tags and notes. Export a collection as a `.zip`.
-- Import `.ttf`, `.otf` and `.zip` files with a dialog, by drag and drop, or by putting them into the inbox folder. `.woff2` files can be converted during import.
-- Move fonts you installed without Yafa into the library. They stay available to your other apps, and the old files go to the Recycle Bin.
-- See when a source has a new version of an installed font, and update it with one click. Your notes, tags and collections stay.
-- Undo activations and changes to collections with `Ctrl+Z`.
+**Organize**
+- Activate and deactivate single fonts or whole collections, without administrator rights.
+- Use collections, favorites, tags and notes. Export a collection as a `.zip` file.
+- Import `.ttf`, `.otf` and `.ttc` files, folders and `.zip` archives. `.woff2` files can be converted during import (off by default).
+- Move fonts that you installed without Yafa into the library.
 
-**Make it yours**
-- Three themes for the shapes (Editorial, Standard, and Fluent like Windows 11), each with any of twelve color palettes. Also a contrast slider and a choice of icons for the window.
-- Choose the view Yafa starts with, and change almost any keyboard shortcut.
+**Customize**
+- Combine eight themes with twelve color palettes, light and dark.
+- Change the keyboard shortcuts, the start view and the contrast.
 
-| Overview of a font | Heading and body text as a pair |
+| Font overview | Comparing fonts |
 | :---: | :---: |
 | ![The overview of Open Sans with its variable axes](docs/images/overview.png) | ![A heading in Open Sans above text in Lato, on a cream background](docs/images/compare.png) |
-| **Filters and tags** | **The Paper palette, with the right-click menu** |
-| ![The filter panel with sources, moods and scripts](docs/images/filters.png) | ![The library in the light Paper palette](docs/images/paper.png) |
+| **Filters and tags** | **Themes and palettes** |
+| ![The filter panel with sources, styles and scripts](docs/images/filters.png) | ![The appearance settings with eight themes and twelve palettes](docs/images/themes.png) |
+
+## Installation
+
+Download the archive for your system from the [releases page](https://github.com/MLJay1/yafa/releases). Each one has a `.sha256` file to check the download with.
+
+### Windows 10 and 11 (64-bit)
+
+Unpack the `.zip` file and start `yafa.exe`. It is a single file that you can keep anywhere.
+
+The program is not signed. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**.
+
+### Linux (x86_64)
+
+Unpack the `.tar.gz` file and start `yafa`. To add it to your applications menu, run this in the unpacked folder:
+
+```sh
+install -Dm755 yafa ~/.local/bin/yafa
+install -Dm644 yafa.desktop ~/.local/share/applications/yafa.desktop
+install -Dm644 yafa.png ~/.local/share/icons/hicolor/256x256/apps/yafa.png
+install -Dm644 yafa.svg ~/.local/share/icons/hicolor/scalable/apps/yafa.svg
+```
+
+Yafa needs glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36) or newer, OpenSSL 3 and fontconfig, which most desktop systems have. File dialogs use the desktop portal or `zenity`.
+
+macOS is not supported.
 
 ## Font sources
 
-| Source | What you find there |
+| Source | Content |
 | :--- | :--- |
-| [Google Fonts](https://fonts.google.com) | The large catalog, with detailed tags |
+| [Google Fonts](https://fonts.google.com) | The full catalog, with detailed tags |
 | [Fontshare](https://www.fontshare.com) | Free fonts by the Indian Type Foundry |
 | [Fontsource](https://fontsource.org) | Open-source fonts that are not on Google Fonts |
-| [Nerd Fonts](https://www.nerdfonts.com) | Coding fonts with extra icons |
-| Indie Open Foundries | Over 90 hand-picked fonts from [Velvetyne](https://velvetyne.fr), [Collletttivo](https://www.collletttivo.it), [The League of Moveable Type](https://www.theleagueofmoveabletype.com), GitHub projects and more |
+| [Nerd Fonts](https://www.nerdfonts.com) | Coding fonts with additional icons |
+| Indie Open Foundries | Over 90 selected fonts from [Velvetyne](https://velvetyne.fr), [Collletttivo](https://www.collletttivo.it), [The League of Moveable Type](https://www.theleagueofmoveabletype.com), GitHub projects and others |
 | [Font Squirrel](https://www.fontsquirrel.com) | Fonts that are free for commercial use |
-| [Font Library](https://fontlibrary.org) | Free fonts, published by the designers themselves |
+| [Font Library](https://fontlibrary.org) | Free fonts published by their designers |
 
-A font offered by several sources appears once. Yafa suggests the source with the most complete files, and you can choose another. Each source can be switched off in the settings.
+A font that several sources offer is listed once, and you can choose which source to install it from. Each source can be switched off in the settings.
 
-Yafa is not affiliated with these sources. The fonts belong to their authors and come with their own licenses. The commercial filter relies on what the sources say, so read a font's license before you use it in your work.
+Yafa is not affiliated with these sources. Fonts belong to their authors and have their own licenses. By default, only fonts marked as free for commercial use are listed. That relies on the information of the sources, so check the license of a font before you use it in your work.
 
-**Privacy:** Yafa needs no account and has no tracking. It connects only to the sources that are switched on and the servers that host their files, to load font lists, previews and downloads.
+## Your files
 
-## Build and run
-
-You need a recent stable version of [Rust](https://rustup.rs).
-
-- **Windows** also needs the "Desktop development with C++" workload of the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).
-- **Linux** also needs a few packages. On Debian and Ubuntu:
-
-  ```sh
-  sudo apt-get install libfontconfig1-dev libssl-dev pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev
-  ```
-
-Then:
-
-```sh
-git clone https://github.com/MLJay1/yafa.git
-cd yafa
-cargo run --release -p yafa-gui
-```
-
-The program is then at `target/release/yafa` (`yafa.exe` on Windows). You can move it anywhere.
-
-To build an archive to pass on, with a checksum, run the script for your system. The result is in `dist`:
-
-```sh
-./scripts/package-linux.sh          # Linux
-```
-
-```powershell
-.\scripts\package-windows.ps1       # Windows
-```
-
-macOS is not supported yet.
-
-## Where your fonts are
-
-On the first start you choose a folder for your fonts. The default is `YafaFonts` in your home folder:
+On the first start, you choose a folder for your fonts. The default is `YafaFonts` in your home folder:
 
 ```text
 YafaFonts/
-├── inbox/       Put font files or .zip archives here and Yafa files them for you
-├── library/     One folder per font family, with its license
-└── yafa.toml    Your collections, tags, favorites, active fonts and most settings
+├── inbox/       Files placed here are imported automatically
+├── library/     One folder per font family, with its license and details
+└── yafa.toml    Collections, tags, favorites, active fonts and settings
 ```
 
-These are ordinary files that you can back up, or sync between computers. Files that can't be imported are never deleted; they go to `inbox/_skipped`.
+These are ordinary files that you can back up or sync between computers. Files that can't be imported are moved to `inbox/_skipped`, not deleted. Fonts that you uninstall or replace go to the recycle bin.
 
 | | Windows | Linux |
 | :--- | :--- | :--- |
@@ -120,7 +106,11 @@ These are ordinary files that you can back up, or sync between computers. Files 
 | Cache, and backups of `yafa.toml` | `%LOCALAPPDATA%\yafa` | `~/.cache/yafa` |
 | Active fonts | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\yafa` | `~/.local/share/fonts/yafa` |
 
-The fonts of your system are shown too, but Yafa never changes them.
+Yafa also lists the fonts of your system. It only changes those that you installed yourself, and only when you move them into the library.
+
+## Privacy
+
+Yafa has no accounts, no tracking and no telemetry. It connects to the sources that are switched on, to load catalogs, previews and fonts, and to GitHub for its list of indie fonts. Once a day, it asks the sources whether installed fonts have a new version. You can switch that off in the settings.
 
 ## Keyboard shortcuts
 
@@ -132,7 +122,7 @@ The fonts of your system are shown too, but Yafa never changes them.
 | `Space` | Activate or deactivate |
 | `Ctrl+A` | Select all fonts |
 | `Delete` | Uninstall selected fonts |
-| `Ctrl+Z` | Undo the last change |
+| `Ctrl+Z` | Undo the last change to active fonts, favorites, tags or collections |
 | `Ctrl+I` | Import fonts |
 | `Ctrl+R` or `F5` | Refresh all font lists |
 | `Ctrl+Shift+C` | Switch between list and columns |
@@ -144,34 +134,47 @@ The fonts of your system are shown too, but Yafa never changes them.
 
 All of them can be changed under **Settings → Keyboard Shortcuts**, except `Esc`, `Ctrl+Tab` and the arrow keys.
 
-## Development
+## Building from source
 
-Yafa is written in Rust, with [iced](https://iced.rs) for the interface.
+You need a recent stable version of [Rust](https://rustup.rs), and:
+
+- **Windows:** the "Desktop development with C++" workload of the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+- **Linux:** `pkg-config` and the OpenSSL headers, on Debian and Ubuntu `sudo apt install pkg-config libssl-dev`
+
+```sh
+git clone https://github.com/MLJay1/yafa.git
+cd yafa
+cargo run --release -p yafa-gui
+```
+
+`scripts/package-windows.ps1` and `scripts/package-linux.sh` build the release archives in `dist`.
+
+The interface uses [iced](https://iced.rs). The code is divided into five crates:
 
 | Crate | Purpose |
 | :--- | :--- |
 | `yafa-core` | Library folder, settings, search index, import |
 | `yafa-sources` | Online sources, downloads, preview cache |
-| `yafa-render` | Drawing text with any font, axis and feature |
-| `yafa-os` | Activating fonts on Windows and Linux |
+| `yafa-render` | Text rendering with axes and OpenType features |
+| `yafa-os` | Font activation on Windows and Linux |
 | `yafa-gui` | The desktop app |
+
+Before you open a pull request, run:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-
-# Renders headless UI snapshots into target/ui-snapshots without opening a window
-cargo test -p yafa-gui --test ui_snapshots -- --ignored
 ```
 
-Bug reports and pull requests are welcome.
+[Bug reports](https://github.com/MLJay1/yafa/issues) and pull requests are welcome.
 
 ## License
 
-Yafa is available under the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), whichever you prefer. Contributions are accepted under the same terms.
+Yafa is available under the [MIT license](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option. Contributions are accepted under the same terms.
 
 ## Credits
 
 - App icon, redrawn for Yafa: <a href="https://www.flaticon.com/free-icons/letter-y" title="letter y icons">Letter y icons created by NajmunNahar - Flaticon</a>
+- Typeface of the Terminal theme: [Inconsolata](https://github.com/googlefonts/Inconsolata), under the [SIL Open Font License](crates/yafa-gui/assets/fonts/Inconsolata-OFL.txt)
 - Fonts in the tests and pictures: JetBrains Mono, Lato, Open Sans and Source Sans 3, under the [SIL Open Font License](https://openfontlicense.org). Details are in [tests/fixtures](tests/fixtures/README.md).

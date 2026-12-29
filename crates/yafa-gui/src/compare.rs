@@ -105,9 +105,9 @@ pub fn view_compare_modal<'a>(
         column![
             text("Compare & Pair Fonts").size(22).color(text_primary()),
             text(if pairing {
-                "Evaluate heading and body copy rhythm together on one canvas."
+                "A heading and its body text, each in its own font."
             } else {
-                "Inspect up to 3 typefaces side by side at matching or independent sizes."
+                "Up to 3 fonts side by side, at the same or at different sizes."
             })
             .size(12)
             .color(text_muted()),
