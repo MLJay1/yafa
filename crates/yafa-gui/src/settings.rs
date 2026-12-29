@@ -644,7 +644,8 @@ fn design_hint(design: Design) -> &'static str {
 
 /// All palettes side by side, each in its own colors.
 fn view_palette_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
-    let tiles = AppPalette::ALL.map(|palette| {
+    const TILES_PER_ROW: usize = 6;
+    let tile = |&palette: &AppPalette| {
         let is_chosen = appearance.palette == palette;
         let colors = Palette::of(Appearance {
             palette,
@@ -677,11 +678,14 @@ fn view_palette_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
         let choose = Message::SetPalette(palette);
         let tile = sample_btn(sample, palette.label(), is_chosen, choose);
         tip(tile, palette_hint(palette))
-    });
+    };
+    let rows = AppPalette::ALL
+        .chunks(TILES_PER_ROW)
+        .map(|palettes| row(palettes.iter().map(tile)).spacing(6).into());
     outlined(
         column![
             text("Palette").size(14).color(text_primary()),
-            row(tiles).spacing(6),
+            column(rows).spacing(6),
         ]
         .spacing(10),
     )
@@ -730,6 +734,12 @@ fn palette_hint(palette: AppPalette) -> &'static str {
         AppPalette::Espresso => "Dark brown",
         AppPalette::Paper => "Light and warm, like uncoated paper",
         AppPalette::Daylight => "Light and neutral",
+        AppPalette::Blossom => "Soft pink",
+        AppPalette::Apricot => "Soft orange",
+        AppPalette::Mint => "Soft green",
+        AppPalette::Sky => "Soft blue",
+        AppPalette::Lavender => "Soft purple",
+        AppPalette::Dusk => "Pastel colors on a muted, dark purple",
     }
 }
 

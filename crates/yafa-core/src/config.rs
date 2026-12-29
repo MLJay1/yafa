@@ -85,6 +85,12 @@ pub enum AppPalette {
     Espresso,
     Paper,
     Daylight,
+    Blossom,
+    Apricot,
+    Mint,
+    Sky,
+    Lavender,
+    Dusk,
     /// Also stands in for palettes this version doesn't know, or the whole file couldn't be read.
     #[default]
     #[serde(other)]
@@ -92,13 +98,19 @@ pub enum AppPalette {
 }
 
 impl AppPalette {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 12] = [
         Self::Obsidian,
         Self::Graphite,
         Self::Midnight,
         Self::Espresso,
         Self::Paper,
         Self::Daylight,
+        Self::Blossom,
+        Self::Apricot,
+        Self::Mint,
+        Self::Sky,
+        Self::Lavender,
+        Self::Dusk,
     ];
 
     pub fn label(self) -> &'static str {
@@ -109,11 +121,26 @@ impl AppPalette {
             Self::Espresso => "Espresso",
             Self::Paper => "Paper",
             Self::Daylight => "Daylight",
+            Self::Blossom => "Blossom",
+            Self::Apricot => "Apricot",
+            Self::Mint => "Mint",
+            Self::Sky => "Sky",
+            Self::Lavender => "Lavender",
+            Self::Dusk => "Dusk",
         }
     }
 
     pub fn is_light(self) -> bool {
-        matches!(self, Self::Paper | Self::Daylight)
+        match self {
+            Self::Obsidian | Self::Graphite | Self::Midnight | Self::Espresso | Self::Dusk => false,
+            Self::Paper
+            | Self::Daylight
+            | Self::Blossom
+            | Self::Apricot
+            | Self::Mint
+            | Self::Sky
+            | Self::Lavender => true,
+        }
     }
 }
 

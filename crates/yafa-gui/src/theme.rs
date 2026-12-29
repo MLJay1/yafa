@@ -132,6 +132,108 @@ const DAYLIGHT: Palette = Palette {
     danger_red: color!(0xB9302B),
 };
 
+/// Soft pink.
+const BLOSSOM: Palette = Palette {
+    bg_window: color!(0xFBF1F3),
+    bg_base: color!(0xFBF1F3),
+    bg_surface: color!(0xFEF9FA),
+    bg_elevated: color!(0xF4E1E6),
+    hairline: color!(0xE8CDD5),
+    hairline_hover: color!(0x6B3F4D),
+    accent: color!(0x8A3050),
+    on_accent: color!(0xFFF7F9),
+    text_primary: color!(0x3B2530),
+    text_muted: color!(0x7A5E69),
+    active_green: color!(0x2C7650),
+    warn_amber: color!(0x86560A),
+    danger_red: color!(0xB4303A),
+};
+
+/// Soft orange.
+const APRICOT: Palette = Palette {
+    bg_window: color!(0xFCF2E8),
+    bg_base: color!(0xFCF2E8),
+    bg_surface: color!(0xFEFAF5),
+    bg_elevated: color!(0xF6E3D0),
+    hairline: color!(0xEACFB5),
+    hairline_hover: color!(0x6B4A30),
+    accent: color!(0x863C14),
+    on_accent: color!(0xFFF8F1),
+    text_primary: color!(0x3A291D),
+    text_muted: color!(0x7A6250),
+    active_green: color!(0x37733F),
+    warn_amber: color!(0x85560A),
+    danger_red: color!(0xB3352C),
+};
+
+/// Soft green.
+const MINT: Palette = Palette {
+    bg_window: color!(0xEEF6F0),
+    bg_base: color!(0xEEF6F0),
+    bg_surface: color!(0xF8FCF9),
+    bg_elevated: color!(0xDCEBE1),
+    hairline: color!(0xC4DACB),
+    hairline_hover: color!(0x36584A),
+    accent: color!(0x235C46),
+    on_accent: color!(0xF4FCF7),
+    text_primary: color!(0x1F2F28),
+    text_muted: color!(0x566B61),
+    active_green: color!(0x1E7346),
+    warn_amber: color!(0x815406),
+    danger_red: color!(0xB0332F),
+};
+
+/// Soft blue.
+const SKY: Palette = Palette {
+    bg_window: color!(0xEDF4FA),
+    bg_base: color!(0xEDF4FA),
+    bg_surface: color!(0xF8FBFE),
+    bg_elevated: color!(0xDAE7F3),
+    hairline: color!(0xC2D5E6),
+    hairline_hover: color!(0x35506B),
+    accent: color!(0x265383),
+    on_accent: color!(0xF5FAFF),
+    text_primary: color!(0x1E2C3A),
+    text_muted: color!(0x56687A),
+    active_green: color!(0x22724A),
+    warn_amber: color!(0x815408),
+    danger_red: color!(0xB1332F),
+};
+
+/// Soft purple.
+const LAVENDER: Palette = Palette {
+    bg_window: color!(0xF3F0FA),
+    bg_base: color!(0xF3F0FA),
+    bg_surface: color!(0xFAF8FE),
+    bg_elevated: color!(0xE5DFF4),
+    hairline: color!(0xD3CAE9),
+    hairline_hover: color!(0x4D4170),
+    accent: color!(0x624A9E),
+    on_accent: color!(0xFAF7FF),
+    text_primary: color!(0x2A2438),
+    text_muted: color!(0x675F7C),
+    active_green: color!(0x277048),
+    warn_amber: color!(0x815409),
+    danger_red: color!(0xB1313A),
+};
+
+/// Pastel colors on a muted purple.
+const DUSK: Palette = Palette {
+    bg_window: color!(0x211F2C),
+    bg_base: color!(0x211F2C),
+    bg_surface: color!(0x272533),
+    bg_elevated: color!(0x343143),
+    hairline: color!(0x474358),
+    hairline_hover: color!(0xE3D3EC),
+    accent: color!(0xF2C4DC),
+    on_accent: color!(0x2A2233),
+    text_primary: color!(0xF0EAF6),
+    text_muted: color!(0x9A92AE),
+    active_green: color!(0xA8DDB5),
+    warn_amber: color!(0xF3D3A0),
+    danger_red: color!(0xF2A0A4),
+};
+
 fn mix(from: Color, to: Color, amount: f32) -> Color {
     let mix = |from: f32, to: f32| from + (to - from) * amount;
     Color::from_rgb(mix(from.r, to.r), mix(from.g, to.g), mix(from.b, to.b))
@@ -146,6 +248,12 @@ impl Palette {
             AppPalette::Espresso => ESPRESSO,
             AppPalette::Paper => PAPER,
             AppPalette::Daylight => DAYLIGHT,
+            AppPalette::Blossom => BLOSSOM,
+            AppPalette::Apricot => APRICOT,
+            AppPalette::Mint => MINT,
+            AppPalette::Sky => SKY,
+            AppPalette::Lavender => LAVENDER,
+            AppPalette::Dusk => DUSK,
         };
         let extreme = if appearance.palette.is_light() {
             Color::BLACK
