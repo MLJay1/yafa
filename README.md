@@ -48,11 +48,11 @@
 
 ## Installation
 
-Download the archive for your system from the [releases page](https://github.com/MLJay1/yafa/releases). Each one has a `.sha256` file to check the download with.
+All downloads are on the [releases page](https://github.com/MLJay1/yafa/releases). Each one has a `.sha256` file to check it with.
 
 ### Windows 10 and 11 (64-bit)
 
-Unpack the `.zip` file and start `yafa.exe`. It is a single file that you can keep anywhere.
+Download [`yafa.exe`](https://github.com/MLJay1/yafa/releases/latest/download/yafa.exe) and start it. It is a single file that you can keep anywhere. The `.zip` file contains the same program with the README and licenses.
 
 The program is not signed. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**.
 
