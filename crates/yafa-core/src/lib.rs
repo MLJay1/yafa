@@ -28,9 +28,10 @@ pub use db::{
 };
 pub use error::{Result, YafaError};
 pub use export::{ExportReport, export_collection_zip, export_families_zip};
+pub use fsutil::is_windows_reserved_name;
 pub use ingest::{
-    CollisionPolicy, FamilyCollision, IngestNotice, IngestOptions, IngestReport, InstallFamily,
-    KnownFonts, ingest_path, ingest_with_options, library_copy_of,
+    CollisionPolicy, Discard, FamilyCollision, IngestNotice, IngestOptions, IngestReport,
+    InstallFamily, KnownFonts, ingest_path, ingest_with_options, library_copy_of,
 };
 pub use license::is_license_page;
 pub use metadata::{parse_font_bytes, parse_font_file};
@@ -41,8 +42,7 @@ pub use model::{
 pub use paths::{YafaPaths, default_cache_dir, default_config_file, default_library_root};
 pub use reconcile::{
     IssueSeverity, LibraryIssue, ReconcileOptions, ReconcileReport, SKIPPED_DIR_NAME,
-    ingest_and_settle_source, ingest_and_settle_source_with_woff2, reconcile_library,
-    reconcile_startup,
+    ingest_and_settle_source, reconcile_library, reconcile_startup,
 };
 pub use script::{script_label, script_position, scripts_of_charsets};
 pub use state_guard::{

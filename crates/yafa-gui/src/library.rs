@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use yafa_core::{
-    ActiveSelection, CacheDb, CollisionPolicy, FamilyCollision, FamilyDetails, FamilyManifest,
-    FontBuild, FontStyle, FontUpdate, FormatPreference, IndexedFontFile, IngestOptions,
-    IngestReport, InstallFamily, LibraryIssue, LibraryProblem, LicenseKind, ReconcileOptions,
-    ReconcileReport, YafaPaths, YafaState, ingest_and_settle_source_with_woff2,
+    ActiveSelection, CacheDb, CollisionPolicy, Discard, FamilyCollision, FamilyDetails,
+    FamilyManifest, FontBuild, FontStyle, FontUpdate, FormatPreference, IndexedFontFile,
+    IngestOptions, IngestReport, InstallFamily, LibraryIssue, LibraryProblem, LicenseKind,
+    ReconcileOptions, ReconcileReport, YafaPaths, YafaState, ingest_and_settle_source,
     ingest_with_options, latest_state_backup, library_copy_of, open_library_state, parse_font_file,
     reconcile_library, record_state_backup, replace_library_state,
 };
@@ -84,6 +84,42 @@ pub fn save_edits(
             .map_err(|err| format!("Your changes could not be saved: {err}"))?;
     }
     Ok(state)
+}
+
+/// Saves what an operation changed since it read `before`. Other computers may have synced their
+/// changes to `yafa.toml` in the meantime, and those stay.
+pub(crate) fn save_changes(
+    paths: &YafaPaths,
+    before: &YafaState,
+    after: &YafaState,
+) -> Result<(), String> {
+    let mut state = match open_library_state(paths, true) {
+        Ok(state) => state,
+        Err(LibraryProblem::StateMissing { .. }) => before.clone(),
+        Err(problem) => return Err(describe_problem(&problem).0.to_string()),
+    };
+    state.apply_edit(before, after);
+    state.save(&paths.state_file).map_err(|err| err.to_string())
+}
+
+/// Activates fonts that were just added, unless the user chose files of them before.
+fn activate_new(
+    paths: &YafaPaths,
+    before: &YafaState,
+    families: &BTreeSet<String>,
+) -> Option<LibraryIssue> {
+    let mut state = before.clone();
+    for slug in families {
+        if !state.active.contains_key(slug) {
+            state.set_family_active(slug, true);
+        }
+    }
+    if state == *before {
+        return None;
+    }
+    let problem = save_changes(paths, before, &state).err()?;
+    let detail = format!("The new fonts could not be activated: {problem}");
+    Some(LibraryIssue::warning("yafa.toml", detail))
 }
 
 /// Reconciles and loads the library.
@@ -212,6 +248,7 @@ pub fn uninstall_families(
 ) -> Result<(UninstallReport, LibrarySnapshot), String> {
     let mut state =
         open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+    let before = state.clone();
     let mut names = HashMap::new();
     if let Ok(db) = CacheDb::open(&paths.cache_db) {
         for family in db.list_all_families().unwrap_or_default() {
@@ -244,7 +281,7 @@ pub fn uninstall_families(
     let saved = if report.removed.is_empty() {
         Ok(())
     } else {
-        state.save(&paths.state_file)
+        save_changes(&paths, &before, &state)
     };
 
     // Activates the fonts again that could not be moved. The last font may be gone now.
@@ -272,10 +309,18 @@ pub fn import_dropped_paths(
     os: Option<&dyn OsFontManager>,
     dropped: &[PathBuf],
 ) -> Result<LibrarySnapshot, String> {
-    let mut state =
-        open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+    let state = open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
     let db = CacheDb::open(&paths.cache_db).map_err(|e| format!("Failed to open cache DB: {e}"))?;
 
+    let options = IngestOptions {
+        source_label: Some("local-drop"),
+        convert_woff2: state.preferences.convert_woff2_on_import,
+        ..Default::default()
+    };
+    let mut known_fonts = db
+        .known_font_paths(&paths.library)
+        .map_err(|e| e.to_string())?;
+    drop(db);
     let mut installed_count = 0usize;
     let mut duplicates_skipped = 0usize;
     let mut touched_families: BTreeSet<String> = BTreeSet::new();
@@ -283,15 +328,7 @@ pub fn import_dropped_paths(
     let mut issues: Vec<LibraryIssue> = Vec::new();
 
     for source in dropped {
-        match ingest_and_settle_source_with_woff2(
-            source,
-            &paths,
-            &db,
-            CollisionPolicy::Prompt,
-            "local-drop",
-            false,
-            state.preferences.convert_woff2_on_import,
-        ) {
+        match ingest_and_settle_source(source, &paths, &mut known_fonts, &options, false) {
             Ok((report, item_issues)) => {
                 installed_count += report.installed_files.len();
                 duplicates_skipped += report.duplicates_skipped;
@@ -311,19 +348,9 @@ pub fn import_dropped_paths(
             }
         }
     }
-    drop(db);
 
     if state.preferences.activate_on_install && !touched_families.is_empty() {
-        let mut modified = false;
-        for slug in &touched_families {
-            if !state.active.contains_key(slug) {
-                state.set_family_active(slug, true);
-                modified = true;
-            }
-        }
-        if modified {
-            let _ = state.save(&paths.state_file);
-        }
+        issues.extend(activate_new(&paths, &state, &touched_families));
     }
 
     let mut snap = load_library(paths, os, LoadOptions::again());
@@ -523,6 +550,7 @@ pub fn rebuild_family(
         open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
     let db = CacheDb::open(&paths.cache_db)
         .map_err(|err| format!("The font index could not be opened: {err}"))?;
+    let before = state.clone();
     // The OS keeps the files of active fonts open, and open files can't be replaced.
     if state.active.contains_key(slug)
         && let Some(os) = os
@@ -586,7 +614,7 @@ pub fn rebuild_family(
         }
     }
     let saved = if selection_changed {
-        state.save(&paths.state_file)
+        save_changes(&paths, &before, &state)
     } else {
         Ok(())
     };
@@ -662,8 +690,10 @@ pub fn save_update_checks(
     answers: &[UpdateStatus],
 ) -> Result<Option<LibrarySnapshot>, String> {
     let index_error = |err| format!("The font index could not be opened: {err}");
-    let db = CacheDb::open(&paths.cache_db).map_err(index_error)?;
+    let mut db = CacheDb::open(&paths.cache_db).map_err(index_error)?;
     let before = db.font_updates().map_err(index_error)?;
+    let mut newer = Vec::new();
+    let mut current = Vec::new();
     for (font, answer) in fonts.iter().zip(answers) {
         let file = paths.family_manifest(&font.slug);
         let source = font.offer.provider.as_str();
@@ -674,8 +704,8 @@ pub fn save_update_checks(
         if manifest.source.as_deref() != Some(source) || manifest.source_version != font.version {
             continue;
         }
-        let saved = match answer {
-            UpdateStatus::Available(latest) => db.set_font_update(&FontUpdate {
+        match answer {
+            UpdateStatus::Available(latest) => newer.push(FontUpdate {
                 slug: font.slug.clone(),
                 source: source.to_string(),
                 installed_version: font.version.clone(),
@@ -687,12 +717,13 @@ pub fn save_update_checks(
                     // Tried again next time.
                     let _ = manifest.save(&file);
                 }
-                db.delete_font_update(&font.slug)
+                current.push(font.slug.as_str());
             }
-            UpdateStatus::Failed(_) => Ok(()),
-        };
-        saved.map_err(index_error)?;
+            UpdateStatus::Failed(_) => {}
+        }
     }
+    db.save_font_updates(&newer, &current)
+        .map_err(index_error)?;
     let has_changed = db.font_updates().map_err(index_error)? != before;
     drop(db);
     Ok(has_changed.then(|| load_library(paths, os, LoadOptions::again())))
@@ -846,6 +877,7 @@ pub fn move_system_fonts(
 ) -> Result<(MoveReport, LibrarySnapshot), String> {
     let mut state =
         open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+    let before = state.clone();
     let known_fonts = || {
         let db = CacheDb::open(&paths.cache_db).map_err(|err| err.to_string())?;
         db.known_font_paths(&paths.library)
@@ -912,7 +944,7 @@ pub fn move_system_fonts(
 
     // 2. Activate the copies.
     if !copied.is_empty() {
-        let saved = state.save(&paths.state_file);
+        let saved = save_changes(&paths, &before, &state);
         saved
             .map_err(|err| format!("Nothing was moved, because yafa.toml can't be saved: {err}"))?;
     }
@@ -972,17 +1004,21 @@ fn place_in_library(file: &Path) -> (String, String) {
 /// When `settle_in_place` is `true` (e.g. an inbox file), the source is deleted if fully
 /// consumed or moved to `inbox/_skipped/` if skipped/leftover.
 /// Applies a collision policy to one or more sources in a single pass, then reloads and syncs
-/// the library once at the end.
+/// the library once at the end. `discard` receives the files that are replaced.
 pub fn resolve_collisions(
     paths: YafaPaths,
     os: Option<&dyn OsFontManager>,
     items: &[(PathBuf, bool)],
     policy: CollisionPolicy,
+    discard: &Discard<'_>,
 ) -> Result<LibrarySnapshot, String> {
-    let mut state =
-        open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+    let state = open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
     let db = CacheDb::open(&paths.cache_db).map_err(|e| format!("Failed to open cache DB: {e}"))?;
 
+    let mut known_fonts = db
+        .known_font_paths(&paths.library)
+        .map_err(|e| e.to_string())?;
+    drop(db);
     let mut seen_sources = std::collections::HashSet::new();
     let mut all_issues = Vec::new();
     let mut touched_families = BTreeSet::new();
@@ -992,20 +1028,19 @@ pub fn resolve_collisions(
         if !seen_sources.insert(source.clone()) {
             continue;
         }
-        let source_label = if *settle_in_place {
-            "inbox"
-        } else {
-            "local-drop"
-        };
-        match ingest_and_settle_source_with_woff2(
-            source,
-            &paths,
-            &db,
+        let options = IngestOptions {
             policy,
-            source_label,
-            *settle_in_place,
-            state.preferences.convert_woff2_on_import,
-        ) {
+            discard: Some(discard),
+            source_label: Some(if *settle_in_place {
+                "inbox"
+            } else {
+                "local-drop"
+            }),
+            convert_woff2: state.preferences.convert_woff2_on_import,
+            ..Default::default()
+        };
+        match ingest_and_settle_source(source, &paths, &mut known_fonts, &options, *settle_in_place)
+        {
             Ok((report, issues)) => {
                 total_installed += report.installed_files.len();
                 touched_families.extend(report.touched_families);
@@ -1023,19 +1058,9 @@ pub fn resolve_collisions(
             }
         }
     }
-    drop(db);
 
     if state.preferences.activate_on_install && !touched_families.is_empty() {
-        let mut modified = false;
-        for slug in &touched_families {
-            if !state.active.contains_key(slug) {
-                state.set_family_active(slug, true);
-                modified = true;
-            }
-        }
-        if modified {
-            let _ = state.save(&paths.state_file);
-        }
+        all_issues.extend(activate_new(&paths, &state, &touched_families));
     }
 
     let mut snap = load_library(paths, os, LoadOptions::again());
@@ -1066,12 +1091,14 @@ pub fn resolve_collision(
     source: &Path,
     policy: CollisionPolicy,
     settle_in_place: bool,
+    discard: &Discard<'_>,
 ) -> Result<LibrarySnapshot, String> {
     resolve_collisions(
         paths,
         os,
         &[(source.to_path_buf(), settle_in_place)],
         policy,
+        discard,
     )
 }
 
@@ -1151,13 +1178,6 @@ fn read_index(snap: &mut LibrarySnapshot, db: &CacheDb) {
         {
             previews.insert(fam.slug.clone(), snap.paths.library.join(&best.rel_path));
         }
-        // It has to be in the folder of the font, whatever `family.toml` says.
-        if let Some(name) = fam.license_text_file.as_deref().map(Path::new)
-            && let Some(name) = name.file_name()
-            && let Ok(text) = fs::read_to_string(snap.paths.family_dir(&fam.slug).join(name))
-        {
-            snap.license_texts.insert(fam.slug.clone(), text);
-        }
     }
     snap.font_updates = valid_updates(&snap.paths, db);
     snap.local_preview_files = previews;
@@ -1200,7 +1220,6 @@ impl LibrarySnapshot {
             local_families: Vec::new(),
             local_preview_files: HashMap::<String, PathBuf>::new(),
             local_files_by_family: HashMap::new(),
-            license_texts: HashMap::new(),
             font_updates: HashMap::new(),
             notice: None,
             problem: None,

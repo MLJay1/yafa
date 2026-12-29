@@ -1,9 +1,10 @@
 //! The overview of all shortcuts, and the page in the settings where they can be changed.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, mouse_area, opaque, row, space, text};
+use iced::widget::{column, container, mouse_area, opaque, row, space};
 use iced::{Alignment, Color, Element, Length};
 
+use crate::lettering::text;
 use crate::shortcuts::{KeyCombo, ShortcutAction, ShortcutEdit, ShortcutGroup};
 use crate::state::{AppState, Message};
 use crate::theme::{

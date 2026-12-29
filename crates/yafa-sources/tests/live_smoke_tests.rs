@@ -6,10 +6,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use futures_util::stream::{self, StreamExt};
-use yafa_core::{
-    CacheDb, CollisionPolicy, FormatPreference, InstallFamily, NerdFontVariant, YafaPaths,
-    YafaState,
-};
+use yafa_core::{CacheDb, FormatPreference, InstallFamily, NerdFontVariant, YafaPaths, YafaState};
 use yafa_sources::{
     ALL_PROVIDERS, DownloadProgress, FontLibraryProvider, FontProvider, FontSourceOffer,
     FontSquirrelProvider, FontshareProvider, FontsourceProvider, GoogleFontsProvider,
@@ -309,7 +306,7 @@ async fn install(
     let seen: Mutex<Vec<DownloadProgress>> = Mutex::default();
     let bundle = download_offer_bundle(request, http, &|p| seen.lock().unwrap().push(p)).await?;
     let downloaded = started.elapsed();
-    let report = ingest_downloaded_bundle(&bundle, request, &paths, &db, CollisionPolicy::Prompt)?;
+    let report = ingest_downloaded_bundle(&bundle, request, &paths, &db, None)?;
 
     let seen = seen.into_inner().unwrap();
     let last = seen.last().expect("progress reported");

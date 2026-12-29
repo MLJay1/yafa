@@ -322,7 +322,10 @@ pub fn reconcile_library(
         if family_has_font {
             populated_families.insert(slug.clone());
             let manifest_path = paths.family_manifest(&slug);
-            if !manifest_path.exists() {
+            // One that is there but can't be read may still hold the user's details.
+            let is_missing = fs::symlink_metadata(&manifest_path)
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
+            if is_missing {
                 let sample = match family_meta_sample {
                     Some(m) => Some(m),
                     None => db.list_family_files(&slug)?.first().and_then(|f| {
@@ -463,36 +466,16 @@ pub fn reconcile_library(
 /// fully consumed sources are removed and leftovers/skipped items are moved to `inbox/_skipped/`.
 /// Sources with unresolved collisions or write failures are never removed.
 ///
+/// Fonts in `known_fonts` are not added again. It receives those that were.
+///
 /// When `settle_in_place` is `false` (e.g. external files dragged into the app), `source` is
 /// never moved or deleted.
 pub fn ingest_and_settle_source(
     source: &Path,
     paths: &YafaPaths,
-    db: &CacheDb,
-    policy: CollisionPolicy,
-    source_label: &str,
+    known_fonts: &mut KnownFonts,
+    options: &IngestOptions<'_>,
     settle_in_place: bool,
-) -> Result<(IngestReport, Vec<LibraryIssue>)> {
-    ingest_and_settle_source_with_woff2(
-        source,
-        paths,
-        db,
-        policy,
-        source_label,
-        settle_in_place,
-        false,
-    )
-}
-
-/// Like [`ingest_and_settle_source`], with optional `.woff2` auto-decompression on import.
-pub fn ingest_and_settle_source_with_woff2(
-    source: &Path,
-    paths: &YafaPaths,
-    db: &CacheDb,
-    policy: CollisionPolicy,
-    source_label: &str,
-    settle_in_place: bool,
-    convert_woff2: bool,
 ) -> Result<(IngestReport, Vec<LibraryIssue>)> {
     let mut issues = Vec::new();
     let subject = source
@@ -512,18 +495,7 @@ pub fn ingest_and_settle_source_with_woff2(
         return Ok((IngestReport::default(), issues));
     }
 
-    let known_fonts = db.known_font_paths(&paths.library)?;
-    let ingested = match ingest_with_options(
-        source,
-        paths,
-        &known_fonts,
-        &IngestOptions {
-            policy,
-            source_label: Some(source_label),
-            convert_woff2,
-            ..Default::default()
-        },
-    ) {
+    let ingested = match ingest_with_options(source, paths, known_fonts, options) {
         Ok(ingested) => ingested,
         Err(YafaError::Zip(err)) => {
             let reason = format!("The archive could not be opened: {err}");
@@ -544,6 +516,11 @@ pub fn ingest_and_settle_source_with_woff2(
         }
         Err(err) => return Err(err),
     };
+
+    for (sha256, stored_at) in &ingested.installed_hashes {
+        let known = known_fonts.entry(sha256.clone()).or_default();
+        known.extend(stored_at.iter().cloned());
+    }
 
     if settle_in_place {
         settle_source(source, subject, &ingested, paths, false, &mut issues);

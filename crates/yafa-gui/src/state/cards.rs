@@ -89,10 +89,10 @@ impl AppState {
             self.confirm = None;
         } else if !self.pending_collisions.is_empty() {
             // Blocking collision modal requires an explicit decision; do not leak Escape behind it.
-        } else if self.color_panel.is_some() {
-            self.color_panel = None;
         } else if self.show_shortcuts {
             self.show_shortcuts = false;
+        } else if self.color_panel.is_some() {
+            self.color_panel = None;
         } else if self.show_settings {
             // First only what is being changed there.
             if self.shortcut_edit.take().is_none() {

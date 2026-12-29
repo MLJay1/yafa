@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::fsutil::is_windows_reserved_name;
+
 /// Supported desktop font container/outline formats stored in `library/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -248,6 +250,9 @@ pub fn slugify_family(name: &str) -> String {
 
     if slug.is_empty() {
         "unnamed-font".to_string()
+    } else if is_windows_reserved_name(&slug) {
+        // It names a folder.
+        format!("{slug}-font")
     } else {
         slug
     }

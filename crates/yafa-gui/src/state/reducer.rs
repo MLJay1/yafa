@@ -4,7 +4,8 @@
 use yafa_core::{Appearance, ViewLayouts};
 
 use super::{
-    AppEffect, AppState, GLYPHS_PER_PAGE, LoadStatus, Message, Screen, ToastNotice, code_point,
+    AppEffect, AppState, CHECKING_LIBRARY, GLYPHS_PER_PAGE, LoadStatus, Message, Screen,
+    ToastNotice, code_point,
 };
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
@@ -500,14 +501,25 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::DismissProviderFailures => state.provider_failures.clear(),
         Message::StateSaved { revision, problem } => {
             state.edits.saved(revision);
-            if problem.is_some() {
-                state.status_banner = problem;
+            if problem.is_some() || state.status_banner == state.activation_problem {
+                state.status_banner = problem.clone();
             }
+            state.activation_problem = problem;
         }
         Message::SyncFailed(err) => {
             state.notify(ToastNotice::warning(err));
         }
         Message::CatalogLoaded(result) => state.catalog_loaded(result, &mut effects),
+        Message::LicenseRead { slug, text } => {
+            if let Some(drawer) = &mut state.drawer
+                && drawer.slug == slug
+                && drawer.is_installed
+            {
+                drawer.license_text = text;
+            }
+        }
+        // What is known from before is still the best there is.
+        Message::SystemFontsScanFailed => state.system_fonts_status = LoadStatus::Done,
         Message::SystemFontsScanned(fonts) => {
             state.system_fonts_status = LoadStatus::Done;
             state.system_fonts = fonts;
@@ -525,7 +537,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
 
         // --- Library problems & import notes ---
         Message::CheckLibraryAgain => {
-            state.status_banner = Some("Checking your library…".to_string());
+            state.status_banner = Some(CHECKING_LIBRARY.to_string());
             effects.push(AppEffect::ReloadLibrary);
         }
         Message::RestoreStateBackup => {

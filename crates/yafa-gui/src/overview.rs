@@ -2,8 +2,7 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, mouse_area, opaque, row, slider, space, text, text_editor,
-    text_input,
+    button, column, container, mouse_area, opaque, row, slider, space, text_editor,
 };
 use iced::{Alignment, Background, Element, Length, Size};
 use yafa_core::{
@@ -15,6 +14,7 @@ use yafa_render::FontInspection;
 use crate::colors::wide_color_button;
 use crate::copy::{CopyKind, attribution};
 use crate::installs::{InstallJob, listed};
+use crate::lettering::{label_font, text, text_input};
 use crate::library::Rebuild;
 use crate::state::{
     AppState, DetailsEditor, DetailsField, DrawerState, GLYPHS_PER_PAGE, Message, NavView,
@@ -75,6 +75,7 @@ pub(crate) fn view_overview_modal<'a>(
         button(
             container(
                 text(if is_fav { "★ Saved" } else { "☆ Save" })
+                    .font(label_font(false))
                     .size(12)
                     .color(if is_fav {
                         choice_ink(true)
@@ -110,6 +111,7 @@ pub(crate) fn view_overview_modal<'a>(
                 } else {
                     "⇄ Add to Compare"
                 })
+                .font(label_font(false))
                 .size(11)
                 .color(if in_compare {
                     choice_ink(true)
@@ -162,6 +164,7 @@ pub(crate) fn view_overview_modal<'a>(
             button(
                 container(
                     text(label)
+                        .font(label_font(false))
                         .size(12)
                         .color(if can_copy { on_accent() } else { text_muted() })
                         .wrapping(Wrapping::None),
@@ -197,6 +200,7 @@ pub(crate) fn view_overview_modal<'a>(
                         Some(job) => job.button_label(),
                         None => "Install Family".to_string(),
                     })
+                    .font(label_font(false))
                     .size(12)
                     .color(on_accent())
                     .wrapping(Wrapping::None),
@@ -288,6 +292,7 @@ pub(crate) fn view_overview_modal<'a>(
                 button(
                     container(
                         text("Uninstall")
+                            .font(label_font(false))
                             .size(11)
                             .color(danger_red())
                             .wrapping(Wrapping::None),
@@ -324,6 +329,7 @@ pub(crate) fn view_overview_modal<'a>(
         button(
             container(
                 text("✕")
+                    .font(label_font(false))
                     .size(14)
                     .color(text_muted())
                     .wrapping(Wrapping::None),
@@ -897,6 +903,7 @@ pub(crate) fn view_overview_modal<'a>(
                     button(
                         container(
                             text(offer.provider.display_name())
+                                .font(label_font(false))
                                 .size(11)
                                 .color(choice_ink(selected))
                                 .wrapping(Wrapping::None),
@@ -940,6 +947,7 @@ pub(crate) fn view_overview_modal<'a>(
                     button(
                         container(
                             text(format!("{tag} ×"))
+                                .font(label_font(false))
                                 .size(11)
                                 .color(accent())
                                 .wrapping(Wrapping::None),
@@ -972,6 +980,7 @@ pub(crate) fn view_overview_modal<'a>(
             button(
                 container(
                     text("Add")
+                        .font(label_font(false))
                         .size(11)
                         .color(text_primary())
                         .wrapping(Wrapping::None)
@@ -1001,6 +1010,7 @@ pub(crate) fn view_overview_modal<'a>(
                     button(
                         container(
                             text(format!("{} {col_name}", if in_col { "✓" } else { "+" }))
+                                .font(label_font(false))
                                 .size(11)
                                 .color(choice_ink(in_col))
                                 .wrapping(Wrapping::None),

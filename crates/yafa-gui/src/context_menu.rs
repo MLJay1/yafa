@@ -4,7 +4,7 @@ use iced::advanced::widget::Tree;
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer};
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, mouse_area, opaque, pin, responsive, row, space, stack, text,
+    button, column, container, mouse_area, opaque, pin, responsive, row, space, stack,
 };
 use iced::{
     Alignment, Background, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme,
@@ -12,6 +12,7 @@ use iced::{
 use yafa_sources::LocalStatus;
 
 use crate::installs::InstallJob;
+use crate::lettering::text;
 use crate::selection::{BatchAction, SelectionSummary, with_count};
 use crate::state::{AppState, FontCardItem, MAX_COMPARE_FONTS, Message, NavView};
 use crate::theme::{

@@ -120,8 +120,21 @@ pub struct ReqwestHttpClient {
 }
 
 impl ReqwestHttpClient {
+    /// Only for encrypted connections, also after redirects. Addresses in catalogs are not to be
+    /// trusted.
     pub fn new() -> Result<Self> {
+        Self::build(true)
+    }
+
+    /// For tests with a server on this machine.
+    #[doc(hidden)]
+    pub fn without_encryption() -> Result<Self> {
+        Self::build(false)
+    }
+
+    fn build(https_only: bool) -> Result<Self> {
         let client = reqwest::Client::builder()
+            .https_only(https_only)
             .connect_timeout(Duration::from_secs(10))
             // Limits silence, not the total time: large fonts may take minutes to arrive.
             .read_timeout(Duration::from_secs(30))
@@ -143,7 +156,9 @@ fn host_of(url: &str) -> String {
 
 fn request_error(url: &str, err: &reqwest::Error) -> SourceError {
     let host = host_of(url);
-    if err.is_timeout() {
+    if err.is_builder() || err.is_redirect() {
+        SourceError::InvalidUrl(format!("{host} has no secure address for this"))
+    } else if err.is_timeout() {
         SourceError::Timeout { host }
     } else if err.is_connect() {
         SourceError::Unreachable { host }

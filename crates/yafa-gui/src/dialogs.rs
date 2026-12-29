@@ -2,14 +2,13 @@
 //! what is shown while files are dragged over the window.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    Id, button, column, container, mouse_area, opaque, row, space, text, text_input,
-};
+use iced::widget::{Id, button, column, container, mouse_area, opaque, row, space};
 use iced::{Alignment, Background, Border, Element, Length};
 use yafa_core::{CollisionPolicy, FormatPreference};
 
 use crate::design::shape;
 use crate::installs::plural;
+use crate::lettering::{label_font, text, text_input};
 use crate::library::Rebuild;
 use crate::selection::ConfirmAction;
 use crate::shortcuts::ShortcutAction;
@@ -124,6 +123,7 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
             button(
                 container(
                     text("Save")
+                        .font(label_font(false))
                         .size(11)
                         .color(on_accent())
                         .wrapping(Wrapping::None)
@@ -137,6 +137,7 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
             button(
                 container(
                     text("Cancel")
+                        .font(label_font(false))
                         .size(11)
                         .color(text_muted())
                         .wrapping(Wrapping::None)
@@ -315,6 +316,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
         button(
             container(
                 text("Update (Replace)")
+                    .font(label_font(false))
                     .size(12)
                     .color(on_accent())
                     .wrapping(Wrapping::None)
@@ -331,6 +333,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
         button(
             container(
                 text("Keep both")
+                    .font(label_font(false))
                     .size(12)
                     .color(text_primary())
                     .wrapping(Wrapping::None)
@@ -347,6 +350,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
         button(
             container(
                 text("Skip")
+                    .font(label_font(false))
                     .size(12)
                     .color(text_muted())
                     .wrapping(Wrapping::None)
@@ -364,6 +368,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
         button(
             container(
                 text("Later")
+                    .font(label_font(false))
                     .size(11)
                     .color(text_muted())
                     .wrapping(Wrapping::None)
@@ -397,6 +402,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                     .color(text_muted()),
                 button(
                     text("Update all")
+                        .font(label_font(false))
                         .size(11)
                         .color(accent())
                         .wrapping(Wrapping::None),
@@ -409,6 +415,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                 .style(ghost_btn_style(false)),
                 button(
                     text("Keep all")
+                        .font(label_font(false))
                         .size(11)
                         .color(text_primary())
                         .wrapping(Wrapping::None),
@@ -421,6 +428,7 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
                 .style(ghost_btn_style(false)),
                 button(
                     text("Skip all")
+                        .font(label_font(false))
                         .size(11)
                         .color(text_muted())
                         .wrapping(Wrapping::None),
@@ -565,6 +573,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
     let accept = button(
         container(
             text(button_label)
+                .font(label_font(false))
                 .size(12)
                 .color(match action {
                     ConfirmAction::Uninstall(_) => danger_red(),
@@ -583,6 +592,7 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             button(
                 container(
                     text("Cancel")
+                        .font(label_font(false))
                         .size(12)
                         .color(text_primary())
                         .wrapping(Wrapping::None)

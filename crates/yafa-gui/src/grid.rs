@@ -7,17 +7,19 @@ use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::mouse::Interaction;
 use iced::widget::text::Wrapping;
-use iced::widget::{Id, button, column, container, mouse_area, row, slider, space, text};
+use iced::widget::{Id, button, column, container, mouse_area, row, slider, space};
 use iced::{
     Alignment, Background, Border, Color, Element, Event, Length, Padding, Point, Rectangle,
     Renderer, Size, Theme, Vector,
 };
-use yafa_core::LicenseKind;
+use yafa_core::{Design, LicenseKind};
 use yafa_os::SystemFontOrigin;
 use yafa_sources::LocalStatus;
 
-use crate::design::shape;
+use crate::dashes;
+use crate::design::{design, shape};
 use crate::installs::{InstallJob, plural};
+use crate::lettering::{label_font, text};
 use crate::shortcuts::ShortcutAction;
 use crate::specimen_input::SpecimenInput;
 use crate::state::{
@@ -25,8 +27,8 @@ use crate::state::{
     FontCardItem, Message, NavView, RenderedText,
 };
 use crate::theme::{
-    Palette, accent_btn_style, card_action_btn_style, hairline, on_accent, slider_style_on,
-    text_muted, text_primary, transparent_btn_style,
+    Palette, accent_btn_style, card_action_btn_style, card_shadow, hairline, on_accent,
+    slider_style_on, text_muted, text_primary, transparent_btn_style,
 };
 use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
@@ -107,6 +109,7 @@ pub(crate) fn view_grid<'a>(
                 text(subtitle).size(12).color(text_muted()),
                 button(
                     text(cta_label)
+                        .font(label_font(false))
                         .size(12)
                         .color(on_accent())
                         .wrapping(Wrapping::None)
@@ -266,7 +269,8 @@ impl CardLook {
                 (false, true) => Some(colors.text_muted),
                 _ => None,
             },
-            has_line_beside: !(idx + 1).is_multiple_of(state.effective_columns()),
+            has_line_beside: design() != Design::Swiss
+                && !(idx + 1).is_multiple_of(state.effective_columns()),
             ink,
             detail: if is_hovered || is_selected || is_focused {
                 ink
@@ -305,6 +309,7 @@ impl CardLook {
         height: f32,
         padding: Padding,
     ) -> Element<'a, Message> {
+        let has_outline = design() != Design::Soft;
         let card = container(content)
             .width(Length::Fill)
             .center_y(Length::Fill)
@@ -312,10 +317,15 @@ impl CardLook {
             .style(move |_| container::Style {
                 background: Some(Background::Color(self.background)),
                 border: Border {
-                    color: self.bar.unwrap_or(self.line),
-                    width: if self.bar.is_some() { 2.0 } else { 1.0 },
+                    color: self.bar.unwrap_or(if has_outline {
+                        self.line
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+                    width: shape().line + f32::from(u8::from(self.bar.is_some())),
                     radius: self.radius.into(),
                 },
+                shadow: card_shadow(),
                 ..Default::default()
             });
         container(card)
@@ -352,6 +362,15 @@ impl CardLook {
             .width(Length::Fixed(BAR))
             .height(Length::Fill)
             .style(filled(self.bar.unwrap_or(self.background)));
+        if design() == Design::Terminal {
+            let beside = self.has_line_beside.then(|| dashes::vertical(self.line));
+            return column![
+                row![bar, card].push(beside).height(Length::Fill),
+                dashes::horizontal(self.line)
+            ]
+            .height(Length::Fixed(height))
+            .into();
+        }
         container(row![bar, card])
             .width(Length::Fill)
             .height(Length::Fixed(height))
@@ -408,10 +427,16 @@ fn favorite_and_compare<'a>(
 ) -> Element<'a, Message> {
     let icon = |icon: &'static str, is_on: bool, hint: &'static str, message| {
         let color = if is_on { look.ink } else { look.detail };
-        let button = button(text(icon).size(12).color(color).wrapping(Wrapping::None))
-            .padding([0, 4])
-            .on_press(message)
-            .style(transparent_btn_style());
+        let button = button(
+            text(icon)
+                .font(label_font(false))
+                .size(12)
+                .color(color)
+                .wrapping(Wrapping::None),
+        )
+        .padding([0, 4])
+        .on_press(message)
+        .style(transparent_btn_style());
         tip(button, hint)
     };
     let is_compared = state.is_in_compare(&card.slug);

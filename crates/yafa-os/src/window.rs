@@ -42,8 +42,12 @@ pub unsafe fn set_taskbar_icon(window: isize, rgba: &[u8], width: u32, height: u
         CreateIcon, DestroyIcon, HICON, ICON_BIG, SendMessageW, WM_SETICON,
     };
 
+    // Larger ones are no icons, and their sizes could overflow.
+    if !(1..=1024).contains(&width) || !(1..=1024).contains(&height) {
+        return false;
+    }
     let pixels = width as usize * height as usize;
-    if pixels == 0 || rgba.len() != pixels * 4 {
+    if rgba.len() != pixels * 4 {
         return false;
     }
     let bgra: Vec<u8> = rgba

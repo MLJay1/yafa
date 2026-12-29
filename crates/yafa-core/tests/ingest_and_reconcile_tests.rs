@@ -1,12 +1,14 @@
 mod common;
 
 use std::fs;
+use std::path::Path;
 
 use common::{TestFontSpec, build_test_font, build_zip};
 use tempfile::TempDir;
 use yafa_core::{
     CacheDb, CollisionPolicy, FamilyDetails, FamilyManifest, FontFormat, IngestNotice,
-    IssueSeverity, LicenseKind, YafaPaths, YafaState, ingest_and_settle_source, reconcile_startup,
+    IngestOptions, IssueSeverity, LicenseKind, YafaPaths, YafaState, ingest_and_settle_source,
+    reconcile_startup,
 };
 
 fn test_paths(tmp: &TempDir) -> YafaPaths {
@@ -218,12 +220,24 @@ fn handles_filename_collisions_under_prompt_skip_and_overwrite() {
     assert!(skip_report.collisions.is_empty());
     assert_eq!(fs::read(&installed).unwrap(), v1);
 
-    // Overwrite: replaces existing file on disk.
+    // Overwrite: does nothing without a place for the old file.
     fs::write(&inbox_v2, &v2).unwrap();
-    let overwrite_report =
-        reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Overwrite).unwrap();
-    assert!(overwrite_report.collisions.is_empty());
+    reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Overwrite).unwrap();
+    assert_eq!(fs::read(&installed).unwrap(), v1);
+    assert!(inbox_v2.exists());
+
+    // Otherwise, it receives the old file before the new one takes its place.
+    let trash = tmp.path().join("trash.ttf");
+    let discard = |file: &Path| fs::rename(file, &trash).map_err(|err| err.to_string());
+    let overwrite = IngestOptions {
+        discard: Some(&discard),
+        ..options(CollisionPolicy::Overwrite, "inbox")
+    };
+    let mut known = db.known_font_paths(&paths.library).unwrap();
+    ingest_and_settle_source(&inbox_v2, &paths, &mut known, &overwrite, true).unwrap();
     assert_eq!(fs::read(&installed).unwrap(), v2);
+    assert_eq!(fs::read(&trash).unwrap(), v1);
+    assert!(!inbox_v2.exists());
 }
 
 #[test]
@@ -459,9 +473,8 @@ fn collision_policy_keep_both_preserves_existing_and_numbers_new_versions() {
     let (rep2, issues2) = ingest_and_settle_source(
         &inbox_v2,
         &paths,
-        &db,
-        CollisionPolicy::KeepBoth,
-        "inbox",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::KeepBoth, "inbox"),
         true,
     )
     .unwrap();
@@ -481,9 +494,8 @@ fn collision_policy_keep_both_preserves_existing_and_numbers_new_versions() {
     let (rep3, issues3) = ingest_and_settle_source(
         &inbox_v3,
         &paths,
-        &db,
-        CollisionPolicy::KeepBoth,
-        "inbox",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::KeepBoth, "inbox"),
         true,
     )
     .unwrap();
@@ -501,9 +513,8 @@ fn collision_policy_keep_both_preserves_existing_and_numbers_new_versions() {
     let (rep_dup, issues_dup) = ingest_and_settle_source(
         &dup_v2,
         &paths,
-        &db,
-        CollisionPolicy::KeepBoth,
-        "inbox",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::KeepBoth, "inbox"),
         true,
     )
     .unwrap();
@@ -511,6 +522,16 @@ fn collision_policy_keep_both_preserves_existing_and_numbers_new_versions() {
     assert_eq!(rep_dup.duplicates_skipped, 1);
     assert!(rep_dup.installed_files.is_empty());
     assert!(!family_dir.join("DualVersion-Regular (4).ttf").exists());
+}
+
+/// Files that are replaced are gone, unlike in the app.
+fn options(policy: CollisionPolicy, source_label: &str) -> IngestOptions<'_> {
+    IngestOptions {
+        policy,
+        discard: Some(&|file| fs::remove_file(file).map_err(|err| err.to_string())),
+        source_label: Some(source_label),
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -547,9 +568,8 @@ fn ingest_and_settle_source_never_deletes_or_moves_external_files() {
     let (rep_valid, issues_valid) = ingest_and_settle_source(
         &valid_path,
         &paths,
-        &db,
-        CollisionPolicy::Prompt,
-        "drag-drop",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Prompt, "drag-drop"),
         false,
     )
     .unwrap();
@@ -567,9 +587,8 @@ fn ingest_and_settle_source_never_deletes_or_moves_external_files() {
     let (rep_web, issues_web) = ingest_and_settle_source(
         &webfont_path,
         &paths,
-        &db,
-        CollisionPolicy::Prompt,
-        "drag-drop",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Prompt, "drag-drop"),
         false,
     )
     .unwrap();
@@ -585,9 +604,8 @@ fn ingest_and_settle_source_never_deletes_or_moves_external_files() {
     let (_, issues_corrupt) = ingest_and_settle_source(
         &corrupt_path,
         &paths,
-        &db,
-        CollisionPolicy::Prompt,
-        "drag-drop",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Prompt, "drag-drop"),
         false,
     )
     .unwrap();
@@ -600,9 +618,8 @@ fn ingest_and_settle_source_never_deletes_or_moves_external_files() {
     let (_, issues_notes) = ingest_and_settle_source(
         &notes_path,
         &paths,
-        &db,
-        CollisionPolicy::Prompt,
-        "drag-drop",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Prompt, "drag-drop"),
         false,
     )
     .unwrap();
@@ -615,9 +632,8 @@ fn ingest_and_settle_source_never_deletes_or_moves_external_files() {
     let (_, issues_zip) = ingest_and_settle_source(
         &broken_zip_path,
         &paths,
-        &db,
-        CollisionPolicy::Prompt,
-        "drag-drop",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Prompt, "drag-drop"),
         false,
     )
     .unwrap();
@@ -664,9 +680,8 @@ fn ingest_and_settle_source_in_place_handles_skip_prompt_and_overwrite() {
     let (rep_prompt, issues_prompt) = ingest_and_settle_source(
         &inbox_v2,
         &paths,
-        &db,
-        CollisionPolicy::Prompt,
-        "inbox",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Prompt, "inbox"),
         true,
     )
     .unwrap();
@@ -676,9 +691,14 @@ fn ingest_and_settle_source_in_place_handles_skip_prompt_and_overwrite() {
     assert_eq!(fs::read(&installed).unwrap(), v1);
 
     // 2. settle_in_place = true + Skip: moves inbox file to inbox/_skipped/ without deleting it.
-    let (rep_skip, issues_skip) =
-        ingest_and_settle_source(&inbox_v2, &paths, &db, CollisionPolicy::Skip, "inbox", true)
-            .unwrap();
+    let (rep_skip, issues_skip) = ingest_and_settle_source(
+        &inbox_v2,
+        &paths,
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Skip, "inbox"),
+        true,
+    )
+    .unwrap();
     assert!(rep_skip.collisions.is_empty());
     assert!(rep_skip.installed_files.is_empty());
     assert_eq!(issues_skip.len(), 1);
@@ -692,9 +712,8 @@ fn ingest_and_settle_source_in_place_handles_skip_prompt_and_overwrite() {
     let (rep_overwrite, issues_overwrite) = ingest_and_settle_source(
         &inbox_v2,
         &paths,
-        &db,
-        CollisionPolicy::Overwrite,
-        "inbox",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &options(CollisionPolicy::Overwrite, "inbox"),
         true,
     )
     .unwrap();

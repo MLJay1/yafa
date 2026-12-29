@@ -293,6 +293,12 @@ pub enum Message {
     LibraryReloaded(Box<LibrarySnapshot>),
     CatalogLoaded(Result<Vec<MergedCatalogFamily>, String>),
     SystemFontsScanned(Vec<SystemFontEntry>),
+    SystemFontsScanFailed,
+    /// The license text in the folder of an installed font.
+    LicenseRead {
+        slug: String,
+        text: Option<String>,
+    },
     /// All edits up to `revision` are in `yafa.toml`.
     StateSaved {
         revision: u64,
@@ -583,6 +589,10 @@ pub enum AppEffect {
         features: Vec<(String, bool)>,
         foreground: [u8; 4],
         background: [u8; 4],
+    },
+    ReadLicense {
+        slug: String,
+        file: PathBuf,
     },
     InspectFont {
         slug: String,

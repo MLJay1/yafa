@@ -262,7 +262,11 @@ impl Palette {
         };
         let colors = match appearance.design {
             Design::Fluent => colors.in_layers(appearance.palette.is_light()),
-            Design::Editorial | Design::Standard => colors,
+            Design::Cupertino => colors.with_sidebar(),
+            Design::Terminal => colors.with_lines(colors.text_muted, 0.45),
+            Design::Swiss => colors.with_lines(colors.text_primary, 0.7).flat(),
+            Design::Brutalist => colors.with_lines(colors.text_primary, 0.9),
+            Design::Editorial | Design::Standard | Design::Soft => colors,
         };
         colors.with_contrast(appearance.contrast_amount(), extreme)
     }
@@ -280,6 +284,32 @@ impl Palette {
             bg_window: window,
             bg_base: front,
             text_muted: mix(self.text_muted, self.text_primary, 0.2),
+            ..self
+        }
+    }
+
+    /// The sidebar, which is as dark as the window, stands out from the area with the fonts.
+    fn with_sidebar(self) -> Self {
+        Self {
+            bg_window: mix(self.bg_surface, self.bg_elevated, 0.55),
+            text_muted: mix(self.text_muted, self.text_primary, 0.2),
+            ..self
+        }
+    }
+
+    /// One background for everything, so that only lines and type divide it.
+    fn flat(self) -> Self {
+        Self {
+            bg_base: self.bg_window,
+            bg_surface: self.bg_window,
+            ..self
+        }
+    }
+
+    /// Outlines and lines that are closer to `color`.
+    fn with_lines(self, color: Color, amount: f32) -> Self {
+        Self {
+            hairline: mix(self.hairline, color, amount),
             ..self
         }
     }
@@ -448,22 +478,24 @@ pub fn app_theme(palette: AppPalette) -> Theme {
 /// What lies in front of the fonts, such as a menu. A message can have an outline that stands
 /// out.
 pub fn floating_style(outline: Option<Color>) -> container::Style {
-    let (usual, blur_radius) = match design() {
-        Design::Editorial => (text_muted(), 18.0),
-        Design::Standard | Design::Fluent => (soft_line(), 24.0),
+    let soft = |strength, distance, blur_radius| Shadow {
+        color: shade(strength),
+        offset: Vector::new(0.0, distance),
+        blur_radius,
+    };
+    let (usual, shadow) = match design() {
+        Design::Editorial => (text_muted(), soft(0.6, 4.0, 18.0)),
+        Design::Standard | Design::Fluent | Design::Cupertino => {
+            (soft_line(), soft(0.45, 4.0, 24.0))
+        }
+        Design::Soft => (Color::TRANSPARENT, soft(0.5, 8.0, 32.0)),
+        Design::Swiss | Design::Terminal => (text_muted(), Shadow::default()),
+        Design::Brutalist => (hairline(), hard_shadow(5.0)),
     };
     container::Style {
         background: Some(Background::Color(floating_bg())),
-        border: border(outline.unwrap_or(usual), shape().panel.min(8.0)),
-        shadow: Shadow {
-            color: shade(if design() == Design::Editorial {
-                0.6
-            } else {
-                0.45
-            }),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius,
-        },
+        border: border(outline.unwrap_or(usual), shape().floating),
+        shadow,
         ..Default::default()
     }
 }
@@ -472,15 +504,39 @@ fn floating_bg() -> Color {
     match design() {
         Design::Editorial => bg_elevated(),
         // Buttons have to stand out from it.
-        Design::Standard | Design::Fluent => bg_surface(),
+        _ => bg_surface(),
+    }
+}
+
+/// Below the cards of the designs that need it to tell them from the background.
+pub fn card_shadow() -> Shadow {
+    match design() {
+        Design::Soft => Shadow {
+            color: shade(0.35),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 10.0,
+        },
+        Design::Brutalist => hard_shadow(4.0),
+        _ => Shadow::default(),
+    }
+}
+
+/// Like a second sheet behind the first one.
+fn hard_shadow(distance: f32) -> Shadow {
+    Shadow {
+        color: hairline(),
+        offset: Vector::new(distance, distance),
+        blur_radius: 0.0,
     }
 }
 
 /// A dialog in front of the dimmed window.
 pub fn dialog_style(outline: Option<Color>) -> container::Style {
     let usual = match design() {
-        Design::Editorial => hairline_hover(),
-        Design::Standard | Design::Fluent => soft_line(),
+        Design::Editorial | Design::Swiss | Design::Terminal => hairline_hover(),
+        Design::Standard | Design::Fluent | Design::Cupertino => soft_line(),
+        Design::Soft => Color::TRANSPARENT,
+        Design::Brutalist => hairline(),
     };
     container::Style {
         background: Some(Background::Color(bg_surface())),
@@ -491,6 +547,12 @@ pub fn dialog_style(outline: Option<Color>) -> container::Style {
 
 /// An outlined part of a page or a dialog.
 pub fn tile_style(background: Color, outline: Color) -> container::Style {
+    let is_boxed = !matches!(design(), Design::Soft | Design::Swiss) || outline != hairline();
+    let outline = if is_boxed {
+        outline
+    } else {
+        Color::TRANSPARENT
+    };
     container::Style {
         background: Some(Background::Color(background)),
         border: border(outline, shape().tile),
@@ -511,7 +573,7 @@ pub fn control_label_style(background: Color, outline: Color) -> container::Styl
 pub fn bar_style() -> container::Style {
     match design() {
         Design::Editorial => tile_style(bg_window(), hairline()),
-        Design::Standard | Design::Fluent => container::Style::default(),
+        _ => container::Style::default(),
     }
 }
 
@@ -519,8 +581,8 @@ pub fn bar_style() -> container::Style {
 pub fn sidebar_style() -> container::Style {
     match design() {
         Design::Editorial => tile_style(bg_window(), hairline()),
-        Design::Standard => container::Style::from(bg_surface()),
-        Design::Fluent => container::Style::from(bg_window()),
+        Design::Standard | Design::Soft => container::Style::from(bg_surface()),
+        _ => container::Style::from(bg_window()),
     }
 }
 
@@ -531,7 +593,7 @@ pub fn settings_sidebar_style() -> container::Style {
         radius: iced::border::left((shape().panel - 1.0).max(0.0)),
         ..Border::default()
     };
-    if design() == Design::Standard {
+    if matches!(design(), Design::Standard | Design::Soft) {
         style.background = Some(Background::Color(bg_base()));
     }
     style
@@ -560,7 +622,7 @@ pub const CONTENT_LINE: f32 = 1.0;
 fn content_corner(inset: f32) -> Border {
     let radius = match design() {
         Design::Fluent => shape().panel - inset,
-        Design::Editorial | Design::Standard => 0.0,
+        _ => 0.0,
     };
     Border {
         radius: iced::border::top_left(radius),
@@ -570,8 +632,9 @@ fn content_corner(inset: f32) -> Border {
 
 pub fn content_bg() -> Color {
     match design() {
-        Design::Editorial | Design::Standard => bg_window(),
         Design::Fluent => bg_surface(),
+        Design::Cupertino => bg_base(),
+        _ => bg_window(),
     }
 }
 
@@ -583,7 +646,7 @@ fn soft_line() -> Color {
 fn border(color: Color, radius: f32) -> Border {
     Border {
         color,
-        width: 1.0,
+        width: shape().line,
         radius: radius.into(),
     }
 }
@@ -632,6 +695,11 @@ pub fn accent_slider_style(theme: &Theme, status: slider::Status) -> slider::Sty
 pub fn slider_style_on(colors: Palette) -> impl Fn(&Theme, slider::Status) -> slider::Style {
     move |_, status| {
         let is_fluent = design() == Design::Fluent;
+        let rest = match design() {
+            // Their lines are too strong for something that is not filled.
+            Design::Swiss | Design::Brutalist => colors.text_muted.scale_alpha(0.4),
+            _ => colors.hairline,
+        };
         let (handle, radius, filled) = match status {
             // There, a colored dot in a ring grows under the mouse.
             _ if is_fluent => (colors.accent, 9.0, colors.accent),
@@ -640,23 +708,29 @@ pub fn slider_style_on(colors: Palette) -> impl Fn(&Theme, slider::Status) -> sl
             slider::Status::Active => (colors.accent, 6.0, colors.accent.scale_alpha(0.85)),
         };
         let (rail, ring, ring_color) = match (design(), status) {
-            (Design::Editorial, _) => (3.0, 1.5, colors.bg_base),
-            (Design::Standard, _) => (4.0, 0.0, colors.bg_base),
+            (Design::Editorial | Design::Terminal, _) => (3.0, 1.5, colors.bg_base),
+            (Design::Standard | Design::Cupertino, _) => (4.0, 0.0, colors.bg_base),
+            (Design::Soft, _) => (6.0, 0.0, colors.bg_base),
+            (Design::Swiss, _) => (1.0, 0.0, colors.bg_base),
+            (Design::Brutalist, _) => (4.0, 2.0, colors.text_primary),
             (Design::Fluent, slider::Status::Active) => (4.0, 4.5, colors.bg_elevated),
             (Design::Fluent, slider::Status::Hovered) => (4.0, 3.0, colors.bg_elevated),
             (Design::Fluent, slider::Status::Dragged) => (4.0, 5.0, colors.bg_elevated),
         };
         slider::Style {
             rail: slider::Rail {
-                backgrounds: (
-                    Background::Color(filled),
-                    Background::Color(colors.hairline),
-                ),
+                backgrounds: (Background::Color(filled), Background::Color(rest)),
                 width: rail,
                 border: iced::border::rounded(2),
             },
             handle: slider::Handle {
-                shape: slider::HandleShape::Circle { radius },
+                shape: match design() {
+                    Design::Terminal | Design::Brutalist => slider::HandleShape::Rectangle {
+                        width: radius as u16 + 2,
+                        border_radius: 0.0.into(),
+                    },
+                    _ => slider::HandleShape::Circle { radius },
+                },
                 background: Background::Color(handle),
                 border_width: ring,
                 border_color: ring_color,
@@ -670,7 +744,7 @@ pub fn accent_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
         let is_used = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let fill = match design() {
             Design::Editorial if status == button::Status::Hovered => text_primary(),
-            Design::Standard | Design::Fluent if is_used => mix(accent(), bg_base(), 0.12),
+            _ if is_used => mix(accent(), bg_base(), 0.12),
             _ => accent(),
         };
         button::Style {
@@ -678,7 +752,8 @@ pub fn accent_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
             text_color: on_accent(),
             border: control_border(match design() {
                 Design::Editorial => accent(),
-                Design::Standard | Design::Fluent => fill,
+                Design::Brutalist => hairline(),
+                _ => fill,
             }),
             ..Default::default()
         }
@@ -697,39 +772,53 @@ pub fn ghost_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> butto
     }
 }
 
-/// Buttons that are not in an accent color. Standard fills them instead of outlining them.
+/// Buttons that are not in an accent color. Some designs fill them instead of outlining them.
 fn control_fill(is_marked: bool) -> Color {
-    match (design(), is_marked) {
-        (Design::Standard, false) => mix(bg_base(), bg_elevated(), 0.8),
-        (Design::Standard, true) => mix(bg_elevated(), text_primary(), 0.1),
+    match (shape().is_filled, is_marked) {
+        // They have to stand out from the tinted sidebar as well.
+        (true, _) if design() == Design::Cupertino => {
+            let amount = if is_marked { 0.16 } else { 0.07 };
+            mix(bg_elevated(), text_primary(), amount)
+        }
+        (true, false) => mix(bg_base(), bg_elevated(), 0.8),
+        (true, true) => mix(bg_elevated(), text_primary(), 0.1),
         (_, false) => bg_base(),
         (_, true) => bg_elevated(),
     }
 }
 
 pub fn control_line() -> Color {
-    match design() {
-        Design::Standard => Color::TRANSPARENT,
-        Design::Editorial | Design::Fluent => hairline(),
+    if shape().is_filled || design() == Design::Swiss {
+        Color::TRANSPARENT
+    } else {
+        hairline()
     }
 }
 
-/// Buttons in Windows 11 have a slightly darker line at the bottom.
+/// Buttons in Windows 11 have a slightly darker line at the bottom. In Swiss, that is all there
+/// is of a button.
 fn lower_edge() -> Shadow {
     match design() {
-        Design::Editorial | Design::Standard => Shadow::default(),
-        Design::Fluent => Shadow {
-            color: shade(0.3),
-            offset: Vector::new(0.0, 1.0),
-            blur_radius: 0.0,
-        },
+        Design::Fluent | Design::Cupertino => underline(shade(0.3), 1.0),
+        Design::Swiss => underline(hairline(), 1.0),
+        Design::Brutalist => hard_shadow(2.0),
+        _ => Shadow::default(),
+    }
+}
+
+/// Only to be seen below something with a background.
+fn underline(color: Color, width: f32) -> Shadow {
+    Shadow {
+        color,
+        offset: Vector::new(0.0, width),
+        blur_radius: 0.0,
     }
 }
 
 /// An entry of the sidebar.
 pub fn nav_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {
-        if design() == Design::Editorial {
+        if matches!(design(), Design::Editorial | Design::Brutalist) {
             return if active {
                 accent_btn_style()(theme, status)
             } else {
@@ -739,7 +828,9 @@ pub fn nav_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> button:
         let is_used = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let fill = match (design(), active, is_used) {
             (_, false, false) => None,
-            (Design::Standard, true, _) => Some(accent().scale_alpha(0.14)),
+            (Design::Swiss | Design::Terminal, true, false) => None,
+            (Design::Standard | Design::Soft, true, _) => Some(accent().scale_alpha(0.14)),
+            (Design::Cupertino, true, _) => Some(accent()),
             (_, true, _) => Some(text_primary().scale_alpha(0.09)),
             (_, false, true) => Some(text_primary().scale_alpha(0.06)),
         };
@@ -755,8 +846,10 @@ pub fn nav_btn_style(active: bool) -> impl Fn(&Theme, button::Status) -> button:
 /// The text on [`nav_btn_style`].
 pub fn nav_ink(active: bool) -> Color {
     match design() {
-        Design::Editorial if active => on_accent(),
-        Design::Standard if active => accent(),
+        Design::Editorial | Design::Brutalist | Design::Cupertino if active => on_accent(),
+        Design::Standard | Design::Soft | Design::Swiss | Design::Terminal if active => accent(),
+        // Without a fill, only the ink tells which one is open.
+        Design::Swiss | Design::Terminal => text_muted(),
         _ => text_primary(),
     }
 }
@@ -784,8 +877,10 @@ pub fn card_action_btn_style(
                 background: Some(Background::Color(hover_border.scale_alpha(0.12))),
                 text_color: hover_border,
                 border: match design() {
-                    Design::Editorial => choice_border(hover_border),
-                    Design::Standard | Design::Fluent => iced::border::rounded(shape().choice),
+                    Design::Editorial | Design::Terminal | Design::Brutalist => {
+                        choice_border(hover_border)
+                    }
+                    _ => iced::border::rounded(shape().choice),
                 },
                 ..Default::default()
             }
@@ -821,11 +916,15 @@ pub fn minimal_input_style(_: &Theme, status: text_input::Status) -> text_input:
         (Design::Editorial, text_input::Status::Focused { .. }) => hairline_hover(),
         (_, text_input::Status::Focused { .. }) => accent(),
         (_, text_input::Status::Hovered) => mix(hairline(), text_primary(), 0.17),
-        (Design::Editorial | Design::Standard, _) => Color::TRANSPARENT,
-        (Design::Fluent, _) => hairline(),
+        (Design::Fluent | Design::Cupertino | Design::Terminal | Design::Brutalist, _) => {
+            hairline()
+        }
+        _ => Color::TRANSPARENT,
     };
+    // Without an outline or a line below it, a field needs a fill to be found.
+    let fill = control_fill(design() == Design::Swiss);
     text_input::Style {
-        background: Background::Color(control_fill(false)),
+        background: Background::Color(fill),
         border: control_border(border_color),
         icon: text_muted(),
         placeholder: choice_ink(false),
@@ -870,7 +969,13 @@ pub fn danger_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
 /// One of several choices, filled or tinted while it is the chosen one.
 pub fn choice_btn_style(chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
+        let shadow = match (chosen, design()) {
+            (true, Design::Swiss) => underline(accent(), 2.0),
+            _ => Shadow::default(),
+        };
         let (fill, outline) = match (chosen, design()) {
+            (true, Design::Swiss) => (bg_base(), Color::TRANSPARENT),
+            (true, Design::Brutalist) => (accent(), hairline()),
             (true, Design::Standard) => (mix(bg_base(), accent(), 0.2), Color::TRANSPARENT),
             (true, _) => (accent(), accent()),
             (false, _) => {
@@ -882,6 +987,7 @@ pub fn choice_btn_style(chosen: bool) -> impl Fn(&Theme, button::Status) -> butt
             background: Some(Background::Color(fill)),
             text_color: choice_ink(chosen),
             border: choice_border(outline),
+            shadow,
             ..Default::default()
         }
     }
@@ -890,10 +996,10 @@ pub fn choice_btn_style(chosen: bool) -> impl Fn(&Theme, button::Status) -> butt
 /// The text on [`choice_btn_style`].
 pub fn choice_ink(chosen: bool) -> Color {
     match (chosen, design()) {
-        (true, Design::Standard) => accent(),
+        (true, Design::Standard | Design::Swiss) => accent(),
         (true, _) => on_accent(),
-        // Its buttons are closer to the color of the text.
-        (false, Design::Standard) => mix(text_muted(), text_primary(), 0.3),
+        // These fills are closer to the color of the text.
+        (false, _) if shape().is_filled => mix(text_muted(), text_primary(), 0.3),
         (false, _) => text_muted(),
     }
 }
@@ -907,9 +1013,10 @@ pub fn dropdown_style(ink: Color) -> impl Fn(&Theme, pick_list::Status) -> pick_
             placeholder_color: ink,
             handle_color: ink.scale_alpha(if is_used { 1.0 } else { 0.6 }),
             background: Background::Color(ink.scale_alpha(if is_used { 0.12 } else { 0.05 })),
-            border: control_border(match design() {
-                Design::Standard => Color::TRANSPARENT,
-                _ => ink.scale_alpha(if is_used { 0.6 } else { 0.25 }),
+            border: control_border(if control_line() == Color::TRANSPARENT {
+                Color::TRANSPARENT
+            } else {
+                ink.scale_alpha(if is_used { 0.6 } else { 0.25 })
             }),
         }
     }
@@ -919,8 +1026,8 @@ pub fn menu_style(_: &Theme) -> menu::Style {
     menu::Style {
         background: Background::Color(floating_bg()),
         border: control_border(match design() {
-            Design::Editorial => text_muted(),
-            Design::Standard | Design::Fluent => soft_line(),
+            Design::Editorial | Design::Swiss | Design::Terminal => text_muted(),
+            _ => soft_line(),
         }),
         text_color: text_primary(),
         selected_text_color: on_accent(),
@@ -1014,7 +1121,11 @@ mod tests {
             assert!(ratio(high.text_muted, high) >= 10.0, "{theme:?}");
             // Fluent starts with brighter text than the others.
             assert!(ratio(high.text_muted, high) > ratio(low.text_muted, low) * 1.5);
-            assert!(ratio(high.hairline, high) > ratio(low.hairline, low) * 1.5);
+            let lines = (ratio(low.hairline, low), ratio(high.hairline, high));
+            assert!(
+                lines.1 > lines.0 * 1.5 || lines.0 > 4.5,
+                "{theme:?}: {lines:?}"
+            );
             // Secondary text still looks different from the main text.
             assert!(ratio(high.text_muted, high) < ratio(high.text_primary, high) * 0.85);
             assert_eq!(low.bg_base, high.bg_base);

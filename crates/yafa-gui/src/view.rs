@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     Id, button, column, container, hover, keyed_column, opaque, progress_bar, row, slider, space,
-    stack, text, text_input,
+    stack,
 };
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
 use yafa_core::{Design, GridLayout, IssueSeverity, LibraryProblem};
@@ -21,6 +21,7 @@ use crate::dialogs::{
 use crate::filter_panel::{bar_chips, chip, view_filter_button, view_filter_panel};
 use crate::grid::view_grid;
 use crate::installs::{InstallJob, InstallStatus, plural};
+use crate::lettering::{label_font, text, text_input};
 use crate::library::describe_problem;
 use crate::overview::view_overview_modal;
 use crate::selection::view_selection_bar;
@@ -94,7 +95,7 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
                 .width(Length::Fill)
                 .style(minimal_input_style),
             button(
-                text("Browse…")
+                text("Browse…").font(label_font(false))
                     .size(13)
                     .color(text_primary())
                     .wrapping(Wrapping::None)
@@ -121,6 +122,7 @@ fn view_onboarding<'a>(folder_input: &'a str, error: Option<&'a str>) -> Element
             space::horizontal(),
             button(
                 text("Get Started")
+                    .font(label_font(false))
                     .size(13)
                     .color(on_accent())
                     .wrapping(Wrapping::None)
@@ -199,7 +201,7 @@ fn view_workspace<'a>(
         .padding(Padding::ZERO.top(line).left(line))
         .style(|_| content_edge_style());
     let panes = row![sidebar]
-        .push((design() == Design::Standard).then(vertical_divider))
+        .push(has_dividers().then(vertical_divider))
         .push(center_pane)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -245,13 +247,13 @@ fn view_workspace<'a>(
     // Keep toasts above modals so notifications triggered inside Settings/Overview/Compare are
     // visible and clickable.
     if let Some(toast) = view_toast(state) {
-        let bottom_offset = if state.has_modal_open() {
+        let bottom_offset = if state.has_dialog_open() {
             24.0
         } else {
             let covered = state.covered_height();
             if covered > 0.0 { covered } else { 24.0 }
         };
-        let left_offset = if state.has_modal_open() { 24.0 } else { 244.0 };
+        let left_offset = if state.has_dialog_open() { 24.0 } else { 244.0 };
         root_layers = root_layers.push(
             container(toast)
                 .width(Length::Fill)
@@ -673,7 +675,11 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                 text_muted()
             };
             let content = row![
-                text(label).size(13).color(fg).wrapping(Wrapping::None),
+                text(label)
+                    .size(shape().nav_text)
+                    .font(label_font(active))
+                    .color(fg)
+                    .wrapping(Wrapping::None),
                 space::horizontal(),
                 text(count).size(11).color(muted).wrapping(Wrapping::None),
             ]
@@ -719,6 +725,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         with_tooltip(
             button(
                 text("+")
+                    .font(label_font(false))
                     .size(13)
                     .color(text_primary())
                     .wrapping(Wrapping::None)
@@ -780,7 +787,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(shape().nav_gap);
 
-    let sidebar_col = column![
+    let sidebar_col =
+        column![
         navigation,
         space::vertical().height(14),
         // The bar gets its own space instead of covering the switches.
@@ -796,7 +804,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             with_tooltip(
                 button(
                     container(
-                        text("Import Fonts…")
+                        text("Import Fonts…").font(label_font(false))
                             .size(12)
                             .color(text_primary())
                             .wrapping(Wrapping::None)
@@ -827,7 +835,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             with_tooltip(
                 button(
                     container(
-                        text("Settings")
+                        text("Settings").font(label_font(false))
                             .size(12)
                             .color(text_primary())
                             .wrapping(Wrapping::None)
@@ -849,7 +857,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             with_tooltip(
                 button(
                     container(
-                        text(refresh_label)
+                        text(refresh_label).font(label_font(false))
                             .size(12)
                             .color(if state.is_syncing_catalog {
                                 accent()
@@ -875,8 +883,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
         ]
         .spacing(6),
     ]
-    .spacing(6)
-    .height(Length::Fill);
+        .spacing(6)
+        .height(Length::Fill);
 
     container(sidebar_col)
         .width(SIDEBAR_WIDTH)
@@ -1038,6 +1046,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             button(
                 container(
                     text("✕")
+                        .font(label_font(false))
                         .size(11)
                         .color(text_muted())
                         .wrapping(Wrapping::None),
@@ -1059,6 +1068,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     let exact_btn = button(
         container(
             text(if exact_active { "Exact" } else { "Fuzzy" })
+                .font(label_font(false))
                 .size(11)
                 .color(if exact_active {
                     on_accent()
@@ -1106,6 +1116,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
                 } else {
                     "All licenses"
                 })
+                .font(label_font(false))
                 .size(11)
                 .color(if safe_active {
                     active_green()
@@ -1181,6 +1192,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
             button(
                 container(
                     text("✕")
+                        .font(label_font(false))
                         .size(11)
                         .color(text_muted())
                         .wrapping(Wrapping::None),
@@ -1212,6 +1224,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
         let active = state.layout() == layout;
         let color = choice_ink(active);
         let label = text(layout.label())
+            .font(label_font(false))
             .size(11)
             .color(color)
             .wrapping(Wrapping::None);
@@ -1243,6 +1256,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     let canvas_btn = button(
         container(
             text(canvas_label)
+                .font(label_font(false))
                 .size(12)
                 .color(accent())
                 .wrapping(Wrapping::None),
@@ -1271,6 +1285,7 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     let reset_btn = button(
         container(
             text("Reset")
+                .font(label_font(false))
                 .size(12)
                 .color(text_muted())
                 .wrapping(Wrapping::None),
@@ -1319,6 +1334,11 @@ fn view_controls<'a>(state: &'a AppState, search_input_id: &Id) -> Element<'a, M
     .style(|_| bar_style());
 
     column![row1, row2].width(Length::Fill).into()
+}
+
+/// Whether lines separate the sidebar, the controls and the fonts.
+fn has_dividers() -> bool {
+    !matches!(design(), Design::Editorial | Design::Fluent | Design::Soft)
 }
 
 fn sort_hint(state: &AppState, order: SortOrder, is_active: bool) -> String {
@@ -1469,6 +1489,7 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
         button(
             container(
                 text("↑")
+                    .font(label_font(false))
                     .size(12)
                     .color(if state.scroll_offset_y > 80.0 {
                         accent()
@@ -1504,6 +1525,6 @@ fn view_meta_bar(state: &AppState) -> Element<'_, Message> {
     .padding([9, 16])
     .style(|_| bar_style());
     // The other designs have a box or a gap there.
-    let line = (design() == Design::Standard).then(section_divider);
+    let line = has_dividers().then(section_divider);
     column![bar].push(line).into()
 }

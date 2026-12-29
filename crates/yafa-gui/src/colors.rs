@@ -1,10 +1,11 @@
 //! The panel for the colors of previews, and the buttons that open it.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, opaque, row, space, text, text_input};
+use iced::widget::{button, column, container, mouse_area, opaque, row, space};
 use iced::{Alignment, Color, Element, Length, Padding};
 use yafa_core::parse_hex_color;
 
+use crate::lettering::{label_font, text, text_input};
 use crate::state::{AppState, Message, PreviewInk};
 use crate::theme::{
     accent, contrast_label, control_label_style, floating_style, ghost_btn_style, hairline,
@@ -76,6 +77,7 @@ pub(crate) fn wide_color_button<'a>(state: &AppState) -> Element<'a, Message> {
     let content = row![
         sample(10.0, ink, paper).padding([1, 5]),
         text("Colors")
+            .font(label_font(false))
             .size(11)
             .color(text_primary())
             .wrapping(Wrapping::None),
@@ -219,7 +221,7 @@ pub(crate) fn view_color_panel(state: &AppState) -> Option<Element<'_, Message>>
         .style(|_| floating_style(None));
 
     // Below the button in the bar above the fonts, but out of the way of the text in dialogs.
-    let (place, padding) = if state.has_modal_open() {
+    let (place, padding) = if state.has_dialog_open() {
         (Alignment::End, Padding::new(24.0))
     } else {
         (Alignment::Start, Padding::new(16.0).top(98.0))

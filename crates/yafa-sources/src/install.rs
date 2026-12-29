@@ -10,7 +10,7 @@ use futures_util::stream::{self, StreamExt, TryStreamExt};
 use serde::Deserialize;
 use tempfile::TempDir;
 use yafa_core::{
-    CacheDb, CollisionPolicy, FontFormat, FormatPreference, IngestOptions, IngestReport,
+    CacheDb, CollisionPolicy, Discard, FontFormat, FormatPreference, IngestOptions, IngestReport,
     InstallFamily, NerdFontVariant, YafaPaths, ingest_with_options,
 };
 
@@ -95,7 +95,7 @@ pub async fn download_offer_bundle(
         let list = fetch_gf_download_list(url, http).await?;
         return download_gf_files(list, request.format_preference, http, progress).await;
     }
-    if url.contains("api.fontsource.org/v1/fonts/") {
+    if url.starts_with("https://api.fontsource.org/v1/fonts/") {
         return download_fontsource_files(url, http, progress).await;
     }
 
@@ -132,7 +132,8 @@ pub async fn download_offer_bundle(
     Ok(bundle)
 }
 
-/// Files a [`DownloadedBundle`] in the library as one family.
+/// Files a [`DownloadedBundle`] in the library as one family. With `replace`, files of the same
+/// name are handed to it and replaced. Without, they stay and are reported as collisions.
 ///
 /// Fails if the download holds no usable font, so it can never pass as a successful install.
 pub fn ingest_downloaded_bundle(
@@ -140,7 +141,7 @@ pub fn ingest_downloaded_bundle(
     request: &InstallRequest<'_>,
     paths: &YafaPaths,
     db: &CacheDb,
-    policy: CollisionPolicy,
+    replace: Option<&Discard<'_>>,
 ) -> Result<IngestReport> {
     let offer = request.offer;
     let source = match bundle.kind {
@@ -162,7 +163,11 @@ pub fn ingest_downloaded_bundle(
         paths,
         &known_fonts,
         &IngestOptions {
-            policy,
+            policy: match replace {
+                Some(_) => CollisionPolicy::Overwrite,
+                None => CollisionPolicy::Prompt,
+            },
+            discard: replace,
             source_label: Some(offer.provider.as_str()),
             source_url: offer.homepage_url.as_deref(),
             family: Some(request.family),
@@ -195,10 +200,9 @@ pub async fn install_offer(
     http: &dyn HttpClient,
     paths: &YafaPaths,
     db: &CacheDb,
-    policy: CollisionPolicy,
 ) -> Result<IngestReport> {
     let bundle = download_offer_bundle(request, http, &|_| {}).await?;
-    ingest_downloaded_bundle(&bundle, request, paths, db, policy)
+    ingest_downloaded_bundle(&bundle, request, paths, db, None)
 }
 
 #[derive(Debug, Deserialize)]
@@ -299,7 +303,7 @@ impl GfDownloadList {
 }
 
 pub(crate) fn is_gf_download_list(url: &str) -> bool {
-    url.contains("fonts.google.com/download/list")
+    url.starts_with("https://fonts.google.com/download/list")
 }
 
 pub(crate) async fn fetch_gf_download_list(
@@ -666,6 +670,9 @@ async fn download_files(
     Ok(bundle)
 }
 
+/// Largest web font that is unpacked. This happens in memory.
+const MAX_WEB_FONT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Checks a downloaded font and gives it the format and file extension desktop apps expect.
 /// Avoids reading large already-desktop font files into RAM.
 fn finish_font_file(path: &Path) -> Result<()> {
@@ -679,6 +686,12 @@ fn finish_font_file(path: &Path) -> Result<()> {
     let head = &head[..head_len];
 
     if head.starts_with(b"wOF2") {
+        let size = fs::metadata(path)
+            .map_err(|e| SourceError::io(path, e))?
+            .len();
+        if size > MAX_WEB_FONT_BYTES {
+            return Err(SourceError::Parse("the web font is too large".into()));
+        }
         let bytes = fs::read(path).map_err(|e| SourceError::io(path, e))?;
         let font = to_desktop_font(bytes)?;
         let ext = font_extension(&font).unwrap_or("ttf");

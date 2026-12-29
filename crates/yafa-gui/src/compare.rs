@@ -3,14 +3,13 @@
 use std::ops::RangeInclusive;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{
-    button, column, container, mouse_area, opaque, row, scrollable, slider, space, text, text_input,
-};
+use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, slider, space};
 use iced::{Alignment, Element, Length, Size};
 
 use yafa_core::PreviewAlignment;
 
 use crate::colors::wide_color_button;
+use crate::lettering::{label_font, text, text_input};
 use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, CompareChange, CompareFontItem, Message};
 use crate::theme::{
@@ -38,6 +37,7 @@ pub fn view_compare_modal<'a>(
         let button = button(
             container(
                 text(label)
+                    .font(label_font(false))
                     .size(11)
                     .color(choice_ink(active))
                     .wrapping(Wrapping::None),
@@ -84,6 +84,7 @@ pub fn view_compare_modal<'a>(
             button(
                 container(
                     text("✕")
+                        .font(label_font(false))
                         .size(14)
                         .color(text_muted())
                         .wrapping(Wrapping::None),
@@ -377,6 +378,7 @@ fn view_compare_column<'a>(
         tip(
             button(
                 text("×")
+                    .font(label_font(false))
                     .size(12)
                     .color(text_muted())
                     .wrapping(Wrapping::None),

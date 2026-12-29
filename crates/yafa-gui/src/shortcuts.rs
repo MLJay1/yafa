@@ -470,7 +470,8 @@ impl AppState {
         let is_blocked = self.screen != Screen::Workspace
             || self.confirm.is_some()
             || !self.pending_collisions.is_empty()
-            || self.show_shortcuts;
+            || self.show_shortcuts
+            || self.color_panel.is_some();
         if is_blocked {
             return None;
         }
@@ -510,6 +511,7 @@ impl AppState {
         }
         let is_asking = self.confirm.is_some() || !self.pending_collisions.is_empty();
         let is_free = !self.has_modal_open();
+        let is_covered = self.show_shortcuts || self.color_panel.is_some();
         let when = |is_possible: bool, message| is_possible.then_some(message);
         match action {
             ShortcutAction::FocusSearch => when(is_free, Message::FocusSearchShortcut),
@@ -523,11 +525,11 @@ impl AppState {
             ShortcutAction::ToggleCanvasTheme => when(!is_asking, Message::ToggleCanvasTheme),
             ShortcutAction::ShowShortcuts => when(!is_asking, Message::ToggleShortcuts),
             ShortcutAction::OpenSettings => when(
-                is_free || self.show_settings && !is_asking && !self.show_shortcuts,
+                is_free || self.show_settings && !is_asking && !is_covered,
                 Message::ToggleSettings,
             ),
             ShortcutAction::OpenCompare if self.show_compare => when(
-                !is_asking && !self.show_settings && !self.show_shortcuts,
+                !is_asking && !self.show_settings && !is_covered,
                 Message::CloseCompareModal,
             ),
             ShortcutAction::OpenCompare => when(is_free, Message::OpenCompareModal),

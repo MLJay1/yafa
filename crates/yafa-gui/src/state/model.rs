@@ -1007,7 +1007,6 @@ pub struct LibrarySnapshot {
     pub local_families: Vec<FamilySummary>,
     pub local_preview_files: HashMap<String, PathBuf>,
     pub local_files_by_family: HashMap<String, Vec<IndexedFontFile>>,
-    pub license_texts: HashMap<String, String>,
     /// New versions of fonts in the library, by slug.
     pub font_updates: HashMap<String, String>,
     pub notice: Option<String>,

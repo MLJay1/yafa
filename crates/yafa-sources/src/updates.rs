@@ -1,5 +1,6 @@
 //! Finds out whether installed fonts are the current ones, without downloading any font.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::stream::{self, StreamExt};
@@ -13,6 +14,10 @@ use crate::model::{FontSourceOffer, ProviderKind};
 
 /// Fonts asked about at the same time.
 const PARALLEL_CHECKS: usize = 6;
+
+/// After so many fonts in a row without an answer, there is no connection. The others are not
+/// asked anymore, because that could take hours.
+const MAX_UNANSWERED: usize = 18;
 
 /// A source that needs longer than this is asked again next time.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
@@ -76,11 +81,23 @@ pub async fn check_for_updates(
         nerd_fonts_release: OnceCell::new(),
     };
     let asker = &asker;
+    let unanswered = &AtomicUsize::new(0);
     let ask = |font| -> BoxFuture<'_, UpdateStatus> {
         Box::pin(async move {
             let font: &InstalledVersion = font;
             let needs_date = font.version.is_none();
-            match tokio::time::timeout(CHECK_TIMEOUT, asker.ask(&font.offer, needs_date)).await {
+            if unanswered.load(Ordering::Relaxed) >= MAX_UNANSWERED {
+                return UpdateStatus::Failed("there is no connection".to_string());
+            }
+            let answer =
+                tokio::time::timeout(CHECK_TIMEOUT, asker.ask(&font.offer, needs_date)).await;
+            match &answer {
+                Err(_) | Ok(Err(SourceError::Unreachable { .. } | SourceError::Timeout { .. })) => {
+                    unanswered.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(_) => unanswered.store(0, Ordering::Relaxed),
+            }
+            match answer {
                 Ok(Ok(latest)) => font.compare(latest),
                 Ok(Err(err)) => UpdateStatus::Failed(err.to_string()),
                 Err(_) => {

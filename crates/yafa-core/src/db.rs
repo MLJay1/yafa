@@ -1081,6 +1081,19 @@ impl CacheDb {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Saves which fonts have a newer version, and forgets it for those that are `current`.
+    pub fn save_font_updates(&mut self, newer: &[FontUpdate], current: &[&str]) -> Result<()> {
+        self.batch(|db| {
+            for update in newer {
+                db.set_font_update(update)?;
+            }
+            for slug in current {
+                db.delete_font_update(slug)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_font_update(&self, update: &FontUpdate) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO font_updates (slug, source, installed_version, latest_version)

@@ -60,6 +60,10 @@ pub(crate) const MAX_INSTALL_LIST_HEIGHT: f32 = 124.0;
 /// Maximum number of fonts pinned simultaneously in the side-by-side comparison modal.
 pub const MAX_COMPARE_FONTS: usize = 3;
 
+/// Shown until the library has been read.
+const SWITCHING_LIBRARY: &str = "Switching library folder…";
+const CHECKING_LIBRARY: &str = "Checking your library…";
+
 pub(crate) const SIDEBAR_WIDTH: f32 = 232.0;
 /// Beside font cards that don't reach to the edges, in line with what is above them.
 pub(crate) const GRID_MARGIN: f32 = 16.0;
@@ -162,6 +166,10 @@ pub struct AppState {
     /// Inline collection rename state `(old_name, draft_new_name)`.
     pub renaming_collection: Option<(String, String)>,
     pub status_banner: Option<String>,
+    /// Why the active fonts don't match the library. Shown until that is over.
+    pub(crate) activation_problem: Option<String>,
+    /// Without a connection, once is enough to try to load the first online fonts.
+    pub(crate) has_tried_catalogs: bool,
     /// Dismissible toast banner shown above the grid (supports optional Undo).
     pub toast: Option<ToastNotice>,
     pub(crate) next_toast_id: u64,
@@ -222,7 +230,6 @@ pub struct AppState {
     pub local_families: Vec<FamilySummary>,
     pub local_preview_files: HashMap<String, PathBuf>,
     pub local_files_by_family: HashMap<String, Vec<IndexedFontFile>>,
-    pub license_texts: HashMap<String, String>,
     pub online_families: Vec<MergedCatalogFamily>,
     pub system_fonts: Vec<SystemFontEntry>,
     pub(crate) system_counts: (usize, usize, usize),
@@ -303,6 +310,8 @@ impl AppState {
             confirm_delete_collection: None,
             renaming_collection: None,
             status_banner: None,
+            activation_problem: None,
+            has_tried_catalogs: false,
             toast: None,
             next_toast_id: 0,
             pending_collisions: Vec::new(),
@@ -343,7 +352,6 @@ impl AppState {
             local_families: Vec::new(),
             local_preview_files: HashMap::new(),
             local_files_by_family: HashMap::new(),
-            license_texts: HashMap::new(),
             online_families: Vec::new(),
             system_fonts: Vec::new(),
             system_counts: (0, 0, 0),
@@ -535,8 +543,13 @@ impl AppState {
         (members.len(), local, active)
     }
 
-    /// Whether a blocking overlay modal is open (used to guard keyboard grid navigation).
+    /// Whether something covers the fonts, so that the keyboard must not reach them.
     pub fn has_modal_open(&self) -> bool {
+        self.color_panel.is_some() || self.has_dialog_open()
+    }
+
+    /// Whether a dialog is open. The colors for previews are only a panel.
+    pub(crate) fn has_dialog_open(&self) -> bool {
         self.show_settings
             || self.show_shortcuts
             || self.show_compare

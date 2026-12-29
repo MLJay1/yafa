@@ -10,8 +10,9 @@ use yafa_core::{
 use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily};
 
 use super::{
-    AppEffect, AppState, CatalogSyncResult, LibrarySnapshot, LoadStatus, NavView, PendingCollision,
-    SamplePreset, Screen, SyncScope, ToastNotice, default_sort_for_view,
+    AppEffect, AppState, CHECKING_LIBRARY, CatalogSyncResult, LibrarySnapshot, LoadStatus, NavView,
+    PendingCollision, SWITCHING_LIBRARY, SamplePreset, Screen, SyncScope, ToastNotice,
+    default_sort_for_view,
 };
 use crate::edits::UndoStep;
 use crate::installs::{InstallEnd, InstallJob, InstallStatus, plural};
@@ -65,7 +66,7 @@ impl AppState {
         self.local_families.clear();
         self.local_preview_files.clear();
         self.local_files_by_family.clear();
-        self.license_texts.clear();
+        self.activation_problem = None;
         self.sample_text.clear();
         self.sample_preset = SamplePreset::Names;
         self.specimens.clear();
@@ -178,7 +179,6 @@ impl AppState {
         self.local_families = snap.local_families;
         self.local_preview_files = snap.local_preview_files;
         self.local_files_by_family = snap.local_files_by_family;
-        self.license_texts = snap.license_texts;
         let is_known = |slug| self.font_updates.contains_key(slug);
         self.updates_dismissed &= snap.font_updates.keys().all(is_known);
         self.font_updates = snap.font_updates;
@@ -192,6 +192,11 @@ impl AppState {
         self.refresh_drawer_files(drawer_files_changed, effects);
         if let Some(notice) = snap.notice {
             self.notify(ToastNotice::info(notice));
+        } else if [SWITCHING_LIBRARY, CHECKING_LIBRARY]
+            .map(Some)
+            .contains(&self.status_banner.as_deref())
+        {
+            self.status_banner = None;
         }
 
         // With the library on screen, the rest can follow.
@@ -247,6 +252,7 @@ impl AppState {
             return None;
         }
         self.is_syncing_catalog = true;
+        self.has_tried_catalogs = true;
         Some(AppEffect::SyncCatalog(SyncScope::Outdated))
     }
 
@@ -810,7 +816,10 @@ impl AppState {
         self.library_sequence = snapshot.sequence;
         self.library_loading = false;
         self.show_library(*snapshot, effects);
-        if self.catalog_status == LoadStatus::Done && self.online_families.is_empty() {
+        if self.catalog_status == LoadStatus::Done
+            && self.online_families.is_empty()
+            && !self.has_tried_catalogs
+        {
             effects.extend(self.sync_outdated_catalogs());
         }
         if self.edits.has_unsaved(&self.yafa_state) {

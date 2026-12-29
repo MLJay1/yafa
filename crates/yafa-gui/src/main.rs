@@ -52,6 +52,7 @@ fn main() -> iced::Result {
         .theme(YafaApp::theme)
         .subscription(YafaApp::subscription)
         .window(settings)
+        .font(yafa_gui::lettering::TERMINAL_FONT)
         .run();
     // Without a console nobody would see why the window doesn't open.
     if let Err(problem) = &result {

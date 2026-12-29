@@ -5,12 +5,14 @@ use std::fmt;
 use iced::alignment::Horizontal;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, container, image, mouse_area, opaque, pick_list, row, scrollable, space, text,
+    button, container, image, mouse_area, opaque, pick_list, row, scrollable, space,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Size};
 use yafa_core::{Design, PreviewAlignment};
 
-use crate::design::design;
+use crate::dashes;
+use crate::design::{design, shape};
+use crate::lettering::{font, label_font, text};
 use crate::state::{
     AppState, GRID_MARGIN, Message, NavView, PreviewFont, PreviewStyleOption, SpecimenBitmap,
 };
@@ -79,12 +81,16 @@ pub(crate) fn active_hint(is_active: bool) -> &'static str {
 
 /// A colored circle.
 pub(crate) fn dot<'a>(size: f32, color: Color) -> Element<'a, Message> {
+    patch(size, color, size / 2.0)
+}
+
+fn patch<'a>(size: f32, color: Color, radius: f32) -> Element<'a, Message> {
     container(space::horizontal())
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .style(move |_| container::Style {
             background: Some(Background::Color(color)),
-            border: iced::border::rounded(size / 2.0),
+            border: iced::border::rounded(radius),
             ..Default::default()
         })
         .into()
@@ -99,13 +105,16 @@ pub(crate) fn toggle_track<'a>(knob_place: Alignment, color: Color) -> Element<'
         Color::WHITE
     };
     let (knob, knob_color, fill, outline) = match (design(), is_off) {
-        (Design::Editorial, true) => (12.0, color, 0.08, 0.6),
-        (Design::Editorial, false) => (12.0, color, 0.24, 1.0),
-        (Design::Standard, true) => (12.0, color, 0.25, 0.0),
+        (Design::Editorial | Design::Swiss | Design::Terminal, true) => (12.0, color, 0.08, 0.6),
+        (Design::Editorial | Design::Swiss | Design::Terminal, false) => (12.0, color, 0.24, 1.0),
+        (Design::Standard | Design::Soft | Design::Cupertino, true) => (12.0, color, 0.25, 0.0),
         (Design::Fluent, true) => (10.0, color, 0.0, 0.9),
+        (Design::Brutalist, true) => (10.0, color, 0.0, 1.0),
         (_, false) => (12.0, on_color, 1.0, 1.0),
     };
-    container(dot(knob, knob_color))
+    let is_square = matches!(design(), Design::Terminal | Design::Brutalist);
+    let radius: f32 = if is_square { 0.0 } else { 9.0 };
+    container(patch(knob, knob_color, radius.min(knob / 2.0)))
         .width(Length::Fixed(32.0))
         .height(Length::Fixed(18.0))
         .padding([0, 3])
@@ -115,15 +124,16 @@ pub(crate) fn toggle_track<'a>(knob_place: Alignment, color: Color) -> Element<'
             background: Some(Background::Color(color.scale_alpha(fill))),
             border: Border {
                 color: color.scale_alpha(outline),
-                width: 1.0,
-                radius: 9.0.into(),
+                width: shape().line,
+                radius: radius.into(),
             },
             ..Default::default()
         })
         .into()
 }
 
-/// An entry of a sidebar. In Fluent, a colored mark at its left edge shows which one is open.
+/// An entry of a sidebar. In Fluent, a colored mark at its left edge shows which one is open, and
+/// in Terminal a prompt.
 pub(crate) fn nav_btn<'a>(
     content: impl Into<Element<'a, Message>>,
     active: bool,
@@ -142,9 +152,21 @@ pub(crate) fn nav_btn<'a>(
                 ..Default::default()
             })
     });
-    let left = if has_mark { 0.0 } else { side_padding };
+    let has_prompt = design() == Design::Terminal;
+    let prompt = has_prompt.then(|| {
+        text(if active { ">" } else { "" })
+            .size(14)
+            .color(accent())
+            .width(Length::Fixed(MARK_WIDTH + 2.0))
+    });
+    let left = if has_mark || has_prompt {
+        0.0
+    } else {
+        side_padding
+    };
     let content = row![]
         .push(mark)
+        .push(prompt)
         .push(content)
         .spacing(side_padding - MARK_WIDTH)
         .align_y(Alignment::Center);
@@ -154,15 +176,23 @@ pub(crate) fn nav_btn<'a>(
         .padding(Padding::from([0.0, side_padding]).left(left))
 }
 
-/// The title of a section or a field. Editorial writes them small and in capitals.
+/// The title of a section or a field.
 pub(crate) fn caption<'a>(title: &str, size: f32) -> text::Text<'a> {
     let (title, size) = match design() {
-        Design::Editorial => (title.to_uppercase(), size),
-        Design::Standard | Design::Fluent => (title.to_string(), size + 1.0),
+        Design::Editorial | Design::Brutalist => (title.to_uppercase(), size),
+        Design::Swiss => (title.to_string(), size + 3.0),
+        Design::Terminal => (format!("# {title}"), size + 2.0),
+        _ => (title.to_string(), size + 1.0),
     };
+    let is_strong = matches!(design(), Design::Swiss | Design::Brutalist);
     text(title)
         .size(size)
-        .color(text_muted())
+        .font(label_font(true))
+        .color(if is_strong {
+            text_primary()
+        } else {
+            text_muted()
+        })
         .wrapping(Wrapping::None)
 }
 
@@ -177,14 +207,16 @@ pub(crate) fn notice_bar<'a>(
         .padding([padding, 16.0])
         .style(move |_| {
             let background = match design() {
-                Design::Editorial | Design::Standard => bg_surface(),
                 Design::Fluent => bg_base(),
+                _ => bg_surface(),
             };
             tile_style(background, outline.unwrap_or_else(hairline))
         });
     let margin = match design() {
-        Design::Editorial => Padding::ZERO,
-        Design::Standard => Padding::from([0.0, GRID_MARGIN]).top(10.0),
+        Design::Editorial | Design::Swiss | Design::Terminal => Padding::ZERO,
+        Design::Standard | Design::Cupertino | Design::Soft | Design::Brutalist => {
+            Padding::from([0.0, GRID_MARGIN]).top(10.0)
+        }
         Design::Fluent => Padding::from([0.0, GRID_MARGIN]).bottom(4.0),
     };
     container(bar).width(Length::Fill).padding(margin).into()
@@ -197,7 +229,11 @@ pub(crate) fn label_btn<'a>(
     color: Color,
     height: f32,
 ) -> button::Button<'a, Message> {
-    let label = text(label).size(size).color(color).wrapping(Wrapping::None);
+    let label = text(label)
+        .size(size)
+        .font(label_font(false))
+        .color(color)
+        .wrapping(Wrapping::None);
     button(container(label).center_y(Length::Fill))
         .height(Length::Fixed(height))
         .padding([0, 12])
@@ -209,7 +245,8 @@ pub(crate) fn small_btn<'a>(
     primary: bool,
 ) -> Element<'a, Message> {
     let color = if primary { on_accent() } else { text_primary() };
-    let btn = button(text(label).size(12).color(color).wrapping(Wrapping::None))
+    let label = text(label).size(12).font(label_font(false)).color(color);
+    let btn = button(label.wrapping(Wrapping::None))
         .padding([5, 12])
         .on_press(message);
     if primary {
@@ -243,9 +280,17 @@ pub(crate) fn modal_panel<'a>(
 }
 
 pub(crate) fn section_divider<'a>() -> Element<'a, Message> {
+    if design() == Design::Terminal {
+        return dashes::horizontal(hairline()).into();
+    }
+    let width = if design() == Design::Swiss {
+        2.0
+    } else {
+        shape().line
+    };
     container(space::horizontal())
         .width(Length::Fill)
-        .height(Length::Fixed(1.0))
+        .height(Length::Fixed(width))
         .style(|_| container::Style {
             background: Some(Background::Color(hairline())),
             ..Default::default()
@@ -279,8 +324,11 @@ pub(crate) fn preview_note(state: &AppState, font: Option<&PreviewFont>) -> Opti
 }
 
 pub(crate) fn vertical_divider<'a>() -> Element<'a, Message> {
+    if design() == Design::Terminal {
+        return dashes::vertical(hairline()).into();
+    }
     container(space::vertical())
-        .width(Length::Fixed(1.0))
+        .width(Length::Fixed(shape().line))
         .height(Length::Fill)
         .style(|_| container::Style::from(hairline()))
         .into()
@@ -404,6 +452,7 @@ pub(crate) fn dropdown<'a, 'l>(
     // closed dropdown.
     let line_height = 11.0 * 1.3;
     pick_list(choices, chosen, move |choice| on_select(choice.idx))
+        .font(font())
         .placeholder("Custom")
         .text_size(11)
         .padding([(size.height - line_height) / 2.0, 8.0])
@@ -427,11 +476,19 @@ pub(crate) fn slider_reset<'a>(
     if (value - initial).abs() < 0.001 {
         return space().width(SIZE).height(SIZE).into();
     }
-    let reset = button(container(text("↺").size(14).wrapping(Wrapping::None)).center(Length::Fill))
-        .width(Length::Fixed(SIZE))
-        .height(Length::Fixed(SIZE))
-        .padding(0)
-        .on_press(on_reset(initial))
-        .style(ghost_btn_style(false));
+    let reset = button(
+        container(
+            text("↺")
+                .font(label_font(false))
+                .size(14)
+                .wrapping(Wrapping::None),
+        )
+        .center(Length::Fill),
+    )
+    .width(Length::Fixed(SIZE))
+    .height(Length::Fixed(SIZE))
+    .padding(0)
+    .on_press(on_reset(initial))
+    .style(ghost_btn_style(false));
     tip(reset, "Back to the default")
 }

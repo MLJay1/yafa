@@ -28,6 +28,7 @@ use yafa_core::{
     FormatPreference, GridLayout, IndexedFontFile, LibraryIssue, LibraryProblem, LicenseKind,
     NerdFontVariant, PreviewAlignment, StartView, YafaPaths,
 };
+use yafa_gui::lettering::TERMINAL_FONT;
 use yafa_gui::shortcuts::{KeyPress, ShortcutAction};
 use yafa_gui::theme::{app_theme, bg_base};
 use yafa_gui::view;
@@ -165,6 +166,10 @@ struct Lab {
 
 impl Lab {
     async fn new(state: AppState) -> Self {
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("no thread panicked with the fonts")
+            .load_font(TERMINAL_FONT.into());
         let renderer =
             <iced::Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), Some("tiny-skia"))
                 .await
@@ -1788,6 +1793,26 @@ async fn snapshots_of_the_designs() {
             Design::Fluent,
             AppPalette::Obsidian,
             AppPalette::Daylight,
+        ),
+        (
+            153,
+            Design::Cupertino,
+            AppPalette::Graphite,
+            AppPalette::Daylight,
+        ),
+        (158, Design::Soft, AppPalette::Dusk, AppPalette::Blossom),
+        (163, Design::Swiss, AppPalette::Obsidian, AppPalette::Paper),
+        (
+            168,
+            Design::Terminal,
+            AppPalette::Obsidian,
+            AppPalette::Mint,
+        ),
+        (
+            173,
+            Design::Brutalist,
+            AppPalette::Graphite,
+            AppPalette::Apricot,
         ),
     ];
     for (first, design, dark, light) in looks {

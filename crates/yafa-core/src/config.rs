@@ -59,19 +59,38 @@ impl WindowGeometry {
 pub enum Design {
     Standard,
     Fluent,
+    Cupertino,
+    Soft,
+    Swiss,
+    Terminal,
+    Brutalist,
     #[default]
     #[serde(other)]
     Editorial,
 }
 
 impl Design {
-    pub const ALL: [Self; 3] = [Self::Editorial, Self::Standard, Self::Fluent];
+    pub const ALL: [Self; 8] = [
+        Self::Editorial,
+        Self::Standard,
+        Self::Fluent,
+        Self::Cupertino,
+        Self::Soft,
+        Self::Swiss,
+        Self::Terminal,
+        Self::Brutalist,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Editorial => "Editorial",
             Self::Standard => "Standard",
             Self::Fluent => "Fluent",
+            Self::Cupertino => "Cupertino",
+            Self::Soft => "Soft",
+            Self::Swiss => "Swiss",
+            Self::Terminal => "Terminal",
+            Self::Brutalist => "Brutalist",
         }
     }
 }
@@ -1017,10 +1036,10 @@ impl FamilyManifest {
     }
 
     pub fn load_optional(path: &Path) -> Result<Option<Self>> {
-        if path.exists() {
-            Ok(Some(Self::load(path)?))
-        } else {
-            Ok(None)
+        match Self::load(path) {
+            // A link whose target is gone counts as unreadable. The target may come back.
+            Err(err) if err.is_not_found() && fs::symlink_metadata(path).is_err() => Ok(None),
+            other => other.map(Some),
         }
     }
 

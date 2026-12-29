@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 use iced::advanced::overlay::{self, Overlay};
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, renderer};
-use iced::widget::{container, row, text};
+use iced::widget::{container, row};
 use iced::{
     Alignment, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, keyboard,
     window,
 };
 
+use crate::lettering::text;
 use crate::state::Message;
 use crate::theme::{accent, control_border, floating_style, text_muted, text_primary};
 

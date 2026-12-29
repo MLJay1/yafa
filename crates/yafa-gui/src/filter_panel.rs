@@ -1,10 +1,11 @@
 //! The filters in use beside the number of fonts, and the panel with all there are.
 
-use iced::widget::{column, container, mouse_area, opaque, row, space, text};
+use iced::widget::{column, container, mouse_area, opaque, row, space};
 use iced::{Alignment, Element, Length, Padding};
 use yafa_core::script_label;
 
 use crate::facets::{Choice, InstallFilter};
+use crate::lettering::text;
 use crate::state::{AppState, Message};
 use crate::theme::{
     accent, choice_btn_style, choice_ink, floating_style, ghost_btn_style, text_muted, text_primary,

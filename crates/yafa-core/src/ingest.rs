@@ -11,7 +11,7 @@ use zip::ZipArchive;
 use crate::builds::FontBuild;
 use crate::config::FamilyManifest;
 use crate::error::{Result, YafaError};
-use crate::fsutil::write_atomic;
+use crate::fsutil::{is_windows_reserved_name, write_atomic, write_atomic_after};
 use crate::metadata::parse_font_bytes;
 use crate::model::{FontFormat, FormatPreference, LicenseKind, ParsedFontMetadata, StyleDedupeKey};
 use crate::paths::YafaPaths;
@@ -29,7 +29,7 @@ pub enum CollisionPolicy {
     /// Leave the existing file untouched, record a `FamilyCollision`, and keep inbox input.
     #[default]
     Prompt,
-    /// Replace the existing file with the incoming file.
+    /// Replace the existing file with the incoming file. Needs [`IngestOptions::discard`].
     Overwrite,
     /// Leave the existing file untouched without recording a collision prompt.
     Skip,
@@ -212,10 +212,15 @@ pub struct InstallFamily<'a> {
     pub name: &'a str,
 }
 
+/// Puts a file out of the way so that it can be brought back, e.g. in the recycle bin.
+pub type Discard<'a> = dyn Fn(&Path) -> std::result::Result<(), String> + 'a;
+
 /// How [`ingest_with_options`] files the fonts it finds.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct IngestOptions<'a> {
     pub policy: CollisionPolicy,
+    /// Receives the files that others replace. Without it, nothing is ever replaced.
+    pub discard: Option<&'a Discard<'a>>,
     /// Recorded as `source` in `family.toml`.
     pub source_label: Option<&'a str>,
     /// Recorded as `source_url` in `family.toml`, e.g. the font's page at its provider.
@@ -431,6 +436,7 @@ pub fn ingest_with_options(
         for candidate in pending {
             let lower_name = candidate.filename.to_ascii_lowercase();
             let mut target_path = family_dir.join(&candidate.filename);
+            let mut replaces_file = false;
             if written_targets.contains(&lower_name) {
                 // Two distinct fonts in the same source share a filename; disambiguate so
                 // the second never silently overwrites and destroys the first.
@@ -439,7 +445,7 @@ pub fn ingest_with_options(
             } else if target_path.exists() {
                 match policy {
                     CollisionPolicy::Prompt | CollisionPolicy::Skip => continue,
-                    CollisionPolicy::Overwrite => {}
+                    CollisionPolicy::Overwrite => replaces_file = true,
                     CollisionPolicy::KeepBoth => {
                         target_path = next_unique_path_avoiding(
                             &family_dir,
@@ -453,7 +459,19 @@ pub fn ingest_with_options(
             let written = candidate
                 .data
                 .load(&candidate.display_path, &mut zip_cache)
-                .and_then(|bytes| write_atomic(&target_path, &bytes));
+                .and_then(|bytes| {
+                    write_atomic_after(&target_path, &bytes, || {
+                        if !replaces_file {
+                            return Ok(());
+                        }
+                        let discard = options
+                            .discard
+                            .ok_or_else(|| "the existing file must not be replaced".to_string());
+                        discard
+                            .and_then(|discard| discard(&target_path))
+                            .map_err(YafaError::Config)
+                    })
+                });
             if let Err(err) = written {
                 report.notices.push(IngestNotice::WriteFailed {
                     path: candidate.display_path,
@@ -889,7 +907,7 @@ fn add_license_candidate(
     let license_kind = LicenseKind::infer_from_text(&String::from_utf8_lossy(&bytes));
     licenses.push(CandidateLicense {
         display_path,
-        filename,
+        filename: portable_file_name(&filename),
         bytes,
         license_kind,
     });
@@ -930,6 +948,7 @@ fn add_woff2_candidate(
     let dedupe_key = metadata.style_dedupe_key();
     let sha256 = sha256_hex(&decompressed);
     let desktop_filename = replace_extension(filename, metadata.format.extension());
+    let desktop_filename = portable_file_name(&desktop_filename);
 
     fonts.push(CandidateFont {
         display_path: display_path.to_string(),
@@ -940,6 +959,22 @@ fn add_woff2_candidate(
         dedupe_key,
         is_collection,
     });
+}
+
+/// A name every system accepts. The library may be synced to one that is stricter than this one,
+/// and in Windows a colon would hide the content behind another file.
+fn portable_file_name(name: &str) -> String {
+    let is_allowed = |c: char| !c.is_control() && !r#"<>:"/\|?*"#.contains(c);
+    let cleaned: String = name
+        .chars()
+        .map(|c| if is_allowed(c) { c } else { '_' })
+        .collect();
+    let trimmed = cleaned.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() || is_windows_reserved_name(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn replace_extension(filename: &str, new_ext: &str) -> String {
@@ -975,7 +1010,7 @@ fn add_font_candidate(
 
     fonts.push(CandidateFont {
         display_path: display_path.to_string(),
-        filename: filename.to_string(),
+        filename: portable_file_name(filename),
         data: reread.unwrap_or(FontData::Memory(bytes)),
         sha256,
         metadata,
@@ -1156,5 +1191,19 @@ fn next_unique_path_avoiding(
             return candidate;
         }
         n += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_work_on_every_system() {
+        assert_eq!(portable_file_name("Inter-Bold.ttf"), "Inter-Bold.ttf");
+        assert_eq!(portable_file_name("family.toml:x.ttf"), "family.toml_x.ttf");
+        assert_eq!(portable_file_name("CON.ttf"), "_CON.ttf");
+        assert_eq!(portable_file_name("OFL. "), "OFL");
+        assert_eq!(portable_file_name("..."), "_");
     }
 }

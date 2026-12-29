@@ -4,13 +4,14 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use iced::widget::{Id, column, container, opaque, pick_list, row, text, text_input};
+use iced::widget::{Id, column, container, opaque, pick_list, row};
 use iced::{Alignment, Element, Length};
 use yafa_core::normalize_tag;
 use yafa_sources::{FontSourceOffer, LocalStatus};
 
 use crate::filter_panel::chip;
 use crate::installs::{InstallJob, plural};
+use crate::lettering::{text, text_input};
 use crate::library::Rebuild;
 use crate::shortcuts::ShortcutAction;
 use crate::state::{

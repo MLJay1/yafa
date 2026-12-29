@@ -399,7 +399,6 @@ async fn install_offer_downloads_zip_and_ingests_into_library() {
         &http,
         &paths,
         &db,
-        CollisionPolicy::Prompt,
     )
     .await
     .expect("install offer");
@@ -487,7 +486,7 @@ async fn installs_google_fonts_download_list_manifest_and_rejects_html() {
         &request(&offer, "fontdiner-swanky", "Fontdiner Swanky"),
         &paths,
         &db,
-        CollisionPolicy::Prompt,
+        None,
     )
     .expect("ingest gf bundle");
     assert_eq!(report.installed_files.len(), 1);
@@ -917,9 +916,7 @@ async fn google_install_follows_the_format_preference() {
             format_preference: preference,
             ..request(&offer, "dosis", "Dosis")
         };
-        install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
-            .await
-            .unwrap();
+        install_offer(&request, &http, &paths, &db).await.unwrap();
         let fonts: Vec<String> = library_files(&paths, "dosis")
             .into_iter()
             .filter(|name| name.ends_with(".ttf"))
@@ -1002,7 +999,6 @@ async fn nerd_fonts_install_as_one_family_without_the_extra_builds() {
         &http,
         &paths,
         &db,
-        CollisionPolicy::Prompt,
     )
     .await
     .unwrap();
@@ -1023,9 +1019,7 @@ async fn nerd_fonts_install_as_one_family_without_the_extra_builds() {
         nerd_font_extras: &extras,
         ..request(&offer, slug, "JetBrainsMono Nerd Font")
     };
-    install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
-        .await
-        .unwrap();
+    install_offer(&request, &http, &paths, &db).await.unwrap();
     let files = library_files(&paths, slug);
     assert!(files.contains(&"JetBrainsMonoNerdFontMono-Regular.ttf".to_string()));
     assert!(!files.iter().any(|f| f.contains("FontPropo")));
@@ -1047,16 +1041,14 @@ async fn an_incomplete_fontsource_download_fails_instead_of_installing_half() {
     let offer = offer(ProviderKind::Fontsource, url);
     let (_tmp, paths, db) = test_library();
     let request = request(&offer, "half", "Half");
-    let err = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+    let err = install_offer(&request, &http, &paths, &db)
         .await
         .unwrap_err();
     assert_eq!(err.to_string(), "mock answered with error 404");
     assert!(!paths.family_dir("half").exists());
 
     http.insert("https://mock/700.ttf", ok(minimal_ttf("Half", "Bold")));
-    install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
-        .await
-        .unwrap();
+    install_offer(&request, &http, &paths, &db).await.unwrap();
     assert!(library_files(&paths, "half").contains(&"half-700-normal.ttf".to_string()));
 }
 
@@ -1069,16 +1061,12 @@ async fn installing_a_font_that_is_already_there_names_the_family_holding_it() {
     let (_tmp, paths, mut db) = test_library();
 
     let first = request(&offer, "same-font", "Same Font");
-    install_offer(&first, &http, &paths, &db, CollisionPolicy::Prompt)
-        .await
-        .unwrap();
+    install_offer(&first, &http, &paths, &db).await.unwrap();
     let mut state = YafaState::default();
     yafa_core::reconcile_startup(&paths, &mut db, &mut state, CollisionPolicy::Prompt).unwrap();
 
     let second = request(&offer, "other-name", "Other Name");
-    let report = install_offer(&second, &http, &paths, &db, CollisionPolicy::Prompt)
-        .await
-        .unwrap();
+    let report = install_offer(&second, &http, &paths, &db).await.unwrap();
     assert!(report.installed_files.is_empty());
     assert_eq!(
         report.duplicate_families,
@@ -1111,9 +1099,7 @@ async fn fontsource_fonts_without_a_file_list_are_found_by_address() {
     let offer = offer(ProviderKind::Fontsource, url);
     let (_tmp, paths, db) = test_library();
     let request = request(&offer, "listless", "Listless");
-    let report = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
-        .await
-        .unwrap();
+    let report = install_offer(&request, &http, &paths, &db).await.unwrap();
     assert_eq!(report.installed_files.len(), 2);
     let tried: Vec<String> = http.calls().into_iter().map(|(url, _)| url).collect();
     assert!(tried.contains(&file("latin-400-italic.woff2")));
@@ -1121,7 +1107,7 @@ async fn fontsource_fonts_without_a_file_list_are_found_by_address() {
     // A file that is there but unusable is an error, not a missing style.
     http.insert(&file("latin-400-italic.woff2"), ok(b"wOF2 broken".to_vec()));
     let (_tmp, paths, db) = test_library();
-    let err = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
+    let err = install_offer(&request, &http, &paths, &db)
         .await
         .unwrap_err();
     assert_eq!(err.to_string(), "the web font is damaged");
@@ -1143,9 +1129,7 @@ async fn copies_meant_for_websites_are_left_out() {
     let offer = offer(ProviderKind::IndieFoundries, url);
     let (_tmp, paths, db) = test_library();
     let request = request(&offer, "sporting", "Sporting");
-    let report = install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
-        .await
-        .unwrap();
+    let report = install_offer(&request, &http, &paths, &db).await.unwrap();
     assert_eq!(report.installed_files.len(), 1);
     assert!(library_files(&paths, "sporting").contains(&"Sporting-Bold.ttf".to_string()));
 }
@@ -1300,9 +1284,7 @@ async fn foundry_fonts_are_installed_file_by_file_with_their_license() {
             format_preference: preference,
             ..request(&offer, "sample", "Sample")
         };
-        install_offer(&request, &http, &paths, &db, CollisionPolicy::Prompt)
-            .await
-            .unwrap();
+        install_offer(&request, &http, &paths, &db).await.unwrap();
         let files = library_files(&paths, "sample");
         let fonts: Vec<_> = files.iter().filter(|f| f.ends_with(".ttf")).collect();
         assert_eq!(fonts, expected.iter().collect::<Vec<_>>());

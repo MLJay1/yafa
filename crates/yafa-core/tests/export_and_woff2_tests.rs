@@ -9,7 +9,7 @@ use tempfile::TempDir;
 use yafa_core::{
     CacheDb, CollisionPolicy, ExportReport, FamilyManifest, FontFormat, IngestNotice,
     IngestOptions, KnownFonts, LicenseKind, YafaError, YafaPaths, YafaState, export_collection_zip,
-    ingest_and_settle_source_with_woff2, ingest_with_options, parse_font_bytes, reconcile_startup,
+    ingest_and_settle_source, ingest_with_options, parse_font_bytes, reconcile_startup,
 };
 use zip::ZipArchive;
 
@@ -490,17 +490,18 @@ fn reconcile_and_settle_respect_convert_woff2_preference() {
     assert!(paths.inbox.join("_skipped").join("Broken.woff2").exists());
     assert!(report.ingested_families.contains("inbox-woff"));
 
-    // Verify ingest_and_settle_source_with_woff2 directly.
+    // Verify ingest_and_settle_source directly.
     let ext_woff2 = tmp.path().join("SettledWoff.woff2");
     fs::write(&ext_woff2, &settle_woff2).unwrap();
-    let (rep, issues) = ingest_and_settle_source_with_woff2(
+    let (rep, issues) = ingest_and_settle_source(
         &ext_woff2,
         &paths,
-        &db,
-        CollisionPolicy::Prompt,
-        "local",
+        &mut db.known_font_paths(&paths.library).unwrap(),
+        &IngestOptions {
+            convert_woff2: true,
+            ..Default::default()
+        },
         false,
-        true,
     )
     .unwrap();
     assert!(issues.is_empty());

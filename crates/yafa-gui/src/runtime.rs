@@ -13,9 +13,9 @@ use iced::widget::{Id, operation};
 use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
-    AppConfig, AppIcon, Appearance, CacheDb, CollisionPolicy, FormatPreference, InstallFamily,
-    NerdFontVariant, ProviderSyncState, StartView, ViewLayouts, WindowGeometry, YafaPaths,
-    YafaState, default_config_file, default_library_root, export_families_zip, open_library_state,
+    AppConfig, AppIcon, Appearance, CacheDb, FormatPreference, InstallFamily, NerdFontVariant,
+    ProviderSyncState, StartView, ViewLayouts, WindowGeometry, YafaPaths, YafaState,
+    default_config_file, default_library_root, export_families_zip, open_library_state,
 };
 use yafa_os::{
     OsFontManager, PlatformFontManager, move_to_trash, open_web_url, reveal_in_file_manager,
@@ -38,8 +38,8 @@ use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
     LoadOptions, Rebuild, UpdateCheck, copy_system_family, describe_problem, fill_missing_details,
     import_dropped_paths, load_library, move_system_fonts, read_library, read_versions,
-    rebuild_family, recover_library, rediscover_details, resolve_collisions, save_edits,
-    save_family_details, save_update_checks, set_family_source, set_family_version,
+    rebuild_family, recover_library, rediscover_details, resolve_collisions, save_changes,
+    save_edits, save_family_details, save_update_checks, set_family_source, set_family_version,
     uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
@@ -81,6 +81,8 @@ pub struct YafaApp {
     renderer: Arc<FontRenderer>,
     http: Arc<ReqwestHttpClient>,
     preview_semaphore: Arc<Semaphore>,
+    /// Apart from the others, so that a slow connection doesn't hold up installed fonts.
+    online_preview_semaphore: Arc<Semaphore>,
     install_semaphore: Arc<Semaphore>,
     /// Cancels the download of a running install, keyed by slug.
     install_cancels: HashMap<String, Arc<Notify>>,
@@ -90,6 +92,7 @@ pub struct YafaApp {
     appearance_save_seq: Arc<AtomicU64>,
     layouts_save_seq: Arc<AtomicU64>,
     start_view_save_seq: Arc<AtomicU64>,
+    system_scan_slot: RenderSlot,
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
@@ -172,6 +175,7 @@ impl YafaApp {
             renderer,
             http,
             preview_semaphore,
+            online_preview_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_PREVIEWS)),
             install_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_INSTALLS)),
             install_cancels: HashMap::new(),
             library: Arc::default(),
@@ -180,6 +184,7 @@ impl YafaApp {
             appearance_save_seq: Arc::new(AtomicU64::new(0)),
             layouts_save_seq: Arc::new(AtomicU64::new(0)),
             start_view_save_seq: Arc::new(AtomicU64::new(0)),
+            system_scan_slot: RenderSlot::default(),
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
@@ -291,6 +296,10 @@ impl YafaApp {
             Message::LibraryReloaded(_)
                 | Message::FamiliesUninstalled(Ok(_))
                 | Message::SystemFontsMoved { result: Ok(_), .. }
+                | Message::SystemFontCopied { result: Ok(_), .. }
+                | Message::DetailsSaved { result: Ok(_), .. }
+                | Message::DetailsRediscovered { result: Ok(_), .. }
+                | Message::UpdateChecked { result: Ok(_), .. }
         );
         let is_state_saved = matches!(&message, Message::StateSaved { .. });
         let opened_window = match &message {
@@ -467,6 +476,7 @@ impl YafaApp {
             ),
             AppEffect::BootstrapLibrary(root) => {
                 let library = Arc::clone(&self.library);
+                library.open(&root);
                 streaming_task(move |messages| async move {
                     let progress = messages.clone();
                     let opened = library
@@ -512,6 +522,7 @@ impl YafaApp {
                 let Some(paths) = self.state.paths.clone() else {
                     return Task::none();
                 };
+                let ticket = self.system_scan_slot.next();
                 let scan = move || {
                     let manager = PlatformFontManager::new().ok()?;
                     let mut cache = CacheDb::open(&paths.cache_db).ok();
@@ -519,7 +530,11 @@ impl YafaApp {
                 };
                 Task::future(async move {
                     let fonts = tokio::task::spawn_blocking(scan).await.ok().flatten();
-                    Message::SystemFontsScanned(fonts.unwrap_or_default())
+                    // A newer scan knows about changes that this one may have missed.
+                    if !ticket.is_current() {
+                        return Message::Noop;
+                    }
+                    fonts.map_or(Message::SystemFontsScanFailed, Message::SystemFontsScanned)
                 })
             }
             AppEffect::SyncCatalog(scope) => {
@@ -600,7 +615,10 @@ impl YafaApp {
                 background,
             } => {
                 let loader = self.preview_loader();
-                let turn = Arc::clone(&self.preview_semaphore);
+                let turn = Arc::clone(match &font {
+                    PreviewFont::Local { .. } => &self.preview_semaphore,
+                    PreviewFont::Online(_) => &self.online_preview_semaphore,
+                });
                 let latest_epoch = Arc::clone(&self.latest_render_epoch);
                 let visible_cards = Arc::clone(&self.visible_card_ids);
                 Task::future(async move {
@@ -881,6 +899,10 @@ impl YafaApp {
                     },
                 )
             }
+            AppEffect::ReadLicense { slug, file } => Task::future(async move {
+                let text = tokio::fs::read_to_string(file).await.ok();
+                Message::LicenseRead { slug, text }
+            }),
             AppEffect::InspectFont { slug: _, font } => {
                 let loader = self.preview_loader();
                 let ticket = self.inspect_slot.next();
@@ -1244,7 +1266,9 @@ impl YafaApp {
                         .run(move |access| {
                             let manager = PlatformFontManager::new().ok();
                             let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
-                            let snap = resolve_collisions(paths, os, &batch, policy)?;
+                            let snap = resolve_collisions(paths, os, &batch, policy, &|file| {
+                                move_to_trash(file).map_err(|err| err.to_string())
+                            })?;
                             Ok(access.number(snap))
                         })
                         .await
@@ -1463,9 +1487,20 @@ struct LibraryAccess {
     saved_revision: AtomicU64,
     snapshots: AtomicU64,
     syncs: AtomicU64,
+    /// The library that is open, or is going to be.
+    root: Mutex<Option<PathBuf>>,
 }
 
 impl LibraryAccess {
+    fn open(&self, root: &Path) {
+        *self.root.lock().unwrap_or_else(|e| e.into_inner()) = Some(root.to_path_buf());
+    }
+
+    fn is_open(&self, root: &Path) -> bool {
+        let open = self.root.lock().unwrap_or_else(|e| e.into_inner());
+        open.as_deref().is_none_or(|open| open == root)
+    }
+
     async fn run<T: Send + 'static>(
         self: Arc<Self>,
         work: impl FnOnce(&Self) -> T + Send + 'static,
@@ -1972,6 +2007,10 @@ async fn check_fonts(
         .map_err(|e| e.to_string())?;
     let answers = check_for_updates(&fonts, http).await;
     let work = move |access: &LibraryAccess| {
+        // Another library may have been opened while the sources were asked.
+        if !access.is_open(&paths.root) {
+            return Err("This library is not open anymore.".to_string());
+        }
         let manager = PlatformFontManager::new().ok();
         let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
         let snap = save_update_checks(paths, os, &fonts, &answers)?;
@@ -2130,10 +2169,10 @@ impl InstallTask {
         // Never install on top of a state that can't be read and saved.
         let mut state =
             open_library_state(paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
+        let before = state.clone();
         let report = {
             let db = CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
-            let policy = CollisionPolicy::Prompt;
-            let report = ingest_downloaded_bundle(bundle, &self.request(), paths, &db, policy)
+            let report = ingest_downloaded_bundle(bundle, &self.request(), paths, &db, None)
                 .map_err(|e| e.to_string())?;
             if !report.installed_files.is_empty() && report.collisions.is_empty() {
                 let source = self.offer.provider.as_str();
@@ -2165,9 +2204,9 @@ impl InstallTask {
                     state.set_family_active(slug, true);
                 }
             }
-            match state.save(&paths.state_file) {
+            match save_changes(paths, &before, &state) {
                 Ok(()) => outcome.activated = true,
-                Err(err) => outcome.activation_problem = Some(err.to_string()),
+                Err(problem) => outcome.activation_problem = Some(problem),
             }
         }
 
@@ -2198,9 +2237,16 @@ impl InstallTask {
             .touch_os_fonts
             .then(|| PlatformFontManager::new().ok())
             .flatten();
+        let trash = |file: &Path| {
+            if self.touch_os_fonts {
+                move_to_trash(file).map_err(|e| e.to_string())
+            } else {
+                std::fs::remove_file(file).map_err(|e| e.to_string())
+            }
+        };
         let add = |db: &CacheDb| {
-            let policy = CollisionPolicy::Overwrite;
-            let report = ingest_downloaded_bundle(bundle, &self.request(), paths, db, policy)
+            let request = self.request();
+            let report = ingest_downloaded_bundle(bundle, &request, paths, db, Some(&trash))
                 .map_err(|e| e.to_string())?;
             if !report.installed_files.is_empty() {
                 set_family_source(paths, &self.slug, &self.offer);
@@ -2215,13 +2261,7 @@ impl InstallTask {
             &self.slug,
             rebuild,
             add,
-            |file| {
-                if self.touch_os_fonts {
-                    move_to_trash(file).map_err(|e| e.to_string())
-                } else {
-                    std::fs::remove_file(file).map_err(|e| e.to_string())
-                }
-            },
+            trash,
         )?;
         let outcome = InstallOutcome {
             installed_files: report.written,
@@ -2403,7 +2443,7 @@ mod tests {
             format_preference: FormatPreference::default(),
             nerd_font_extras: BTreeSet::new(),
             paths,
-            http: Arc::new(ReqwestHttpClient::new().unwrap()),
+            http: Arc::new(ReqwestHttpClient::without_encryption().unwrap()),
             turn: Arc::new(Semaphore::new(1)),
             library: Arc::default(),
             touch_os_fonts: false,

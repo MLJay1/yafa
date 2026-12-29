@@ -515,6 +515,22 @@ fn uninstall_deactivates_trashes_and_allows_emptying_library() {
 }
 
 #[test]
+fn changes_synced_during_an_operation_stay() {
+    let lab = Lab::used();
+    let lato = ["lato".to_string()];
+    uninstall_families(lab.paths.clone(), Some(&lab.os), &lato, |dir| {
+        let mut synced = lab.saved_state();
+        synced.add_to_collection("From my laptop", "jetbrains-mono");
+        synced.save(&lab.paths.state_file).unwrap();
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())
+    })
+    .unwrap();
+    let state = lab.saved_state();
+    assert!(state.collections.contains_key("From my laptop"));
+    assert!(!state.active.contains_key("lato"));
+}
+
+#[test]
 fn a_font_that_cannot_be_moved_to_the_trash_keeps_everything() {
     let lab = Lab::used();
     let mut state = lab.saved_state();
@@ -615,6 +631,7 @@ fn drag_and_drop_import_and_collision_resolution_preserve_originals() {
         &dropped_v1,
         CollisionPolicy::KeepBoth,
         false,
+        &delete,
     )
     .unwrap();
     assert!(dropped_v1.exists(), "external file still untouched");
@@ -637,6 +654,27 @@ fn drag_and_drop_import_and_collision_resolution_preserve_originals() {
         &inbox_copy,
         CollisionPolicy::Overwrite,
         true,
+        &|file| {
+            assert_eq!(fs::read(file).unwrap(), modified);
+            Err("no recycle bin".to_string())
+        },
+    )
+    .unwrap();
+    assert!(
+        snap.issues
+            .iter()
+            .any(|i| i.detail.contains("no recycle bin"))
+    );
+    assert!(inbox_copy.exists());
+    assert_eq!(fs::read(&lib_file).unwrap(), modified);
+
+    let snap = resolve_collision(
+        lab.paths.clone(),
+        Some(&lab.os),
+        &inbox_copy,
+        CollisionPolicy::Overwrite,
+        true,
+        &delete,
     )
     .unwrap();
     assert!(!inbox_copy.exists(), "consumed inbox copy is removed");
@@ -804,6 +842,7 @@ fn add_kept_sans(
     let known_fonts = db.known_font_paths(&lab.paths.library).unwrap();
     let options = IngestOptions {
         policy: CollisionPolicy::Overwrite,
+        discard: Some(&delete),
         source_label: Some("google_fonts"),
         family: Some(InstallFamily {
             slug: "kept-sans",

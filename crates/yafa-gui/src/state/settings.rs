@@ -9,7 +9,7 @@ use yafa_sources::CacheStats;
 
 use super::{
     AppEffect, AppState, CanvasTheme, ColorPanel, LoadStatus, MAX_SCALE_FACTOR, PreviewInk,
-    SyncScope, ToastNotice,
+    SWITCHING_LIBRARY, SyncScope, ToastNotice,
 };
 use crate::installs::InstallJob;
 use crate::theme::Palette;
@@ -352,11 +352,17 @@ impl AppState {
             ));
             return;
         }
+        if !self.copying_system_fonts.is_empty() {
+            self.notify(ToastNotice::warning(
+                "System fonts are still being copied. Try again in a moment.",
+            ));
+            return;
+        }
         self.show_settings = false;
         self.installs.clear();
         self.leave_library();
         self.switching_to = Some(new_root.clone());
-        self.status_banner = Some("Switching library folder…".to_string());
+        self.status_banner = Some(SWITCHING_LIBRARY.to_string());
         effects.push(AppEffect::BootstrapLibrary(new_root));
     }
 }

@@ -1,11 +1,11 @@
 //! The overview of a single font.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 use yafa_core::{
-    AxisInfo, FamilyDetails, FamilySummary, FormatPreference, is_license_page, normalize_tag,
-    slugify_family,
+    AxisInfo, FamilyDetails, FamilySummary, FormatPreference, YafaPaths, is_license_page,
+    normalize_tag, slugify_family,
 };
 use yafa_render::{FontInspection, TextCoverage};
 use yafa_sources::{ALL_PROVIDERS, FontSourceOffer, MergedCatalogFamily, ProviderKind};
@@ -198,7 +198,11 @@ impl AppState {
         };
         drawer.is_installed = true;
         drawer.files = files.clone();
-        drawer.license_text = self.license_texts.get(&drawer.slug).cloned();
+        effects.extend(license_effect(
+            self.paths.as_ref(),
+            &self.local_families,
+            &drawer.slug,
+        ));
         drawer.local_preview_path = self.local_preview_files.get(&drawer.slug).cloned();
         drawer.local_face_index = 0;
         let Some(paths) = &self.paths else {
@@ -316,11 +320,13 @@ impl AppState {
                     .unwrap_or_default()
             };
             let is_installed = !files.is_empty();
-            let license_text = if card.source_view == NavView::System {
-                None
-            } else {
-                self.license_texts.get(&card.slug).cloned()
-            };
+            if is_installed {
+                effects.extend(license_effect(
+                    self.paths.as_ref(),
+                    &self.local_families,
+                    &card.slug,
+                ));
+            }
             let styles = self.build_style_options(&card);
             let default_style_idx = default_style_index(&styles);
             let shows_variable_font = styles
@@ -371,7 +377,7 @@ impl AppState {
                 selected_source_idx: installed_from.unwrap_or(0),
                 has_chosen_source: false,
                 offers,
-                license_text,
+                license_text: None,
                 custom_tag_input: String::new(),
                 inspection: None,
                 feature_overrides: BTreeMap::new(),
@@ -471,13 +477,13 @@ impl AppState {
     ///
     /// Without `guess`, only the source of the font counts. Otherwise the font can also be from
     /// elsewhere, or have come in a download whose name is only the start of its own.
-    fn online_details(
-        &self,
+    fn online_details<'a>(
+        &'a self,
         family: &FamilySummary,
         guess: bool,
+        find: impl Fn(&str) -> Option<&'a MergedCatalogFamily>,
     ) -> Option<(String, FamilyDetails)> {
         let name = slugify_family(&family.name);
-        let find = |slug: &str| self.online_families.iter().find(|f| f.slug == slug);
         let online = find(&family.slug).or_else(|| find(&name));
         let from_own_source = |online| offers_of(online).find(|offer| is_from(offer, family));
         let starts_name = |online: &&MergedCatalogFamily| {
@@ -521,6 +527,14 @@ impl AppState {
         {
             return;
         }
+        // Both lists can have thousands of fonts.
+        let online: HashMap<&str, &MergedCatalogFamily> = self
+            .online_families
+            .iter()
+            .rev()
+            .map(|family| (family.slug.as_str(), family))
+            .collect();
+        let find = |slug: &str| online.get(slug).copied();
         let edited = self
             .drawer
             .as_ref()
@@ -541,7 +555,7 @@ impl AppState {
                 continue;
             }
             looked_up.push(family.slug.clone());
-            if let Some((source, online)) = self.online_details(family, false)
+            if let Some((source, online)) = self.online_details(family, false, find)
                 && !details.fill_missing(&online).is_empty()
             {
                 lookups.push(DetailsLookup {
@@ -563,9 +577,10 @@ impl AppState {
             && drawer.editor.is_none()
             && let Some(family) = self.local_families.iter().find(|f| f.slug == drawer.slug)
         {
+            let find = |slug: &str| self.online_families.iter().find(|f| f.slug == slug);
             effects.push(AppEffect::RediscoverDetails(DetailsLookup {
                 slug: family.slug.clone(),
-                online: self.online_details(family, true),
+                online: self.online_details(family, true, find),
             }));
             self.rediscovering = Some(family.slug.clone());
         }
@@ -949,4 +964,19 @@ impl AppState {
             effects.push(AppEffect::RevealFolder(paths.family_dir(&slug)));
         }
     }
+}
+
+/// Reads the license text of an installed font, if it came with one.
+fn license_effect(
+    paths: Option<&YafaPaths>,
+    families: &[FamilySummary],
+    slug: &str,
+) -> Option<AppEffect> {
+    let family = families.iter().find(|family| family.slug == slug)?;
+    // It has to be in the folder of the font, whatever `family.toml` says.
+    let name = Path::new(family.license_text_file.as_deref()?).file_name()?;
+    Some(AppEffect::ReadLicense {
+        slug: slug.to_string(),
+        file: paths?.family_dir(slug).join(name),
+    })
 }

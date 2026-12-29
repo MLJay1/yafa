@@ -2,9 +2,9 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, image, keyed_column, mouse_area, opaque, row, slider, space, text,
+    button, column, container, image, keyed_column, mouse_area, opaque, row, slider, space,
 };
-use iced::{Alignment, Background, Border, Color, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Vector};
 use yafa_core::{
     AppIcon, AppPalette, Appearance, Design, FormatPreference, GridLayout, NerdFontVariant,
     PreviewAlignment, StartView, ViewLayouts,
@@ -12,6 +12,7 @@ use yafa_core::{
 use yafa_sources::{ALL_PROVIDERS, ProviderTagSupport};
 
 use crate::design::{Shape, design};
+use crate::lettering::{label_font, text};
 use crate::library::describe_age;
 use crate::shortcut_views::view_shortcut_settings;
 use crate::shortcuts::ShortcutAction;
@@ -404,17 +405,22 @@ fn icon_credit<'a>() -> Element<'a, Message> {
 }
 
 fn web_link<'a>(label: &'a str, url: &str) -> Element<'a, Message> {
-    button(text(label).size(11).wrapping(Wrapping::None))
-        .padding(0)
-        .on_press(Message::OpenExternalUrl(url.to_string()))
-        .style(|_, status| button::Style {
-            text_color: match status {
-                button::Status::Hovered | button::Status::Pressed => text_primary(),
-                _ => text_muted(),
-            },
-            ..button::Style::default()
-        })
-        .into()
+    button(
+        text(label)
+            .font(label_font(false))
+            .size(11)
+            .wrapping(Wrapping::None),
+    )
+    .padding(0)
+    .on_press(Message::OpenExternalUrl(url.to_string()))
+    .style(|_, status| button::Style {
+        text_color: match status {
+            button::Status::Hovered | button::Status::Pressed => text_primary(),
+            _ => text_muted(),
+        },
+        ..button::Style::default()
+    })
+    .into()
 }
 
 fn on_off<'a>(is_on: bool, message: Message) -> Element<'a, Message> {
@@ -430,6 +436,7 @@ fn choice_btn<'a>(
     button(
         container(
             text(label)
+                .font(label_font(false))
                 .size(11)
                 .color(choice_ink(chosen))
                 .wrapping(Wrapping::None),
@@ -465,6 +472,11 @@ fn setting_box<'a>(
 }
 
 fn outlined<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    if design() == Design::Swiss {
+        // Only a line above it, without a box.
+        let content = container(content).padding([12, 0]);
+        return column![section_divider(), content].into();
+    }
     container(content)
         .width(Length::Fill)
         .padding(14)
@@ -499,7 +511,8 @@ fn sample_btn<'a>(
 
 /// All designs side by side, each as a small drawing of the window.
 fn view_design_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
-    let tiles = Design::ALL.map(|design| {
+    const TILES_PER_ROW: usize = 4;
+    let tile = |&design: &Design| {
         let sample = view_design_sample(Appearance {
             design,
             ..appearance
@@ -512,11 +525,14 @@ fn view_design_setting<'a>(appearance: Appearance) -> Element<'a, Message> {
             Message::SetDesign(design),
         );
         tip(tile, design_hint(design))
-    });
+    };
+    let rows = Design::ALL
+        .chunks(TILES_PER_ROW)
+        .map(|designs| row(designs.iter().map(tile)).spacing(6).into());
     outlined(
         column![
             text("Theme").size(14).color(text_primary()),
-            row(tiles).spacing(6),
+            column(rows).spacing(6),
             text("How buttons, cards and corners look. Every theme works with every palette.")
                 .size(11)
                 .color(text_muted()),
@@ -543,7 +559,8 @@ fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
                 ..Default::default()
             })
     };
-    let (sidebar_bg, content_bg, chosen, entry) = match appearance.design {
+    let has_no_fill = matches!(appearance.design, Design::Swiss | Design::Terminal);
+    let (sidebar_bg, content_bg, chosen, entry_is_box) = match appearance.design {
         Design::Editorial => (colors.bg_window, colors.bg_window, colors.accent, true),
         Design::Standard => {
             let chosen = colors.accent.scale_alpha(0.3);
@@ -553,16 +570,25 @@ fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
             let chosen = colors.text_primary.scale_alpha(0.2);
             (colors.bg_window, colors.bg_surface, chosen, false)
         }
+        Design::Cupertino => (colors.bg_window, colors.bg_base, colors.accent, false),
+        Design::Soft => {
+            let chosen = colors.accent.scale_alpha(0.3);
+            (colors.bg_surface, colors.bg_window, chosen, false)
+        }
+        Design::Swiss | Design::Terminal => {
+            (colors.bg_window, colors.bg_window, colors.accent, false)
+        }
+        Design::Brutalist => (colors.bg_window, colors.bg_window, colors.accent, true),
     };
     let clear = Color::TRANSPARENT;
     let entries = (0..4).map(|n| {
         let entry = match n {
-            0 => block(chosen, clear, shape.control / 2.0),
-            _ if entry => block(clear, colors.hairline, 0.0),
+            0 => block(chosen, clear, (shape.control / 2.0).min(4.5)),
+            _ if entry_is_box => block(clear, colors.hairline, 0.0),
             _ => block(colors.text_muted.scale_alpha(0.35), clear, 2.0),
         };
         // Without an outline, only the text of an entry can be seen.
-        let is_text = n > 0 && appearance.design != Design::Editorial;
+        let is_text = !entry_is_box && (n > 0 || has_no_fill);
         let margin = if is_text { [3.0, 5.0] } else { [0.0, 0.0] };
         let mark = (n == 0 && appearance.design == Design::Fluent).then(|| {
             container(space::horizontal())
@@ -577,21 +603,22 @@ fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
             .into()
     });
     let sidebar = container(column(entries).spacing(shape.nav_gap.min(4.0)))
-        .width(42)
+        .width(36)
         .height(Length::Fill)
-        .padding(6)
+        .padding(5)
         .style(move |_| container::Style::from(sidebar_bg));
 
-    // At half the size. Lines instead of a gap are there all the same.
-    let gap = shape.card_gap / 2.0;
+    // Smaller than in the window. Lines instead of a gap are there all the same.
+    let gap = shape.card_gap * 0.3;
+    let is_swiss = appearance.design == Design::Swiss;
     let card = |is_active: bool| {
         let line = container(space::horizontal())
-            .width(18)
+            .width(12)
             .height(4)
             .style(move |_| container::Style::from(colors.text_primary));
         let switch = container(space::horizontal())
-            .width(12)
-            .height(6)
+            .width(9)
+            .height(5)
             .style(move |_| container::Style {
                 background: Some(Background::Color(if is_active {
                     colors.active_green
@@ -602,19 +629,43 @@ fn view_design_sample<'a>(appearance: Appearance) -> Element<'a, Message> {
                 ..Default::default()
             });
         let content = row![line, space::horizontal(), switch].align_y(Alignment::Center);
-        container(content)
+        let card = container(content)
             .center_y(Length::Fill)
             .width(Length::Fill)
-            .padding([0, 8])
+            .padding([0, 5])
             .style(move |_| container::Style {
                 background: Some(Background::Color(colors.bg_base)),
                 border: Border {
                     color: colors.hairline,
-                    width: 1.0,
+                    width: if is_swiss || appearance.design == Design::Soft {
+                        0.0
+                    } else {
+                        shape.line
+                    },
                     radius: (shape.card * 0.6).into(),
                 },
+                shadow: match appearance.design {
+                    Design::Brutalist => Shadow {
+                        color: colors.hairline,
+                        offset: Vector::new(2.0, 2.0),
+                        blur_radius: 0.0,
+                    },
+                    Design::Soft => Shadow {
+                        color: Color::BLACK.scale_alpha(0.25),
+                        offset: Vector::new(0.0, 1.0),
+                        blur_radius: 5.0,
+                    },
+                    _ => Shadow::default(),
+                },
                 ..Default::default()
-            })
+            });
+        let rule = is_swiss.then(|| {
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(1)
+                .style(move |_| container::Style::from(colors.hairline))
+        });
+        column![].push(rule).push(card)
     };
     let cards = column![
         row![card(true), card(false)].spacing(gap),
@@ -639,6 +690,11 @@ fn design_hint(design: Design) -> &'static str {
         Design::Editorial => "Sharp corners and fine lines, like the website of a type foundry",
         Design::Standard => "Calm and familiar, with soft corners and few accents",
         Design::Fluent => "Close to the programs of Windows 11",
+        Design::Cupertino => "Close to the programs of macOS",
+        Design::Soft => "Round, with gentle shadows instead of lines",
+        Design::Swiss => "Hardly any boxes, large type and a few strong lines",
+        Design::Terminal => "Compact, with a typeface for code and dashed lines",
+        Design::Brutalist => "Thick outlines, hard shadows and bold labels",
     }
 }
 

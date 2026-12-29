@@ -7,7 +7,7 @@ use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 use lzma_rust2::XzReader;
-use yafa_core::{FontFormat, NerdFontVariant};
+use yafa_core::{FontFormat, NerdFontVariant, is_windows_reserved_name};
 
 use crate::error::{Result, SourceError};
 
@@ -168,34 +168,4 @@ fn safe_relative_path(path: &Path) -> Option<PathBuf> {
         }
     }
     (!safe.as_os_str().is_empty()).then_some(safe)
-}
-
-fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
 }
