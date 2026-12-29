@@ -3,6 +3,9 @@ name = "yafa-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Draws text with any font, axis and feature for Yafa"
+publish = false
 
 [dependencies]
 bytes.workspace = true

@@ -7,11 +7,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$cargoToml = Get-Content -LiteralPath (Join-Path $repoRoot "Cargo.toml") -Raw
-if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
-    throw "Cargo.toml has no version."
-}
-& (Join-Path $PSScriptRoot "package-windows.ps1") -Version $Matches[1]
+& (Join-Path $PSScriptRoot "package-windows.ps1")
 
 $appDir = Join-Path $repoRoot "target\app"
 $app = Join-Path $appDir "yafa.exe"

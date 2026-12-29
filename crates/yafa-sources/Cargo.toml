@@ -3,6 +3,9 @@ name = "yafa-sources"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Online sources, downloads and preview cache of Yafa"
+publish = false
 
 [dependencies]
 futures-util.workspace = true

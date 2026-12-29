@@ -3,7 +3,7 @@
     Builds and packages Yafa for Windows (x86_64) into a distributable ZIP archive with a SHA-256 checksum.
 
 .PARAMETER Version
-    Release version string used in the output archive filename (default: 0.1.0).
+    Version in the name of the archive (default: the one in Cargo.toml).
 
 .PARAMETER OutDir
     Output directory for the generated ZIP and .sha256 files (default: dist).
@@ -14,7 +14,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "",
     [string]$OutDir = "dist",
     [switch]$SkipBuild
 )
@@ -101,6 +101,13 @@ function Import-MsvcEnvironment {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if (-not $Version) {
+    $cargoToml = Get-Content -LiteralPath (Join-Path $repoRoot "Cargo.toml") -Raw
+    if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+        throw "Cargo.toml has no version."
+    }
+    $Version = $Matches[1]
+}
 if ([System.IO.Path]::IsPathRooted($OutDir)) {
     $outDirFull = $OutDir
 } else {
@@ -136,22 +143,25 @@ $archivePath = Join-Path $outDirFull $archiveName
 $shaPath = "$archivePath.sha256"
 
 $stagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("yafa-stage-" + [System.Guid]::NewGuid().ToString("N"))
+$stageDir = Join-Path $stagingRoot $archiveBaseName
 
 try {
-    New-Item -ItemType Directory -Path $stagingRoot -Force | Out-Null
+    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
     New-Item -ItemType Directory -Path $outDirFull -Force | Out-Null
 
-    Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $stagingRoot "yafa.exe")
+    Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $stageDir "yafa.exe")
 
     $readmePath = Join-Path $repoRoot "README.md"
     if (Test-Path -LiteralPath $readmePath -PathType Leaf) {
-        Copy-Item -LiteralPath $readmePath -Destination (Join-Path $stagingRoot "README.md")
+        Copy-Item -LiteralPath $readmePath -Destination (Join-Path $stageDir "README.md")
     }
 
     $licenseFiles = @(Get-ChildItem -Path $repoRoot -Filter "LICENSE*" -File -ErrorAction SilentlyContinue)
     foreach ($licenseFile in $licenseFiles) {
-        Copy-Item -LiteralPath $licenseFile.FullName -Destination (Join-Path $stagingRoot $licenseFile.Name)
+        Copy-Item -LiteralPath $licenseFile.FullName -Destination (Join-Path $stageDir $licenseFile.Name)
     }
+    $fontLicense = Join-Path $repoRoot "crates\yafa-gui\assets\fonts\Inconsolata-OFL.txt"
+    Copy-Item -LiteralPath $fontLicense -Destination (Join-Path $stageDir "LICENSE-Inconsolata")
 
     if (Test-Path -LiteralPath $archivePath -PathType Leaf) {
         Remove-Item -LiteralPath $archivePath -Force

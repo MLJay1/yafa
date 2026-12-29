@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.1.0}"
 OUT_DIR="${OUT_DIR:-dist}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+VERSION="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO_ROOT/Cargo.toml" | head -n 1)}"
 
 if [[ "$OUT_DIR" != /* ]]; then
     OUT_DIR="$REPO_ROOT/$OUT_DIR"
@@ -48,13 +48,14 @@ Type=Application
 Version=1.0
 Name=Yafa
 GenericName=Font Manager
-Comment=Yet Another Font App — browse, inspect, and install local and online fonts
+Comment=Browse, preview, install and activate fonts
 Exec=yafa
 Icon=yafa
 Terminal=false
 Categories=Utility;Graphics;
 Keywords=font;typography;typeface;install;
 StartupNotify=true
+StartupWMClass=yafa
 EOF
 chmod 0644 "${STAGE_DIR}/yafa.desktop"
 
@@ -73,6 +74,7 @@ for license_file in "${REPO_ROOT}"/LICENSE*; do
     fi
 done
 shopt -u nullglob
+cp "${REPO_ROOT}/crates/yafa-gui/assets/fonts/Inconsolata-OFL.txt" "${STAGE_DIR}/LICENSE-Inconsolata"
 
 tar -C "$TMP_DIR" -czf "$ARCHIVE_PATH" "$PACKAGE_NAME"
 

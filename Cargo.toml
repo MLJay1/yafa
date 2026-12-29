@@ -12,6 +12,10 @@ members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/MLJay1/yafa"
+
+[profile.release]
+strip = true
 
 [workspace.dependencies]
 yafa-core = { path = "crates/yafa-core" }

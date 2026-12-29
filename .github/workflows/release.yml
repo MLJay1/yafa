@@ -1,0 +1,130 @@
+name: Release
+
+# A tag such as v0.1.0 publishes a release. Changes to the packaging only build and test the
+# archives, so that problems show up before there is a tag.
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".cargo/config.toml"
+      - "scripts/package-*"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Package (${{ matrix.os }})
+    strategy:
+      matrix:
+        # An old Ubuntu, because programs only run on the same or a newer glibc.
+        os:
+          - windows-latest
+          - ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version."
+            exit 1
+          fi
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libssl-dev pkg-config xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 fontconfig
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+
+      - name: Build the archive (Linux)
+        if: runner.os == 'Linux'
+        run: ./scripts/package-linux.sh
+
+      - name: Start the packaged program (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-Item dist/*.zip) -DestinationPath $env:RUNNER_TEMP/unpacked
+          $exe = Get-Item $env:RUNNER_TEMP/unpacked/*/yafa.exe
+          $bytes = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          if ($bytes -match '(?i)vcruntime140') { throw "The program needs the Visual C++ Redistributable." }
+          $app = Start-Process $exe -PassThru
+          if ($app.WaitForExit(15000)) { throw "Yafa closed by itself with code $($app.ExitCode)." }
+          $app.Kill()
+
+      - name: Start the packaged program (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/unpacked"
+          app="$(echo "$RUNNER_TEMP"/unpacked/*/yafa)"
+          ldd "$app"
+          code=0
+          timeout 15 xvfb-run -a "$app" || code=$?
+          # 124 is the timeout, so it was still running.
+          if [[ "$code" != 124 ]]; then
+            echo "::error::Yafa closed by itself with code $code."
+            exit 1
+          fi
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: yafa-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download the archives
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check the checksums
+        run: cd dist && sha256sum --check *.sha256
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --verify-tag --title "Yafa ${GITHUB_REF_NAME#v}" --notes-file "$notes"

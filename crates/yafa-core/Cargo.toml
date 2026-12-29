@@ -3,6 +3,9 @@ name = "yafa-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Library folder, settings, search index and import of Yafa"
+publish = false
 
 [dependencies]
 directories.workspace = true
