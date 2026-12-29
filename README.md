@@ -2,10 +2,10 @@
   <img src="assets/icon/yafa.png" width="96" height="96" alt="Yafa icon">
 </p>
 
-<h1 align="center">Yafa (Yet another font app!)</h1>
+<h1 align="center">Yafa</h1>
 
 <p align="center">
-  A font manager for Windows and Linux.<br>
+  Yet another font app for Windows and Linux.<br>
   Find free fonts online, install them, and activate only the ones you need.
 </p>
 
