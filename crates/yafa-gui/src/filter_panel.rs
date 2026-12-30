@@ -2,10 +2,11 @@
 
 use iced::widget::{column, container, mouse_area, opaque, row, space};
 use iced::{Alignment, Element, Length, Padding};
-use yafa_core::script_label;
+use yafa_core::{LicenseKind, script_label};
 
 use crate::facets::{Choice, InstallFilter};
 use crate::lettering::text;
+use crate::overview::license_label;
 use crate::state::{AppState, Message};
 use crate::theme::{
     accent, choice_btn_style, choice_ink, floating_style, ghost_btn_style, text_muted, text_primary,
@@ -44,7 +45,7 @@ pub(crate) fn view_filter_button(state: &AppState) -> Element<'_, Message> {
         .style(ghost_btn_style(state.show_filters || count > 0));
     tip(
         button,
-        "Narrow down by category, mood, language, source and more",
+        "Narrow down by category, mood, language, source, license and more",
     )
 }
 
@@ -78,6 +79,13 @@ pub(crate) fn bar_chips(state: &AppState) -> Vec<Element<'_, Message>> {
     let removable = |label: &str, message| chip(format!("{label} ×"), true, message);
     for source in filters.sources {
         chips.push(removable(&source, Message::ToggleSource(source.clone())));
+    }
+    for license in filters.licenses {
+        let label = match license_name(&license) {
+            "Unknown" => "Unknown license",
+            name => name,
+        };
+        chips.push(removable(label, Message::ToggleLicense(license.clone())));
     }
     for script in filters.scripts {
         let label = script_label(&script);
@@ -162,6 +170,15 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
         );
         sections = push_section(sections, "Source", sources);
     }
+    if state.shows_license_filter() {
+        let licenses = chips(
+            &options.licenses,
+            &|license| filters.licenses.contains(license),
+            license_name,
+            Message::ToggleLicense,
+        );
+        sections = push_section(sections, "License", licenses);
+    }
     sections = push_section(sections, "Classification", tags(&options.classifications));
     sections = push_section(sections, "Mood & style", tags(&options.moods));
     let scripts = chips(
@@ -191,6 +208,10 @@ pub(crate) fn view_filter_panel(state: &AppState) -> Option<Element<'_, Message>
     Some(opaque(
         mouse_area(backdrop).on_press(Message::ToggleFilterPanel),
     ))
+}
+
+fn license_name(id: &str) -> &str {
+    license_label(LicenseKind::from_str_lossy(id))
 }
 
 fn muted<'a>(content: &'a str) -> Element<'a, Message> {

@@ -122,6 +122,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ClearSearch => state.clear_search(&mut effects),
         Message::ToggleSearchExact => state.toggle_search_exact(&mut effects),
         Message::ToggleTag(tag) => state.toggle_tag(tag, &mut effects),
+        Message::ToggleLicense(license) => {
+            facets::toggle(&mut state.filters.licenses, license);
+            state.filters_changed(&mut effects);
+        }
         Message::ToggleScript(script) => {
             facets::toggle(&mut state.filters.scripts, script);
             state.filters_changed(&mut effects);

@@ -1871,6 +1871,19 @@ fn filters_of_different_categories_narrow_the_fonts_down_together() {
     apply_message(&mut state, Message::SelectView(NavView::MyLibrary));
     assert!(!state.has_active_filters());
     assert_eq!(state.filtered_cards().len(), state.local_families.len());
+
+    // Fonts without a known license can be found and switched off together.
+    state.local_families[0].license = LicenseKind::Unknown;
+    let slug = state.local_families[0].slug.clone();
+    let others = state.local_families[1..].iter_mut();
+    others.for_each(|family| family.license = LicenseKind::Ofl);
+    state.rebuild_filtered_cards();
+    apply_message(&mut state, Message::ToggleLicense("unknown".into()));
+    apply_message(&mut state, Message::SelectAllCards);
+    let shown = state.filtered_cards();
+    assert_eq!((shown.len(), &shown[0].slug), (1, &slug));
+    assert!(state.is_selected(&shown[0].id));
+
     apply_message(&mut state, Message::ResetFilters);
     assert_eq!(state.filters, Default::default());
 }

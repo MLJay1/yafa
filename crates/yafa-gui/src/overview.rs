@@ -1472,7 +1472,7 @@ pub(crate) fn known_license(kind: LicenseKind) -> Option<&'static str> {
     (kind != LicenseKind::Unknown).then(|| license_label(kind))
 }
 
-fn license_label(kind: LicenseKind) -> &'static str {
+pub(crate) fn license_label(kind: LicenseKind) -> &'static str {
     match kind {
         LicenseKind::Ofl => "SIL OFL 1.1",
         LicenseKind::Apache => "Apache 2.0",

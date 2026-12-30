@@ -64,6 +64,8 @@ pub enum Message {
     ClearSearch,
     ToggleSearchExact,
     ToggleTag(String),
+    /// See [`yafa_core::LicenseKind::as_str`].
+    ToggleLicense(String),
     ToggleScript(String),
     ToggleSource(String),
     SetInstallFilter(InstallFilter),

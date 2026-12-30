@@ -1761,7 +1761,11 @@ async fn snapshots_of_the_filters() {
     lab.send(Message::ToggleFilterPanel);
     lab.capture("57_filters_in_the_bar.png");
 
-    lab.show(build_library_state());
+    let mut library = build_library_state();
+    library.local_families[0].license = LicenseKind::Unknown;
+    library.rebuild_filtered_cards();
+    lab.show(library);
+    lab.send(Message::ToggleLicense("unknown".into()));
     lab.send(Message::ToggleFilterPanel);
     lab.capture("58_filter_panel_of_the_library.png");
 

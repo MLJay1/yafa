@@ -61,12 +61,14 @@ impl InstallFilter {
 
 /// The filters the user has chosen.
 ///
-/// Installed or not, source, scripts and tags narrow the fonts down one after the other.
+/// Installed or not, source, license, scripts and tags narrow the fonts down one after the other.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardFilters {
     pub install: InstallFilter,
     /// Names of sources. A font has to be offered by one of them.
     pub sources: BTreeSet<String>,
+    /// See [`yafa_core::LicenseKind::as_str`]. A font has one license, so one of them is enough.
+    pub licenses: BTreeSet<String>,
     pub scripts: BTreeSet<String>,
     pub tags: BTreeSet<String>,
     /// One of the chosen tags is enough, and one of the scripts. Otherwise a font needs all.
@@ -85,6 +87,7 @@ impl CardFilters {
         };
         self.install.accepts(card)
             && (self.sources.is_empty() || sources(card).any(|name| self.sources.contains(name)))
+            && (self.licenses.is_empty() || self.licenses.contains(card.license.as_str()))
             && matches(&self.scripts, &|script| card.scripts.contains(script))
             && matches(&self.tags, &|tag| has_tag(card, tag))
     }
@@ -92,6 +95,7 @@ impl CardFilters {
     pub fn count(&self) -> usize {
         usize::from(self.install != InstallFilter::All)
             + self.sources.len()
+            + self.licenses.len()
             + self.scripts.len()
             + self.tags.len()
     }
@@ -135,6 +139,7 @@ pub struct FilterOptions {
     pub installed: usize,
     pub not_installed: usize,
     pub sources: Vec<Choice>,
+    pub licenses: Vec<Choice>,
     pub classifications: Vec<Choice>,
     pub moods: Vec<Choice>,
     pub scripts: Vec<Choice>,
@@ -147,6 +152,7 @@ pub(crate) struct ValueCounts {
     total: usize,
     installed: usize,
     sources: HashMap<String, usize>,
+    licenses: HashMap<String, usize>,
     scripts: HashMap<String, usize>,
     tags: HashMap<String, usize>,
 }
@@ -166,6 +172,7 @@ impl ValueCounts {
         for source in sources(card) {
             count(&mut self.sources, source);
         }
+        count(&mut self.licenses, card.license.as_str());
         for script in &card.scripts {
             count(&mut self.scripts, script);
         }
@@ -193,6 +200,8 @@ impl ValueCounts {
 
         let mut sources = all(&self.sources, &chosen.sources);
         sources.sort_by(by_count);
+        let mut licenses = all(&self.licenses, &chosen.licenses);
+        licenses.sort_by(by_count);
         let mut scripts = all(&self.scripts, &chosen.scripts);
         scripts.sort_by_key(|(script, _)| script_position(script));
 
@@ -230,6 +239,7 @@ impl ValueCounts {
             installed: self.installed,
             not_installed: self.total - self.installed,
             sources,
+            licenses,
             classifications: listed(CLASSIFICATIONS, 1),
             moods,
             scripts,
@@ -253,6 +263,11 @@ impl AppState {
         self.active_view != NavView::System || self.shows_all_sources()
     }
 
+    /// Yafa doesn't read the licenses of system fonts.
+    pub(crate) fn shows_license_filter(&self) -> bool {
+        self.shows_source_filter()
+    }
+
     fn shows_all_sources(&self) -> bool {
         self.favorites_only || self.selected_collection.is_some()
     }
@@ -265,6 +280,9 @@ impl AppState {
         }
         if !self.shows_source_filter() {
             filters.sources.clear();
+        }
+        if !self.shows_license_filter() {
+            filters.licenses.clear();
         }
         filters
     }
