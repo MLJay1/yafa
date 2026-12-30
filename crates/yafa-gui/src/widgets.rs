@@ -256,7 +256,8 @@ pub(crate) fn small_btn<'a>(
     }
 }
 
-/// Scrolls vertically with a thin bar that only stands out while it is used.
+/// Scrolls vertically with a thin bar that only stands out while it is used, and with the middle
+/// mouse button.
 pub(crate) fn slim_scrollable<'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> scrollable::Scrollable<'a, Message> {
@@ -267,6 +268,7 @@ pub(crate) fn slim_scrollable<'a>(
                 .scroller_width(5)
                 .margin(3),
         ))
+        .auto_scroll(true)
         .style(slim_scrollbar_style)
 }
 

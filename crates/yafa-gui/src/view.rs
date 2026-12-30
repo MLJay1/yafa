@@ -27,6 +27,7 @@ use crate::lettering::{label_font, text, text_input};
 use crate::library::describe_problem;
 use crate::link_import::view_link_import;
 use crate::linking::view_link_picker;
+use crate::middle_scroll::MiddleScroll;
 use crate::overview::view_overview_modal;
 use crate::selection::view_selection_bar;
 use crate::settings::view_settings_modal;
@@ -298,7 +299,7 @@ fn view_workspace<'a>(
         root_layers = root_layers.push(view_drag_drop_overlay());
     }
 
-    root_layers.into()
+    MiddleScroll::new(root_layers).into()
 }
 
 /// Installs and the actions for selected fonts, in front of the lower edge of the grid.

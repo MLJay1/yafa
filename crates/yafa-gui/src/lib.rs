@@ -22,6 +22,7 @@ pub mod library;
 pub mod link_import;
 pub mod linking;
 pub mod log_file;
+mod middle_scroll;
 mod overview;
 pub mod runtime;
 pub mod search;

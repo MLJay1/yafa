@@ -1665,6 +1665,45 @@ async fn tags_fade_out_completely_at_every_display_scale() {
 }
 
 #[tokio::test]
+async fn the_middle_mouse_button_scrolls() {
+    let middle = mouse::Button::Middle;
+    let press = || Event::Mouse(mouse::Event::ButtonPressed(middle));
+    let release = || Event::Mouse(mouse::Event::ButtonReleased(middle));
+    let mut lab = Lab::new(build_online_state()).await;
+    lab.set_window(Size::new(900.0, 600.0));
+    let offset = |lab: &Lab| lab.state.scroll_offset_y;
+    // How far the grid moves while nothing happens but the next frames.
+    let drift = |lab: &mut Lab| {
+        let before = offset(lab);
+        for _ in 0..5 {
+            lab.passed += Duration::from_millis(16);
+            lab.redraw();
+        }
+        offset(lab) - before
+    };
+
+    // Held, moved and released.
+    lab.move_to(500.0, 300.0);
+    lab.event(press());
+    lab.move_to(500.0, 340.0);
+    assert!(drift(&mut lab) > 0.0);
+    lab.capture("181_middle_scroll.png");
+    lab.event(release());
+    assert_eq!(drift(&mut lab), 0.0);
+
+    // Clicked, moved, and clicked again.
+    lab.move_to(500.0, 300.0);
+    lab.event(press());
+    lab.event(release());
+    lab.move_to(500.0, 260.0);
+    assert!(drift(&mut lab) < 0.0);
+    lab.press();
+    lab.release();
+    assert_eq!(drift(&mut lab), 0.0);
+    assert!(lab.state.drawer.is_none());
+}
+
+#[tokio::test]
 async fn an_ordinary_mouse_wheel_reaches_the_last_tag() {
     let mut lab = Lab::new(build_state_with_many_tags()).await;
     let last_tag = lab.state.filters.tags.last().unwrap().clone();

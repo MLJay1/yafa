@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, mouse_area, opaque, row, scrollable, slider, space};
+use iced::widget::{button, column, container, mouse_area, opaque, row, slider, space};
 use iced::{Alignment, Element, Length, Size};
 
 use yafa_core::PreviewAlignment;
@@ -14,13 +14,12 @@ use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, CompareChange, CompareFontItem, Message};
 use crate::theme::{
     Palette, accent, accent_slider_style, bg_base, choice_btn_style, choice_ink, dialog_style,
-    ghost_btn_style, hairline, minimal_input_style, slim_scrollbar_style, text_muted, text_primary,
-    tile_style,
+    ghost_btn_style, hairline, minimal_input_style, text_muted, text_primary, tile_style,
 };
 use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
-    Picture, caption, horizontal, label_btn, modal, preview_note, slider_reset, specimen_image,
-    style_dropdown, truncate_label,
+    Picture, caption, horizontal, label_btn, modal, preview_note, slider_reset, slim_scrollable,
+    specimen_image, style_dropdown, truncate_label,
 };
 
 pub fn view_compare_modal<'a>(
@@ -129,21 +128,12 @@ pub fn view_compare_modal<'a>(
 
     let body = column![header, content].spacing(18);
 
-    let panel = container(
-        scrollable(container(body).padding(28))
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new()
-                    .width(5)
-                    .scroller_width(5)
-                    .margin(3),
-            ))
-            .style(slim_scrollbar_style),
-    )
-    .padding(2)
-    .width(Length::Fill)
-    .max_width(state.compare_panel_width() as f32)
-    .max_height(740.0)
-    .style(|_| dialog_style(None));
+    let panel = container(slim_scrollable(container(body).padding(28)))
+        .padding(2)
+        .width(Length::Fill)
+        .max_width(state.compare_panel_width() as f32)
+        .max_height(740.0)
+        .style(|_| dialog_style(None));
 
     let modal_card = opaque(mouse_area(panel).on_press(Message::Noop));
 

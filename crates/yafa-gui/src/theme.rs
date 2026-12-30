@@ -683,6 +683,17 @@ pub fn slim_scrollbar_style(theme: &Theme, status: scrollable::Status) -> scroll
     scrollable::Style {
         vertical_rail: rail,
         horizontal_rail: rail,
+        // The mark at the place where scrolling with the middle mouse button has begun.
+        auto_scroll: scrollable::AutoScroll {
+            background: bg_surface().into(),
+            border: Border {
+                color: hairline(),
+                width: 1.0,
+                radius: 20.0.into(),
+            },
+            shadow: Default::default(),
+            icon: text_primary(),
+        },
         ..scrollable::default(theme, status)
     }
 }
