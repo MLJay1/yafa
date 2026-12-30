@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use yafa_core::{
     ActiveSelection, CacheDb, CollisionPolicy, Discard, FamilyCollision, FamilyDetails,
@@ -14,7 +14,7 @@ use yafa_core::{
     ingest_with_options, latest_state_backup, library_copy_of, open_library_state, parse_font_file,
     reconcile_library, record_state_backup, replace_library_state,
 };
-use yafa_os::{OsFontManager, sync_active_fonts};
+use yafa_os::{OsError, OsFontManager, sync_active_fonts};
 use yafa_sources::{FontSourceOffer, InstalledVersion, UpdateStatus};
 
 use crate::edits::StateEdit;
@@ -294,10 +294,10 @@ pub fn uninstall_families(
         },
     );
     if let Err(err) = saved {
-        snap.issues.push(LibraryIssue::warning(
+        snap.add_events([LibraryIssue::warning(
             "yafa.toml",
             format!("Uninstalled fonts are still listed in it: {err}"),
-        ));
+        )]);
     }
     Ok((report, snap))
 }
@@ -333,18 +333,21 @@ pub fn import_dropped_paths(
                 installed_count += report.installed_files.len();
                 duplicates_skipped += report.duplicates_skipped;
                 touched_families.extend(report.touched_families);
+                // The user is asked about conflicts, and then the note is outdated.
+                if report.collisions.is_empty() {
+                    issues.extend(item_issues.into_iter().map(LibraryIssue::as_event));
+                } else {
+                    issues.extend(item_issues);
+                }
                 collisions.extend(report.collisions);
-                issues.extend(item_issues);
             }
             Err(err) => {
                 let subject = source
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| source.display().to_string());
-                issues.push(LibraryIssue::warning(
-                    subject,
-                    format!("Could not be imported: {err}"),
-                ));
+                let detail = format!("Could not be imported: {err}");
+                issues.push(LibraryIssue::warning(subject, detail).as_event());
             }
         }
     }
@@ -621,10 +624,10 @@ pub fn rebuild_family(
 
     let mut snap = load_library(paths, os, LoadOptions::again());
     if let Err(err) = saved {
-        snap.issues.push(LibraryIssue::warning(
+        snap.add_events([LibraryIssue::warning(
             "yafa.toml",
             format!("The active files of '{slug}' could not be updated: {err}"),
-        ));
+        )]);
     }
     Ok((report, snap))
 }
@@ -814,12 +817,11 @@ pub fn copy_system_family(
     }
 
     let mut snap = load_library(paths, os, LoadOptions::again());
-    snap.issues
-        .extend(problems.into_iter().map(|(file, reason)| {
-            let subject = file.file_name().unwrap_or(file.as_os_str());
-            let detail = format!("Could not be copied: {reason}");
-            LibraryIssue::warning(subject.to_string_lossy(), detail)
-        }));
+    snap.add_events(problems.into_iter().map(|(file, reason)| {
+        let subject = file.file_name().unwrap_or(file.as_os_str());
+        let detail = format!("Could not be copied: {reason}");
+        LibraryIssue::warning(subject.to_string_lossy(), detail)
+    }));
     let files = plural(copied, "font file");
     snap.notice = Some(format!("Copied '{name}' to My Library ({files})."));
     Ok(snap)
@@ -840,24 +842,37 @@ pub struct MoveReport {
     pub moved: BTreeSet<String>,
     /// Files that are still where they were, and why.
     pub kept: Vec<(String, String)>,
+    /// Fonts that are in the library now, with the old files that another program has open.
+    pub in_use: Vec<SystemFamily>,
 }
+
+/// Programs look at all fonts when some are added, and have the old files open meanwhile.
+const PAUSES_FOR_FILES_IN_USE: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 
 impl MoveReport {
     pub fn toast(&self) -> ToastNotice {
-        let kept = plural(self.kept.len(), "file");
+        let in_use: usize = self.in_use.iter().map(|family| family.files.len()).sum();
+        let kept = plural(self.kept.len() + in_use, "file");
         let what = match self.moved.first() {
             Some(name) if self.moved.len() == 1 => format!("'{name}'"),
             _ => plural(self.moved.len(), "font"),
         };
         if self.moved.is_empty() {
             return ToastNotice::warning(match &self.kept[..] {
+                [] if in_use > 0 => {
+                    format!("Another program is using {kept}. The library notes say what to do.")
+                }
                 [] => "There was nothing left to move.".to_string(),
-                [(file, reason)] => format!("{file} was not moved. {reason}"),
+                [(file, reason)] if in_use == 0 => format!("{file} was not moved. {reason}"),
                 _ => format!("Nothing was moved. The library notes say why {kept} stayed."),
             });
         }
         let moved = format!("Moved {what} to My Library.");
-        if self.kept.is_empty() {
+        if self.kept.is_empty() && in_use == 0 {
             ToastNotice::info(format!("{moved} The old files are in the Recycle Bin."))
         } else {
             ToastNotice::warning(format!("{moved} The library notes say why {kept} stayed."))
@@ -869,11 +884,13 @@ impl MoveReport {
 ///
 /// They stay available to other apps all the time: a file only goes to `trash` once its copy in
 /// the library is identical and active. Files for which that fails stay installed as they were.
+/// `pause` waits for other programs to close a file.
 pub fn move_system_fonts(
     paths: YafaPaths,
     os: &dyn OsFontManager,
     families: &[SystemFamily],
     mut trash: impl FnMut(&Path) -> yafa_os::Result<()>,
+    mut pause: impl FnMut(Duration),
 ) -> Result<(MoveReport, LibrarySnapshot), String> {
     let mut state =
         open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
@@ -888,7 +905,7 @@ pub fn move_system_fonts(
 
     // 1. Copy everything into the library.
     let mut report = MoveReport::default();
-    let mut copied: Vec<(&str, &Path)> = Vec::new();
+    let mut copied: Vec<(&SystemFamily, &Path)> = Vec::new();
     let mut seen = BTreeSet::new();
     for family in families {
         let options = IngestOptions {
@@ -937,7 +954,7 @@ pub fn move_system_fonts(
                 } else {
                     state.set_family_active(&slug, true);
                 }
-                copied.push((&family.name, file));
+                copied.push((family, file));
             }
         }
     }
@@ -959,29 +976,47 @@ pub fn move_system_fonts(
         .filter(|font| font.is_registered)
         .map(|font| (font.family_slug, font.filename))
         .collect();
-    for (name, file) in copied {
+    // Returns whether the file is in use.
+    let mut remove = |family: &SystemFamily, file: &Path| {
         let is_replaced = library_copy_of(file, &known)
             .is_some_and(|copy| active.contains(&place_in_library(&copy)));
-        let removed = if is_replaced {
-            os.remove_system_font(file, &mut trash).map_err(|err| {
-                format!("In My Library, but the old file could not be removed: {err}")
-            })
-        } else {
-            Err("The copy in My Library could not be activated.".to_string())
-        };
-        match removed {
-            Ok(()) => {
-                report.moved.insert(name.to_string());
+        let reason = if is_replaced {
+            match os.remove_system_font(file, &mut trash) {
+                Ok(()) => {
+                    report.moved.insert(family.name.clone());
+                    return false;
+                }
+                Err(OsError::InUse) => return true,
+                Err(err) => format!("In My Library, but the old file could not be removed: {err}"),
             }
-            Err(reason) => report.kept.push((file_name(file), reason)),
+        } else {
+            "The copy in My Library could not be activated.".to_string()
+        };
+        report.kept.push((file_name(file), reason));
+        false
+    };
+    copied.retain(|(family, file)| remove(family, file));
+    for duration in PAUSES_FOR_FILES_IN_USE {
+        if copied.is_empty() {
+            break;
+        }
+        pause(duration);
+        copied.retain(|(family, file)| remove(family, file));
+    }
+    for (family, file) in copied {
+        match report.in_use.last_mut() {
+            Some(last) if last.slug == family.slug => last.files.push(file.to_path_buf()),
+            _ => report.in_use.push(SystemFamily {
+                files: vec![file.to_path_buf()],
+                ..family.clone()
+            }),
         }
     }
     if !report.moved.is_empty() {
         let _ = os.flush_os_cache();
     }
     let notes = report.kept.iter();
-    snap.issues
-        .extend(notes.map(|(file, reason)| LibraryIssue::warning(file, reason)));
+    snap.add_events(notes.map(|(file, reason)| LibraryIssue::warning(file, reason)));
     Ok((report, snap))
 }
 
@@ -1064,7 +1099,7 @@ pub fn resolve_collisions(
     }
 
     let mut snap = load_library(paths, os, LoadOptions::again());
-    snap.issues.extend(all_issues);
+    snap.add_events(all_issues);
     snap.notice = Some(match policy {
         CollisionPolicy::Overwrite if total_installed > 0 => {
             format!(
@@ -1213,6 +1248,12 @@ pub(crate) fn describe_age(saved_at_secs: i64) -> String {
 }
 
 impl LibrarySnapshot {
+    /// Adds notes about what has just been done. They stay until the user closes them.
+    fn add_events(&mut self, issues: impl IntoIterator<Item = LibraryIssue>) {
+        let events = issues.into_iter().map(LibraryIssue::as_event);
+        self.issues.extend(events);
+    }
+
     pub fn empty(paths: YafaPaths) -> Self {
         Self {
             paths,
@@ -1267,7 +1308,7 @@ pub fn describe_problem(problem: &LibraryProblem) -> (&'static str, String) {
         } => (
             "Your library folder is empty",
             format!(
-                "yafa remembers {indexed_files} font file(s) that are no longer in {}. They may \
+                "Yafa remembers {indexed_files} font file(s) that are no longer in {}. They may \
                  still be syncing. Nothing was changed.",
                 path.display()
             ),

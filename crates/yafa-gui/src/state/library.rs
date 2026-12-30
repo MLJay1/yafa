@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use yafa_core::{
-    ActiveMode, ActiveSelection, CollisionPolicy, ExportReport, YafaState, slugify_family,
+    ActiveMode, ActiveSelection, CollisionPolicy, ExportReport, LibraryIssue, YafaState,
+    slugify_family,
 };
 use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily};
 
@@ -62,6 +63,7 @@ impl AppState {
         self.snoozed_collisions.clear();
         self.library_problem = None;
         self.library_issues.clear();
+        self.fonts_in_use.clear();
         self.missing_active.clear();
         self.local_families.clear();
         self.local_preview_files.clear();
@@ -120,7 +122,8 @@ impl AppState {
         self.library_problem = snap.problem;
         self.backup_age = snap.backup_age;
         self.confirm_start_fresh = false;
-        self.library_issues = snap.issues;
+        self.library_issues.retain(|issue| issue.is_event);
+        self.add_issues(snap.issues);
         for collision in snap.collisions {
             if self.snoozed_collisions.contains(&collision.incoming_source) {
                 continue;
@@ -219,6 +222,14 @@ impl AppState {
         }
         self.fill_missing_details(effects);
         self.check_all_for_updates(effects);
+    }
+
+    fn add_issues(&mut self, issues: impl IntoIterator<Item = LibraryIssue>) {
+        for issue in issues {
+            if !self.library_issues.contains(&issue) {
+                self.library_issues.push(issue);
+            }
+        }
     }
 
     /// Someone with an empty library starts with the online fonts, once there are any.
@@ -494,6 +505,8 @@ impl AppState {
             if self.edits.has_unsaved(&self.yafa_state) {
                 effects.push(AppEffect::SaveAndSyncActive);
             }
+        } else {
+            self.add_issues(snapshot.issues.into_iter().filter(|issue| issue.is_event));
         }
         self.notify(report.toast());
     }
@@ -548,6 +561,22 @@ impl AppState {
                 Some(SystemFamily { slug, name, files })
             })
             .collect();
+        self.start_moving(families, effects);
+    }
+
+    /// Whether the files that were in use are being tried again.
+    pub(crate) fn is_retrying_move(&self) -> bool {
+        let mut fonts = self.fonts_in_use.iter();
+        fonts.any(|font| self.copying_system_fonts.contains(&font.slug))
+    }
+
+    pub(super) fn retry_move(&mut self, effects: &mut Vec<AppEffect>) {
+        if !self.is_retrying_move() {
+            self.start_moving(self.fonts_in_use.clone(), effects);
+        }
+    }
+
+    fn start_moving(&mut self, families: Vec<SystemFamily>, effects: &mut Vec<AppEffect>) {
         if families.is_empty() {
             return;
         }
@@ -576,6 +605,8 @@ impl AppState {
                 }
                 self.library_reloaded(snapshot, effects);
                 self.notify(report.toast());
+                self.fonts_in_use.retain(|font| !slugs.contains(&font.slug));
+                self.fonts_in_use.extend(report.in_use);
                 effects.push(AppEffect::ScanSystemFonts);
             }
             Err(problem) => self.notify(ToastNotice::warning(problem)),
@@ -809,8 +840,12 @@ impl AppState {
         snapshot: Box<LibrarySnapshot>,
         effects: &mut Vec<AppEffect>,
     ) {
+        if !self.is_current_library(&snapshot) {
+            return;
+        }
         // Tasks deliver their snapshots separately, so an old one can arrive last.
-        if snapshot.sequence < self.library_sequence || !self.is_current_library(&snapshot) {
+        if snapshot.sequence < self.library_sequence {
+            self.add_issues(snapshot.issues.into_iter().filter(|issue| issue.is_event));
             return;
         }
         self.library_sequence = snapshot.sequence;

@@ -36,7 +36,7 @@ use yafa_gui::{
     AppEffect, AppState, BatchAction, CompareChange, CopyKind, DetailsField, GlyphTile, InstallEnd,
     InstallFilter, LoadStatus, Message, NavView, OverviewMode, OverviewPictures, PendingCollision,
     Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SettingsPage, SortOrder,
-    SpecimenBitmap, ToastNotice, apply_message,
+    SpecimenBitmap, SystemFamily, ToastNotice, apply_message,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -1180,6 +1180,11 @@ async fn snapshots_of_problems() {
         ),
     ];
     state.missing_active = vec!["merriweather".into()];
+    state.fonts_in_use = vec![SystemFamily {
+        slug: "lato".into(),
+        name: "Lato".into(),
+        files: vec![PathBuf::from("Lato-Regular.ttf"), "Lato-Bold.ttf".into()],
+    }];
     lab.show(state);
     lab.capture("08_library_notes.png");
     lab.send(Message::ToggleIssueDetails);

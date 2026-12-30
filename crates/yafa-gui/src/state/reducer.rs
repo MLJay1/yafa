@@ -557,9 +557,11 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ToggleIssueDetails => state.show_issue_details = !state.show_issue_details,
         Message::DismissIssues => {
             state.library_issues.clear();
+            state.fonts_in_use.clear();
             state.missing_active.clear();
             state.show_issue_details = false;
         }
+        Message::RetryMove => state.retry_move(&mut effects),
         Message::ForgetMissingFonts => {
             let entries = std::mem::take(&mut state.missing_active);
             state.yafa_state.forget_active_entries(&entries);

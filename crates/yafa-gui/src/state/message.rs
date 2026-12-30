@@ -315,6 +315,8 @@ pub enum Message {
     AcceptEmptyLibrary,
     ToggleIssueDetails,
     DismissIssues,
+    /// Try again to remove the old files of [`crate::AppState::fonts_in_use`].
+    RetryMove,
     ForgetMissingFonts,
 
     // Floating Font Overview modal
@@ -470,6 +472,7 @@ impl Message {
                 | Self::ResetShortcut(_)
                 | Self::ResetAllShortcuts
                 | Self::ForgetMissingFonts
+                | Self::RetryMove
                 | Self::AcceptConfirm
                 | Self::FileDropped(_)
                 | Self::ImportFilesPressed

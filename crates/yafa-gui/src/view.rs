@@ -354,11 +354,13 @@ fn view_library_problem<'a>(state: &'a AppState, problem: &LibraryProblem) -> El
 /// One-line summary of import and activation notes, expandable to the full list.
 fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
     let missing = state.missing_active.len();
-    let total = state.library_issues.len() + usize::from(missing > 0);
+    let in_use: usize = state.fonts_in_use.iter().map(|f| f.files.len()).sum();
+    let total = state.library_issues.len() + usize::from(missing > 0) + usize::from(in_use > 0);
     if total == 0 {
         return None;
     }
     let has_warning = missing > 0
+        || in_use > 0
         || state
             .library_issues
             .iter()
@@ -419,6 +421,42 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
+        }
+        if in_use > 0 {
+            let mut names: Vec<_> = state.fonts_in_use.iter().map(|f| f.name.as_str()).collect();
+            let others = names.len().saturating_sub(5);
+            names.truncate(5);
+            let mut fonts = names.join(", ");
+            if others > 0 {
+                fonts.push_str(&format!(" and {others} more"));
+            }
+            let retry = if state.is_retrying_move() {
+                "Trying…"
+            } else {
+                "Try again"
+            };
+            list =
+                list.push(
+                    row![
+                        column![
+                        text(format!("{} in use by another program", plural(in_use, "old file")))
+                            .size(12)
+                            .color(text_primary()),
+                        text(format!(
+                            "{fonts}: copied to My Library, but also still installed the old way. \
+                             Close programs that show fonts, such as browsers or Office, then \
+                             try again."
+                        ))
+                        .size(12)
+                        .color(text_muted()),
+                    ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        small_btn(retry, Message::RetryMove, false),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
         }
         for issue in &state.library_issues {
             list = list.push(

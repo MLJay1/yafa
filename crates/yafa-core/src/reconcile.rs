@@ -52,6 +52,9 @@ pub struct LibraryIssue {
     pub severity: IssueSeverity,
     pub subject: String,
     pub detail: String,
+    /// It is about something that has happened, so the next look at the library won't find it
+    /// again. Other notes disappear once what they are about is solved.
+    pub is_event: bool,
 }
 
 impl LibraryIssue {
@@ -60,6 +63,7 @@ impl LibraryIssue {
             severity: IssueSeverity::Info,
             subject: subject.into(),
             detail: detail.into(),
+            is_event: false,
         }
     }
 
@@ -67,6 +71,13 @@ impl LibraryIssue {
         Self {
             severity: IssueSeverity::Warning,
             ..Self::info(subject, detail)
+        }
+    }
+
+    pub fn as_event(self) -> Self {
+        Self {
+            is_event: true,
+            ..self
         }
     }
 }
@@ -768,6 +779,7 @@ fn report_unsettled_issues(
             severity,
             subject,
             detail: leftover_reason(path, ingested),
+            is_event: true,
         });
     }
 }
@@ -792,7 +804,9 @@ fn set_aside(
         return;
     }
 
-    let detail = match move_to_skipped(path, paths) {
+    let moved = move_to_skipped(path, paths);
+    let is_event = moved.is_ok();
+    let detail = match moved {
         Ok(()) => format!("{reason} Moved to inbox/{SKIPPED_DIR_NAME}."),
         Err(err) => format!("{reason} It stays in place because moving it failed: {err}"),
     };
@@ -800,6 +814,7 @@ fn set_aside(
         severity,
         subject,
         detail,
+        is_event,
     });
 }
 

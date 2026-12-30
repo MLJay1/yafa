@@ -16,6 +16,10 @@ pub enum OsError {
     #[error("Win32 error during {operation}: code {code}")]
     Win32 { operation: &'static str, code: u32 },
 
+    /// Usually solved by trying again later, or by closing that program.
+    #[error("another program is using it")]
+    InUse,
+
     #[error("command '{command}' failed: {message}")]
     Command { command: String, message: String },
 

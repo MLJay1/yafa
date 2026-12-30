@@ -1,5 +1,6 @@
 //! Startup, recovery and save-guard behavior with a fake OS layer and temporary folders.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -770,16 +771,25 @@ fn system_fonts_are_only_removed_once_their_copies_are_active() {
         install("damaged", &[("Damaged.ttf", b"not a font".to_vec())]),
         install("refused", &[("Refused.ttf", font("Refused"))]),
         install("locked", &[("Locked.ttf", font("Locked"))]),
+        install("busy", &[("Busy.ttf", font("Busy"))]),
+        install("open", &[("Open.ttf", font("Open"))]),
     ];
+    let pauses = Cell::new(0);
     let trash = |path: &Path| {
         let name = path.file_name().unwrap();
         if name == "Locked.ttf" {
-            return Err(yafa_os::OsError::Config("in use".into()));
+            return Err(yafa_os::OsError::Config("no Recycle Bin".into()));
+        }
+        // One program closes the file after a while, the other doesn't.
+        if name == "Open.ttf" || name == "Busy.ttf" && pauses.get() < 2 {
+            return Err(yafa_os::OsError::InUse);
         }
         fs::rename(path, bin.path().join(name)).unwrap();
         Ok(())
     };
-    let (report, snap) = move_system_fonts(lab.paths.clone(), &lab.os, &families, trash).unwrap();
+    let pause = |_| pauses.set(pauses.get() + 1);
+    let (report, snap) =
+        move_system_fonts(lab.paths.clone(), &lab.os, &families, trash, pause).unwrap();
 
     let names = |dir: &Path| -> BTreeSet<String> {
         let files = fs::read_dir(dir).unwrap();
@@ -788,13 +798,21 @@ fn system_fonts_are_only_removed_once_their_copies_are_active() {
             .collect()
     };
     let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
-    assert_eq!(names(bin.path()), set(&["Mono.ttf", "Source.otf"]));
-    let kept: BTreeSet<String> = set(&["Damaged.ttf", "Lato.ttf", "Locked.ttf", "Refused.ttf"]);
-    assert_eq!(names(system.path()), kept);
-    assert_eq!(report.moved, set(&["JETBRAINS-MONO", "SOURCE-SANS"]));
+    assert_eq!(
+        names(bin.path()),
+        set(&["Busy.ttf", "Mono.ttf", "Source.otf"])
+    );
+    let mut kept: BTreeSet<String> = set(&["Damaged.ttf", "Lato.ttf", "Locked.ttf", "Refused.ttf"]);
+    assert_eq!(
+        report.moved,
+        set(&["BUSY", "JETBRAINS-MONO", "SOURCE-SANS"])
+    );
+    assert_eq!(report.in_use, families[7..]);
     let reported: BTreeSet<String> = report.kept.iter().map(|(file, _)| file.clone()).collect();
     assert_eq!(reported, kept);
     assert_eq!(snap.issues.len(), kept.len(), "{:?}", snap.issues);
+    kept.insert("Open.ttf".into());
+    assert_eq!(names(system.path()), kept);
 
     // Nothing is missing, neither in the library nor in other apps.
     let in_library = |slug: &str| {
@@ -807,8 +825,31 @@ fn system_fonts_are_only_removed_once_their_copies_are_active() {
     assert!(in_library("jetbrains-mono").contains(&mono));
     assert_eq!(
         lab.os.active(),
-        ["jetbrains-mono", "lato", "locked", "source-sans"]
+        [
+            "busy",
+            "jetbrains-mono",
+            "lato",
+            "locked",
+            "open",
+            "source-sans"
+        ]
     );
+
+    // The notes about it outlast the next look at the library, and the rest can be tried again.
+    let mut state = AppState::workspace(lab.paths.clone());
+    let slugs: Vec<String> = families.iter().map(|family| family.slug.clone()).collect();
+    let result = Ok((report, Box::new(snap)));
+    apply_message(&mut state, Message::SystemFontsMoved { slugs, result });
+    let mut later = load_library(lab.paths.clone(), Some(&lab.os), LoadOptions::again());
+    later.sequence = 1;
+    apply_message(&mut state, Message::LibraryReloaded(Box::new(later)));
+    assert_eq!(state.library_issues.len(), kept.len() - 1);
+    let effects = apply_message(&mut state, Message::RetryMove);
+    assert_eq!(
+        effects,
+        [AppEffect::MoveSystemFonts(families[7..].to_vec())]
+    );
+    assert!(apply_message(&mut state, Message::RetryMove).is_empty());
 }
 
 #[test]

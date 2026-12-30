@@ -246,6 +246,23 @@ fn one_bad_item_does_not_block_the_others() {
 }
 
 #[test]
+fn archives_with_absurdly_many_files_are_set_aside_whole() {
+    let mut lab = Lab::new();
+    let font = font("Buried");
+    let names: Vec<String> = (0..20_000).map(|n| format!("{n}.txt")).collect();
+    let mut entries: Vec<(&str, &[u8])> = vec![("Buried.ttf", &font)];
+    entries.extend(names.iter().map(|name| (name.as_str(), &b""[..])));
+    let archive = build_zip(&entries);
+    lab.drop_in_inbox("bomb.zip", &archive);
+
+    let report = lab.reconcile();
+
+    assert!(report.ingested_files.is_empty());
+    assert_content(&lab.skipped("bomb.zip"), &archive);
+    assert!(report.issues[0].detail.contains("20,000"));
+}
+
+#[test]
 fn activation_survives_a_temporarily_missing_family() {
     let mut lab = Lab::new();
     lab.drop_in_inbox("Away.ttf", &font("Away"));

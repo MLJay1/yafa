@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 use zip::ZipArchive;
+use zip::result::ZipError;
 
 use crate::builds::FontBuild;
 use crate::config::FamilyManifest;
@@ -20,6 +21,8 @@ use crate::paths::YafaPaths;
 const MAX_ZIP_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum total uncompressed bytes read from a single ZIP archive (512 MiB).
 const MAX_ZIP_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// More entries than any font archive has. Going through millions of them would take forever.
+const MAX_ZIP_ENTRIES: usize = 20_000;
 /// Maximum size allowed for a license text file read from a ZIP or directory (1 MiB).
 const MAX_LICENSE_BYTES: u64 = 1024 * 1024;
 
@@ -675,6 +678,9 @@ fn collect_from_zip(
 ) -> Result<()> {
     let file = File::open(zip_path).map_err(|e| YafaError::io(zip_path, e))?;
     let mut archive = ZipArchive::new(file)?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(ZipError::UnsupportedArchive("it contains more than 20,000 files").into());
+    }
     let mut total_read = 0u64;
 
     for i in 0..archive.len() {

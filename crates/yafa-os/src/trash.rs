@@ -73,8 +73,8 @@ fn move_to_trash_platform(path: &Path) -> Result<()> {
         use std::sync::{Arc, Mutex};
         use windows::Win32::Foundation::E_ABORT;
         use windows::Win32::UI::Shell::{
-            IFileOperationProgressSink, IFileOperationProgressSink_Impl,
-            TSF_DELETE_RECYCLE_IF_POSSIBLE,
+            COPYENGINE_E_SHARING_VIOLATION_SRC, IFileOperationProgressSink,
+            IFileOperationProgressSink_Impl, TSF_DELETE_RECYCLE_IF_POSSIBLE,
         };
         use windows::core::{HRESULT, PCWSTR, Ref, implement};
 
@@ -266,6 +266,9 @@ fn move_to_trash_platform(path: &Path) -> Result<()> {
             )));
         }
         if let Some(hr) = outcome.delete_hr {
+            if hr == COPYENGINE_E_SHARING_VIOLATION_SRC {
+                return Err(OsError::InUse);
+            }
             return Err(OsError::Win32 {
                 operation: "IFileOperation::PostDeleteItem",
                 code: hr.0 as u32,
@@ -546,6 +549,26 @@ mod tests {
         format_unix_timestamp_iso8601, move_to_trash, move_to_trash_in_dir,
         percent_encode_path_bytes,
     };
+
+    #[test]
+    #[cfg(windows)]
+    fn a_file_that_is_open_elsewhere_is_reported_as_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Open.ttf");
+        fs::write(&file, b"font").unwrap();
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&file)
+            .unwrap();
+        let result = move_to_trash(&file);
+        drop(open);
+        assert!(matches!(result, Err(crate::OsError::InUse)), "{result:?}");
+        assert!(file.exists());
+    }
 
     #[test]
     fn move_to_trash_errors_on_missing_path() {

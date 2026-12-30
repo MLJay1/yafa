@@ -29,6 +29,7 @@ use crate::context_menu::CardMenu;
 use crate::edits::{EditLog, UndoStack};
 use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
+use crate::library::SystemFamily;
 use crate::selection::{ConfirmAction, SelectionSummary};
 use crate::shortcuts::{ShortcutEdit, ShortcutMap};
 use model::{
@@ -220,6 +221,8 @@ pub struct AppState {
     pub backup_age: Option<String>,
     pub confirm_start_fresh: bool,
     pub library_issues: Vec<LibraryIssue>,
+    /// Fonts that were moved to the library, with their old files that another program has open.
+    pub fonts_in_use: Vec<SystemFamily>,
     pub missing_active: Vec<String>,
     pub show_issue_details: bool,
     pub library_sequence: u64,
@@ -342,6 +345,7 @@ impl AppState {
             backup_age: None,
             confirm_start_fresh: false,
             library_issues: Vec::new(),
+            fonts_in_use: Vec::new(),
             missing_active: Vec::new(),
             show_issue_details: false,
             library_sequence: 0,

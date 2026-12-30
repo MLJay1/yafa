@@ -1149,8 +1149,13 @@ impl YafaApp {
                     let result = library
                         .run(move |access| {
                             let os = PlatformFontManager::new().map_err(|e| e.to_string())?;
-                            let (report, snap) =
-                                move_system_fonts(paths, &os, &families, move_to_trash)?;
+                            let (report, snap) = move_system_fonts(
+                                paths,
+                                &os,
+                                &families,
+                                move_to_trash,
+                                std::thread::sleep,
+                            )?;
                             Ok((report, Box::new(access.number(snap))))
                         })
                         .await
