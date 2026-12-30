@@ -26,8 +26,8 @@ use crate::lettering::{label_font, text, text_input};
 use crate::library::describe_problem;
 use crate::overview::view_overview_modal;
 use crate::selection::view_selection_bar;
-use crate::settings::layout_hint;
 use crate::settings::view_settings_modal;
+use crate::settings::{layout_hint, release_url};
 use crate::shortcut_views::view_shortcuts;
 use crate::shortcuts::ShortcutAction;
 use crate::side_scroll::SideScroll;
@@ -185,6 +185,7 @@ fn view_workspace<'a>(
         )
         .push(view_library_issues(state))
         .push(view_provider_failures(state))
+        .push(view_app_update(state))
         .push(view_font_updates(state))
         .width(Length::Fill);
 
@@ -527,6 +528,35 @@ fn view_provider_failures(state: &AppState) -> Option<Element<'_, Message>> {
         .spacing(8)
         .align_y(Alignment::Center),
         warn_amber(),
+    ))
+}
+
+/// Tells about a new version of Yafa.
+fn view_app_update(state: &AppState) -> Option<Element<'_, Message>> {
+    let version = state.announced_app_version()?;
+    let title = format!("Yafa {version} is available");
+    let own = concat!("You have version ", env!("CARGO_PKG_VERSION"), ".");
+    Some(notice_panel(
+        row![
+            column![
+                text(title).size(12).color(text_primary()),
+                text(own).size(12).color(text_muted()),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            tip(
+                small_btn(
+                    "Download…",
+                    Message::OpenExternalUrl(release_url(version)),
+                    true
+                ),
+                "Open the page of this version in your browser",
+            ),
+            small_btn("Dismiss", Message::DismissAppUpdate, false),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        hairline(),
     ))
 }
 

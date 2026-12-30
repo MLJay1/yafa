@@ -110,7 +110,9 @@ Yafa also lists the fonts of your system. It only changes those that you install
 
 ## Privacy
 
-Yafa has no accounts, no tracking and no telemetry. It connects to the sources that are switched on, to load catalogs, previews and fonts, and to GitHub for its list of indie fonts. Once a day, it asks the sources whether installed fonts have a new version. You can switch that off in the settings.
+Yafa has no accounts, no tracking and no telemetry. It connects to the sources that are switched on, to load catalogs, previews and fonts, and to GitHub for its list of indie fonts. Once a day, it asks the sources whether installed fonts have a new version, and GitHub whether there is a new version of Yafa. You can switch both off in the settings.
+
+For bug reports, Yafa keeps a short log in the cache folder (`yafa.log`, see **Settings → About Yafa**). It contains no names, folders, fonts or texts, and is never sent anywhere.
 
 ## Keyboard shortcuts
 

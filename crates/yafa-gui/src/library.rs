@@ -867,6 +867,18 @@ pub enum MoveStep {
     WaitingForPermission,
 }
 
+impl MoveStep {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Copying => "copying",
+            Self::Activating => "activating",
+            Self::Removing => "removing",
+            Self::WaitingForPrograms => "waiting-for-programs",
+            Self::WaitingForPermission => "waiting-for-permission",
+        }
+    }
+}
+
 impl MoveProgress {
     pub fn detail(&self) -> String {
         let Self { step, done, total } = self;

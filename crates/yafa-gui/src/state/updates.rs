@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use yafa_core::{FamilySummary, FormatPreference};
-use yafa_sources::{FontSourceOffer, InstalledVersion, MergedCatalogFamily, UpdateStatus};
+use yafa_sources::{
+    AppVersion, FontSourceOffer, InstalledVersion, MergedCatalogFamily, UpdateStatus,
+};
 
 use super::overview::offers_of;
 use super::{AppEffect, AppState, LoadStatus, ToastNotice};
@@ -11,6 +13,50 @@ use crate::installs::InstallJob;
 use crate::library::{Rebuild, UpdateCheck};
 
 impl AppState {
+    pub(super) fn app_version_checked(
+        &mut self,
+        is_asked: bool,
+        result: Result<AppVersion, String>,
+    ) {
+        if is_asked {
+            self.is_checking_app = false;
+        }
+        match result {
+            Ok(version) => {
+                let own = AppVersion::parse(env!("CARGO_PKG_VERSION"));
+                self.new_app_version = (Some(version) > own).then_some(version);
+                if is_asked && self.new_app_version.is_none() {
+                    self.notify(ToastNotice::info("You have the newest version of Yafa."));
+                }
+            }
+            Err(problem) if is_asked => {
+                self.report_failure(format!("Could not look for a new version: {problem}."));
+            }
+            // Without a connection, the next start tries again.
+            Err(_) => {}
+        }
+    }
+
+    /// The new version of Yafa, unless the user has closed the notice about it.
+    pub(crate) fn announced_app_version(&self) -> Option<AppVersion> {
+        let dismissed = self.app_updates.dismissed.as_deref();
+        self.new_app_version
+            .filter(|version| dismissed != Some(version.to_string().as_str()))
+    }
+
+    /// What helps with a bug report, without anything about the user.
+    pub(super) fn app_details(&self) -> String {
+        format!(
+            "Yafa {}, {} {}, {} theme, {} fonts in the library, {} in the system",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            self.appearance.design.label(),
+            self.local_families.len(),
+            self.system_family_counts().0,
+        )
+    }
+
     /// Where an installed font can be updated from, and in which format.
     fn update_offer<'a>(
         &self,

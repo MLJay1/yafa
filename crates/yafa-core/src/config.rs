@@ -319,6 +319,28 @@ pub struct AppConfig {
     pub layouts: ViewLayouts,
     #[serde(default)]
     pub start_view: StartView,
+    #[serde(default)]
+    pub app_updates: AppUpdates,
+}
+
+/// Looking for new versions of Yafa itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppUpdates {
+    /// Once a day.
+    pub check: bool,
+    /// The version whose notice the user has closed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<String>,
+}
+
+impl Default for AppUpdates {
+    fn default() -> Self {
+        Self {
+            check: true,
+            dismissed: None,
+        }
+    }
 }
 
 impl AppConfig {
@@ -329,6 +351,7 @@ impl AppConfig {
             appearance: Appearance::default(),
             layouts: ViewLayouts::default(),
             start_view: StartView::default(),
+            app_updates: AppUpdates::default(),
         })
     }
 

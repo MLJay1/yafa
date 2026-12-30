@@ -209,16 +209,18 @@ pub enum SettingsPage {
     Sources,
     Storage,
     Shortcuts,
+    About,
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Appearance,
         Self::Views,
         Self::Installing,
         Self::Sources,
         Self::Storage,
         Self::Shortcuts,
+        Self::About,
     ];
 
     pub fn label(self) -> &'static str {
@@ -229,6 +231,7 @@ impl SettingsPage {
             Self::Sources => "Font Sources",
             Self::Storage => "Library & Storage",
             Self::Shortcuts => "Keyboard Shortcuts",
+            Self::About => "About Yafa",
         }
     }
 
@@ -240,6 +243,7 @@ impl SettingsPage {
             Self::Sources => "Which websites online fonts come from",
             Self::Storage => "Your library folder and the space for previews",
             Self::Shortcuts => "See and change the keys for everything",
+            Self::About => "Version, updates and what to send with a bug report",
         }
     }
 }

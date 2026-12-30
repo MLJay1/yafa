@@ -17,6 +17,7 @@ mod icon;
 pub mod installs;
 pub mod lettering;
 pub mod library;
+pub mod log_file;
 mod overview;
 pub mod runtime;
 pub mod search;

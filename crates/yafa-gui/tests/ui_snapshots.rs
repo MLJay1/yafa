@@ -42,8 +42,8 @@ use yafa_gui::{
 use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
 use yafa_sources::{
-    CacheStats, CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily,
-    ProviderKind,
+    AppVersion, CacheStats, CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus,
+    MergedCatalogFamily, ProviderKind,
 };
 
 const WINDOW: Size = Size::new(1320.0, 860.0);
@@ -1348,6 +1348,18 @@ async fn snapshots_of_the_settings() {
     lab.move_to(700.0, 500.0);
     lab.scroll(2000.0);
     lab.capture("25_settings_scrolled.png");
+
+    let newer = Message::AppVersionChecked {
+        is_asked: false,
+        result: Ok(AppVersion(9, 1, 0)),
+    };
+    lab.show(build_library_state());
+    lab.send(newer);
+    lab.capture("158_new_version_of_yafa.png");
+    lab.send(Message::ToggleSettings);
+    lab.send(Message::ShowSettingsPage(SettingsPage::About));
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.capture("159_settings_about_smallest_window.png");
 }
 
 #[tokio::test]

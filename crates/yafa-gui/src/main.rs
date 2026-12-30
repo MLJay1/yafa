@@ -14,6 +14,7 @@ fn main() -> iced::Result {
 
     // SAFETY: Nothing has started another thread yet.
     unsafe { choose_graphics_card() };
+    yafa_gui::log_file::start();
 
     let mut settings = window::Settings {
         size: Size::new(

@@ -18,11 +18,11 @@ use std::sync::Arc;
 
 use iced::{Point, keyboard};
 use yafa_core::{
-    Appearance, FamilySummary, GridLayout, IndexedFontFile, LibraryIssue, LibraryProblem,
-    StartView, ViewLayouts, WindowGeometry, YafaPaths, YafaState, slugify_family,
+    AppUpdates, Appearance, FamilySummary, GridLayout, IndexedFontFile, LibraryIssue,
+    LibraryProblem, StartView, ViewLayouts, WindowGeometry, YafaPaths, YafaState, slugify_family,
 };
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
-use yafa_sources::{CacheStats, MergedCatalogFamily};
+use yafa_sources::{AppVersion, CacheStats, MergedCatalogFamily};
 
 use crate::activity::ActivityLog;
 use crate::cards::CardPool;
@@ -198,6 +198,12 @@ pub struct AppState {
     /// The note about new versions has been closed.
     pub updates_dismissed: bool,
     pub(crate) has_checked_updates: bool,
+    /// Whether to look for new versions of Yafa, and what the user knows already.
+    pub app_updates: AppUpdates,
+    /// A version that is newer than this one.
+    pub new_app_version: Option<AppVersion>,
+    /// The user has asked for a new version of Yafa.
+    pub is_checking_app: bool,
     /// The font whose new version the user has asked about.
     pub checking_update: Option<String>,
     /// Files whose conflict the user wants to decide later.
@@ -339,6 +345,9 @@ impl AppState {
             font_updates: HashMap::new(),
             updates_dismissed: false,
             has_checked_updates: false,
+            app_updates: AppUpdates::default(),
+            new_app_version: None,
+            is_checking_app: false,
             checking_update: None,
             snoozed_collisions: HashSet::new(),
             confirm: None,

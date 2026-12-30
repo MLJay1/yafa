@@ -9,11 +9,12 @@ use yafa_core::{
     AppIcon, AppPalette, Appearance, Design, FormatPreference, GridLayout, NerdFontVariant,
     PreviewAlignment, StartView, ViewLayouts,
 };
-use yafa_sources::{ALL_PROVIDERS, ProviderTagSupport};
+use yafa_sources::{ALL_PROVIDERS, AppVersion, ProviderTagSupport};
 
 use crate::design::{Shape, design};
 use crate::lettering::{label_font, text};
 use crate::library::describe_age;
+use crate::log_file;
 use crate::shortcut_views::view_shortcut_settings;
 use crate::shortcuts::ShortcutAction;
 use crate::state::{AppState, Message, SettingsPage};
@@ -28,6 +29,7 @@ use crate::widgets::{
     view_toggle_switch,
 };
 
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const ICON_CREDIT_URL: &str = "https://www.flaticon.com/free-icons/letter-y";
 
 /// The modal has the same size on every page, so that nothing jumps.
@@ -80,6 +82,7 @@ pub(crate) fn view_settings_modal(state: &AppState) -> Element<'_, Message> {
         SettingsPage::Sources => view_sources_page(state),
         SettingsPage::Storage => view_storage_page(state),
         SettingsPage::Shortcuts => view_shortcut_settings(state),
+        SettingsPage::About => view_about_page(state),
     };
     let settings = container(settings)
         .width(Length::Fill)
@@ -357,6 +360,95 @@ fn view_storage_page(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(10)
     .into()
+}
+
+/// Where to get a version of Yafa.
+pub(crate) fn release_url(version: AppVersion) -> String {
+    format!("{REPOSITORY}/releases/tag/v{version}")
+}
+
+fn view_about_page(state: &AppState) -> Element<'_, Message> {
+    let action = |label: &'static str, message, hint: &'static str| {
+        let button = label_btn(label, 11.0, text_primary(), 28.0)
+            .on_press(message)
+            .style(ghost_btn_style(false));
+        tip(button, hint)
+    };
+    let (news, get): (String, Element<'_, Message>) = match state.new_app_version {
+        Some(version) => (
+            format!("Version {version} is available."),
+            action(
+                "Download…",
+                Message::OpenExternalUrl(release_url(version)),
+                "Open the page of this version in your browser",
+            ),
+        ),
+        None => (
+            "A free font manager for Windows and Linux.".to_string(),
+            action(
+                if state.is_checking_app {
+                    "Checking…"
+                } else {
+                    "Check Now"
+                },
+                Message::CheckAppVersion,
+                "Ask GitHub for a new version of Yafa",
+            ),
+        ),
+    };
+    let version = outlined(
+        column![
+            row![
+                text(concat!("Yafa ", env!("CARGO_PKG_VERSION")))
+                    .size(14)
+                    .color(text_primary()),
+                space::horizontal(),
+                get,
+            ]
+            .align_y(Alignment::Center),
+            text(news).size(11).color(text_muted()),
+            row![
+                web_link("Website", REPOSITORY),
+                web_link(
+                    "All versions",
+                    concat!(env!("CARGO_PKG_REPOSITORY"), "/releases")
+                ),
+                web_link(
+                    "Report a problem",
+                    concat!(env!("CARGO_PKG_REPOSITORY"), "/issues")
+                ),
+            ]
+            .spacing(16),
+        ]
+        .spacing(8),
+    );
+    let check = setting_box(
+        "Look for new versions of Yafa",
+        on_off(state.app_updates.check, Message::ToggleAppUpdateChecks),
+        "Ask GitHub once a day. Nothing is downloaded until you do it yourself.",
+    );
+    let log = state.paths.as_ref().map(|paths| {
+        let file = paths.cache_dir.join(log_file::FILE_NAME);
+        setting_box(
+            "Log for bug reports",
+            row![
+                action(
+                    "Copy Details",
+                    Message::CopyAppDetails,
+                    "Copy the version, your system and the theme",
+                ),
+                action(
+                    "Show Log",
+                    Message::RevealPath(file),
+                    "Open the folder with yafa.log",
+                ),
+            ]
+            .spacing(6),
+            "Notes what Yafa does and which kinds of errors occur. It contains no names, folders, \
+             fonts or texts, and stays on this computer unless you send it to someone.",
+        )
+    });
+    column![version, check].push(log).spacing(10).into()
 }
 
 fn view_library_setting(state: &AppState) -> Element<'_, Message> {

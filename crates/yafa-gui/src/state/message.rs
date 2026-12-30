@@ -6,14 +6,15 @@ use std::path::PathBuf;
 use iced::widget::text_editor;
 use iced::{Point, keyboard, window};
 use yafa_core::{
-    AppIcon, AppPalette, Appearance, CollisionPolicy, Design, ExportReport, FamilyDetails,
-    FormatPreference, GridLayout, LicenseKind, NerdFontVariant, PreviewAlignment, StartView,
-    ViewLayouts, WindowGeometry,
+    AppIcon, AppPalette, AppUpdates, Appearance, CollisionPolicy, Design, ExportReport,
+    FamilyDetails, FormatPreference, GridLayout, LicenseKind, NerdFontVariant, PreviewAlignment,
+    StartView, ViewLayouts, WindowGeometry,
 };
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
 use yafa_sources::{
-    CacheStats, DownloadProgress, FontSourceOffer, InstalledVersion, MergedCatalogFamily,
+    AppVersion, CacheStats, DownloadProgress, FontSourceOffer, InstalledVersion,
+    MergedCatalogFamily,
 };
 
 use super::{
@@ -367,6 +368,17 @@ pub enum Message {
     UpdateAllFonts,
     DismissUpdates,
     ToggleUpdateChecks,
+    /// New versions of Yafa itself.
+    CheckAppVersion,
+    AppVersionChecked {
+        /// Whether the user wants to know the result in any case.
+        is_asked: bool,
+        result: Result<AppVersion, String>,
+    },
+    DismissAppUpdate,
+    ToggleAppUpdateChecks,
+    /// The version and the system, for bug reports.
+    CopyAppDetails,
     /// Asks before the font in the overview gets other files.
     AskRebuild(Rebuild),
     ModalTextChanged(String),
@@ -654,6 +666,11 @@ pub enum AppEffect {
     /// Unless that was done today.
     CheckAllForUpdates(Vec<InstalledVersion>),
     CheckForUpdate(InstalledVersion),
+    /// Look for a new version of Yafa. Unless the user has asked, once a day is enough.
+    CheckAppVersion {
+        is_asked: bool,
+    },
+    SaveAppUpdates(AppUpdates),
     CopyToClipboard(String),
     ResolveCollisions {
         items: Vec<PendingCollision>,

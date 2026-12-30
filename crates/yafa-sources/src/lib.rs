@@ -10,6 +10,7 @@ pub mod model;
 pub mod preview_cache;
 pub mod provider;
 pub mod providers;
+pub mod release;
 pub mod sync;
 pub mod updates;
 
@@ -34,6 +35,7 @@ pub use providers::{
     FontLibraryProvider, FontSquirrelProvider, FontshareProvider, FontsourceProvider,
     GoogleFontsProvider, IndieFoundriesProvider, NerdFontsProvider,
 };
+pub use release::{AppVersion, newest_release};
 pub use sync::{
     DEFAULT_CATALOG_TTL_SECS, ProviderSyncOutcome, ProviderSyncStatus, SyncOptions,
     commit_provider_fetch_result, load_merged_catalog, sync_all_providers, sync_provider,

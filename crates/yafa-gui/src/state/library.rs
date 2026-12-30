@@ -218,6 +218,9 @@ impl AppState {
         if self.catalog_status == LoadStatus::NotStarted {
             self.catalog_status = LoadStatus::Loading;
             effects.push(AppEffect::LoadCatalog);
+            if self.app_updates.check {
+                effects.push(AppEffect::CheckAppVersion { is_asked: false });
+            }
         }
         if self.system_fonts_status == LoadStatus::NotStarted {
             self.system_fonts_status = LoadStatus::Loading;

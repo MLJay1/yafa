@@ -659,6 +659,27 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             effects.push(AppEffect::SaveStateOnly);
             state.check_all_for_updates(&mut effects);
         }
+        Message::CheckAppVersion => {
+            if !state.is_checking_app {
+                state.is_checking_app = true;
+                effects.push(AppEffect::CheckAppVersion { is_asked: true });
+            }
+        }
+        Message::AppVersionChecked { is_asked, result } => {
+            state.app_version_checked(is_asked, result)
+        }
+        Message::DismissAppUpdate => {
+            state.app_updates.dismissed = state.new_app_version.map(|v| v.to_string());
+            effects.push(AppEffect::SaveAppUpdates(state.app_updates.clone()));
+        }
+        Message::ToggleAppUpdateChecks => {
+            state.app_updates.check = !state.app_updates.check;
+            effects.push(AppEffect::SaveAppUpdates(state.app_updates.clone()));
+        }
+        Message::CopyAppDetails => {
+            effects.push(AppEffect::CopyToClipboard(state.app_details()));
+            state.notify(ToastNotice::info("Copied the version and your system."));
+        }
         Message::AskRebuild(rebuild) => state.ask_rebuild(rebuild),
         Message::ModalTextChanged(text) => {
             if let Some(drawer) = &mut state.drawer {

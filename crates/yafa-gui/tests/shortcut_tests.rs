@@ -307,7 +307,9 @@ fn ctrl_tab_goes_through_the_tabs_of_what_is_in_front() {
     // The settings, whatever is behind them.
     let mut state = settings();
     tab(&mut state, CTRL);
+    tab(&mut state, CTRL);
     assert_eq!(state.settings_page, SettingsPage::Appearance);
+    tab(&mut state, back);
     tab(&mut state, back);
     assert_eq!(state.settings_page, SettingsPage::Shortcuts);
     assert_eq!(view(&state), Some(workspace().active_view));

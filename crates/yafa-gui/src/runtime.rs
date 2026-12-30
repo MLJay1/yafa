@@ -13,9 +13,9 @@ use iced::widget::{Id, operation};
 use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
-    AppConfig, AppIcon, Appearance, CacheDb, FormatPreference, InstallFamily, NerdFontVariant,
-    ProviderSyncState, StartView, ViewLayouts, WindowGeometry, YafaPaths, YafaState,
-    default_config_file, default_library_root, export_families_zip, open_library_state,
+    AppConfig, AppIcon, AppUpdates, Appearance, CacheDb, FormatPreference, InstallFamily,
+    NerdFontVariant, ProviderSyncState, StartView, ViewLayouts, WindowGeometry, YafaPaths,
+    YafaState, default_config_file, default_library_root, export_families_zip, open_library_state,
 };
 use yafa_os::{
     OsFontManager, PlatformFontManager, move_to_trash, open_web_url, reveal_in_file_manager,
@@ -23,12 +23,12 @@ use yafa_os::{
 };
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
 use yafa_sources::{
-    ALL_PROVIDERS, DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle,
+    ALL_PROVIDERS, AppVersion, DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle,
     FontLibraryProvider, FontProvider, FontSourceOffer, FontSquirrelProvider, FontshareProvider,
     FontsourceProvider, GoogleFontsProvider, HttpRequestHeaders, IndieFoundriesProvider,
     InstallRequest, InstalledVersion, NerdFontsProvider, PreviewCache, ReqwestHttpClient,
     UpdateStatus, check_for_updates, commit_provider_fetch_result, download_offer_bundle,
-    ingest_downloaded_bundle, load_merged_catalog, upstream_version,
+    ingest_downloaded_bundle, load_merged_catalog, newest_release, upstream_version,
 };
 
 use crate::dialogs::RENAME_INPUT_ID;
@@ -42,6 +42,7 @@ use crate::library::{
     save_changes, save_edits, save_family_details, save_update_checks, set_family_source,
     set_family_version, uninstall_families,
 };
+use crate::log_file;
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
 use crate::startup::{Curtain, with_handle};
@@ -96,6 +97,7 @@ pub struct YafaApp {
     appearance_save_seq: Arc<AtomicU64>,
     layouts_save_seq: Arc<AtomicU64>,
     start_view_save_seq: Arc<AtomicU64>,
+    app_updates_save_seq: Arc<AtomicU64>,
     system_scan_slot: RenderSlot,
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
@@ -141,6 +143,7 @@ impl YafaApp {
             state.window_geometry = window;
             state.remembered_window = window;
             state.appearance = cfg.appearance;
+            state.app_updates = cfg.app_updates;
             state.layouts = cfg.layouts;
             state.open_start_view(cfg.start_view);
             state.canvas_theme = CanvasTheme::matching(cfg.appearance.palette);
@@ -188,6 +191,7 @@ impl YafaApp {
             appearance_save_seq: Arc::new(AtomicU64::new(0)),
             layouts_save_seq: Arc::new(AtomicU64::new(0)),
             start_view_save_seq: Arc::new(AtomicU64::new(0)),
+            app_updates_save_seq: Arc::new(AtomicU64::new(0)),
             system_scan_slot: RenderSlot::default(),
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
@@ -325,6 +329,7 @@ impl YafaApp {
         };
         let previous_toast = self.state.toast.clone();
 
+        log_file::log(&message);
         self.state.now = unix_now_secs();
         let effects = apply_message(&mut self.state, message);
 
@@ -1285,6 +1290,16 @@ impl YafaApp {
                     Message::UpdateChecked { slug, result }
                 })
             }
+            AppEffect::CheckAppVersion { is_asked } => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let http = Arc::clone(&self.http);
+                Task::future(async move {
+                    let result = check_app_version(paths.cache_db, is_asked, &http).await;
+                    Message::AppVersionChecked { is_asked, result }
+                })
+            }
             AppEffect::CopyToClipboard(text) => iced::clipboard::write(text),
             AppEffect::ResolveCollisions { items, policy } => {
                 let Some(paths) = self.state.paths.clone() else {
@@ -1329,6 +1344,11 @@ impl YafaApp {
             }
             AppEffect::SaveStartView(view) => {
                 save_config_soon(&self.start_view_save_seq, move |cfg| cfg.start_view = view)
+            }
+            AppEffect::SaveAppUpdates(updates) => {
+                save_config_soon(&self.app_updates_save_seq, move |cfg| {
+                    cfg.app_updates = updates;
+                })
             }
             AppEffect::ShowIcon(icon) => match self.window {
                 Some(id) => show_icon(id, icon),
@@ -2131,6 +2151,46 @@ async fn check_all_fonts(
     Ok(snapshot)
 }
 
+/// The version found last is kept among the times of the catalogs, in place of the `etag`.
+const APP_VERSION_ID: &str = "yafa_release";
+
+/// Asks GitHub for the newest version of Yafa, unless that was done today and nobody `is_asked`.
+async fn check_app_version(
+    cache_db: PathBuf,
+    is_asked: bool,
+    http: &ReqwestHttpClient,
+) -> Result<AppVersion, String> {
+    let at = cache_db.clone();
+    let last = tokio::task::spawn_blocking(move || {
+        let db = CacheDb::open(&at).ok()?;
+        db.get_provider_sync_state(APP_VERSION_ID).ok()?
+    });
+    let last = last.await.ok().flatten();
+    let now = unix_now_secs();
+    if let Some(last) = last
+        && !is_asked
+        && (0..UPDATE_CHECK_INTERVAL_SECS).contains(&(now - last.last_synced_at))
+        && let Some(version) = last.etag.as_deref().and_then(AppVersion::parse)
+    {
+        return Ok(version);
+    }
+    let version = newest_release(env!("CARGO_PKG_REPOSITORY"), http)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = tokio::task::spawn_blocking(move || {
+        let found = ProviderSyncState {
+            provider: APP_VERSION_ID.to_string(),
+            etag: Some(version.to_string()),
+            last_modified: None,
+            last_synced_at: now,
+        };
+        let mut db = CacheDb::open(&cache_db).ok()?;
+        db.upsert_provider_sync_state(&found).ok()
+    })
+    .await;
+    Ok(version)
+}
+
 /// Everything one install needs, so it can run on its own.
 struct InstallTask {
     slug: String,
@@ -2357,6 +2417,7 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
         appearance: Appearance::default(),
         layouts: ViewLayouts::default(),
         start_view: StartView::default(),
+        app_updates: AppUpdates::default(),
     };
 
     let paths = resolve_paths(&cfg);
@@ -2398,6 +2459,7 @@ fn persist_library_root_if_changed(root: &Path) {
             appearance: Appearance::default(),
             layouts: ViewLayouts::default(),
             start_view: StartView::default(),
+            app_updates: AppUpdates::default(),
         },
     };
     let _ = cfg.save(&cfg_path);
