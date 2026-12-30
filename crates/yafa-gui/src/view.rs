@@ -258,7 +258,7 @@ fn view_workspace<'a>(
     }
 
     if let Some(action) = &state.confirm {
-        root_layers = root_layers.push(view_confirm_modal(action));
+        root_layers = root_layers.push(view_confirm_modal(action, state.is_cancel_chosen));
     }
 
     // Keep toasts above modals so notifications triggered inside Settings/Overview/Compare are
@@ -1092,7 +1092,7 @@ fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message>
             .push(
                 collection_button("✓", danger_red())
                     .on_press(delete)
-                    .style(danger_btn_style()),
+                    .style(danger_btn_style(false)),
             )
             .push(
                 collection_button("×", text_muted())

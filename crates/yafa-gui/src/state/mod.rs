@@ -223,6 +223,8 @@ pub struct AppState {
     pub snoozed_collisions: HashSet<PathBuf>,
     /// Something that needs a second click before it happens.
     pub confirm: Option<ConfirmAction>,
+    /// Whether Enter presses "Cancel" in that question, instead of the button that does it.
+    pub is_cancel_chosen: bool,
     /// Fonts pinned for side-by-side or Heading/Body comparison (up to [`MAX_COMPARE_FONTS`]).
     pub compare_items: Vec<CompareFontItem>,
     pub show_compare: bool,
@@ -369,6 +371,7 @@ impl AppState {
             checking_update: None,
             snoozed_collisions: HashSet::new(),
             confirm: None,
+            is_cancel_chosen: false,
             compare_items: Vec::new(),
             show_compare: false,
             compare_pairing_mode: false,

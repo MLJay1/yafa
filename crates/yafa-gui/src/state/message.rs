@@ -171,6 +171,9 @@ pub enum Message {
     AskDeactivateAll,
     CancelConfirm,
     AcceptConfirm,
+    /// Choose the other button of the question.
+    SwitchConfirmButton,
+    ToggleConfirmUninstall,
     FamiliesUninstalled(Result<(UninstallReport, Box<LibrarySnapshot>), String>),
     DragFileHovered(bool),
     FileDropped(PathBuf),
@@ -514,6 +517,7 @@ impl Message {
                 | Self::ToggleNerdFontExtra(_)
                 | Self::ToggleProvider(_)
                 | Self::ToggleConvertWoff2
+                | Self::ToggleConfirmUninstall
                 | Self::ToggleEditPreviews
                 | Self::SetPreviewAlignment(_)
                 | Self::ChoosePreviewColors(_)
@@ -548,6 +552,7 @@ impl Message {
                 | Self::TriggerUndo
                 | Self::UndoLast
                 | Self::AskDeactivateAll
+                | Self::AskUninstallFamily { .. }
         ) || match self {
             Self::Batch(action) => action.changes_library(),
             Self::MenuChosen(chosen) => chosen.changes_library(),

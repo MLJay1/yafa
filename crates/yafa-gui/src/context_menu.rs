@@ -164,7 +164,10 @@ impl AppState {
             entries.push(action("Reveal in Folder", Message::RevealInFolder(slug())));
             let (slug, name) = (slug(), card.name.clone());
             let uninstall = Message::AskUninstallFamily { slug, name };
-            entries.push(MenuEntry::Danger("Uninstall…".to_string(), uninstall));
+            entries.push(MenuEntry::Danger(
+                self.uninstall_label("Uninstall"),
+                uninstall,
+            ));
         } else if card.source_view == NavView::System
             && let Some(path) = &card.local_preview_path
         {
@@ -225,11 +228,19 @@ impl AppState {
             let export = format!("{}…", label("Export", installed));
             entries.push(action(export, BatchAction::Export));
             entries.push(MenuEntry::Danger(
-                format!("{}…", label("Uninstall", installed)),
+                self.uninstall_label(&label("Uninstall", installed)),
                 Message::Batch(BatchAction::Uninstall),
             ));
         }
         entries
+    }
+
+    /// Three dots mean that there is a question first.
+    fn uninstall_label(&self, label: &str) -> String {
+        match self.yafa_state.preferences.confirm_uninstall {
+            true => format!("{label}…"),
+            false => label.to_string(),
+        }
     }
 
     /// The collections, and whether all fonts of the menu are in them already. Those fonts are

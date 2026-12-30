@@ -291,7 +291,7 @@ fn another_format_is_offered_confirmed_and_retried() {
     // Nothing is downloaded before the user agrees.
     assert_eq!(
         apply_message(&mut state, Message::AskRebuild(TO_VARIABLE)),
-        []
+        [AppEffect::Unfocus]
     );
     assert!(matches!(
         &state.confirm,

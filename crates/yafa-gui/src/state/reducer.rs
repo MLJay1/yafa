@@ -12,7 +12,7 @@ use crate::activity::{Outcome, Work};
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
 use crate::library::Recovery;
-use crate::selection::{ConfirmAction, favorite_label};
+use crate::selection::favorite_label;
 
 /// Pure reducer: mutates `state` and returns side effects to execute asynchronously.
 ///
@@ -32,9 +32,15 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         return Vec::new();
     }
     let had_modal = state.has_modal_open();
+    let was_asking = state.confirm.is_some();
     let mut effects = reduce(state, message);
     state.follow_shortcuts();
-    if !had_modal && state.has_modal_open() {
+    let is_new_question = !was_asking && state.confirm.is_some();
+    if is_new_question {
+        state.is_cancel_chosen = false;
+    }
+    // Enter has to reach the question, not a text field in the overview behind it.
+    if is_new_question || !had_modal && state.has_modal_open() {
         effects.push(AppEffect::Unfocus);
     }
     if state.save_block_reason().is_some() {
@@ -344,13 +350,19 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
 
         // --- Uninstall, drag-and-drop, live watcher & collision dialog ---
         Message::AskUninstallFamily { slug, name } => {
-            state.confirm = Some(ConfirmAction::Uninstall(vec![(slug, name)]));
+            state.ask_to_uninstall(vec![(slug, name)], &mut effects);
         }
         Message::AskDeactivateAll => state.ask_deactivate_all(&mut effects),
         Message::CancelConfirm => {
             state.confirm = None;
         }
         Message::AcceptConfirm => state.accept_confirm(&mut effects),
+        Message::SwitchConfirmButton => state.is_cancel_chosen = !state.is_cancel_chosen,
+        Message::ToggleConfirmUninstall => {
+            let ask = &mut state.yafa_state.preferences.confirm_uninstall;
+            *ask = !*ask;
+            effects.push(AppEffect::SaveStateOnly);
+        }
         Message::FamiliesUninstalled(Ok((report, snapshot))) => {
             state.families_uninstalled(report, snapshot, &mut effects)
         }

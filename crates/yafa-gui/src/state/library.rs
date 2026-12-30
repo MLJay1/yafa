@@ -461,19 +461,34 @@ impl AppState {
         }
     }
 
+    /// Uninstalls fonts, given by slug and name. Asks before, unless the user has turned that off.
+    pub(crate) fn ask_to_uninstall(
+        &mut self,
+        families: Vec<(String, String)>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if self.yafa_state.preferences.confirm_uninstall {
+            self.confirm = Some(ConfirmAction::Uninstall(families));
+        } else {
+            self.uninstall(families, effects);
+        }
+    }
+
+    fn uninstall(&mut self, families: Vec<(String, String)>, effects: &mut Vec<AppEffect>) {
+        self.status_banner = Some(match &families[..] {
+            [(_, name)] => format!("Moving '{name}' to Recycle Bin…"),
+            _ => format!("Moving {} fonts to Recycle Bin…", families.len()),
+        });
+        let names: Vec<&str> = families.iter().map(|(_, name)| name.as_str()).collect();
+        let title = format!("Uninstalling {}", name_or_count(&names));
+        self.activity.start(Work::Uninstall, title);
+        let slugs = families.into_iter().map(|(slug, _)| slug).collect();
+        effects.push(AppEffect::UninstallFamilies(slugs));
+    }
+
     pub(super) fn accept_confirm(&mut self, effects: &mut Vec<AppEffect>) {
         match self.confirm.take() {
-            Some(ConfirmAction::Uninstall(families)) => {
-                self.status_banner = Some(match &families[..] {
-                    [(_, name)] => format!("Moving '{name}' to Recycle Bin…"),
-                    _ => format!("Moving {} fonts to Recycle Bin…", families.len()),
-                });
-                let names: Vec<&str> = families.iter().map(|(_, name)| name.as_str()).collect();
-                let title = format!("Uninstalling {}", name_or_count(&names));
-                self.activity.start(Work::Uninstall, title);
-                let slugs = families.into_iter().map(|(slug, _)| slug).collect();
-                effects.push(AppEffect::UninstallFamilies(slugs));
-            }
+            Some(ConfirmAction::Uninstall(families)) => self.uninstall(families, effects),
             Some(ConfirmAction::Deactivate(fonts)) => self.deactivate(&fonts, effects),
             Some(ConfirmAction::MoveToLibrary { fonts, .. }) => {
                 self.move_system_fonts(fonts, effects);

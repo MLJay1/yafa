@@ -228,7 +228,7 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
             .push(
                 action("Delete?", danger_red())
                     .on_press(Message::DeleteCollection(col_name.clone()))
-                    .style(danger_btn_style()),
+                    .style(danger_btn_style(false)),
             )
             .push(action("Cancel", text_muted()).on_press(Message::AskDeleteCollection(None)))
     } else {
@@ -468,7 +468,8 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
 }
 
 /// Asks before fonts are uninstalled or get other files, or before a lot of them are installed.
-pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
+/// Enter presses the filled button.
+pub fn view_confirm_modal(action: &ConfirmAction, is_cancel_chosen: bool) -> Element<'_, Message> {
     let names: Vec<&str> = match action {
         ConfirmAction::Uninstall(fonts) | ConfirmAction::Deactivate(fonts) => {
             fonts.iter().map(|(_, name)| name.as_str()).collect()
@@ -602,9 +603,11 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             text(button_label)
                 .font(label_font(false))
                 .size(12)
-                .color(match action {
-                    ConfirmAction::Uninstall(_) => danger_red(),
-                    _ => on_accent(),
+                .color(match (action, is_cancel_chosen) {
+                    (ConfirmAction::Uninstall(_), true) => danger_red(),
+                    (ConfirmAction::Uninstall(_), false) => bg_base(),
+                    (_, true) => text_primary(),
+                    (_, false) => on_accent(),
                 })
                 .wrapping(Wrapping::None),
         )
@@ -613,30 +616,37 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
     .height(Length::Fixed(34.0))
     .padding([0, 16])
     .on_press(Message::AcceptConfirm);
+    let accept = match action {
+        ConfirmAction::Uninstall(_) => accept.style(danger_btn_style(!is_cancel_chosen)),
+        _ if is_cancel_chosen => accept.style(ghost_btn_style(false)),
+        _ => accept.style(accent_btn_style()),
+    };
+    let cancel = button(
+        container(
+            text("Cancel")
+                .font(label_font(false))
+                .size(12)
+                .color(if is_cancel_chosen {
+                    on_accent()
+                } else {
+                    text_primary()
+                })
+                .wrapping(Wrapping::None),
+        )
+        .center_y(Length::Fill),
+    )
+    .height(Length::Fixed(34.0))
+    .padding([0, 16])
+    .on_press(Message::CancelConfirm);
+    let cancel = if is_cancel_chosen {
+        cancel.style(accent_btn_style())
+    } else {
+        cancel.style(ghost_btn_style(false))
+    };
     body = body.push(text(detail).size(13).color(text_muted())).push(
-        row![
-            space::horizontal(),
-            button(
-                container(
-                    text("Cancel")
-                        .font(label_font(false))
-                        .size(12)
-                        .color(text_primary())
-                        .wrapping(Wrapping::None)
-                )
-                .center_y(Length::Fill)
-            )
-            .height(Length::Fixed(34.0))
-            .padding([0, 16])
-            .on_press(Message::CancelConfirm)
-            .style(ghost_btn_style(false)),
-            match action {
-                ConfirmAction::Uninstall(_) => accept.style(danger_btn_style()),
-                _ => accept.style(accent_btn_style()),
-            },
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
+        row![space::horizontal(), cancel, accept]
+            .spacing(10)
+            .align_y(Alignment::Center),
     );
 
     let card = opaque(

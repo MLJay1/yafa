@@ -212,6 +212,21 @@ fn view_installing_page(state: &AppState) -> Element<'_, Message> {
             "Automatically activate newly installed fonts in the OS so they appear in design apps right away.",
         ),
         setting_box(
+            "Ask before uninstalling",
+            tip(
+                on_off(
+                    preferences.confirm_uninstall,
+                    Message::ToggleConfirmUninstall
+                ),
+                if preferences.confirm_uninstall {
+                    "Turn off to uninstall fonts right away"
+                } else {
+                    "Turn on to be asked first"
+                }
+            ),
+            "Uninstalled fonts go to the Recycle Bin either way.",
+        ),
+        setting_box(
             "Preferred download format",
             row![
                 format_btn(

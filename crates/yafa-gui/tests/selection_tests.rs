@@ -351,6 +351,45 @@ fn uninstalling_and_large_installs_have_to_be_confirmed() {
 }
 
 #[test]
+fn enter_presses_the_chosen_button_and_the_question_can_be_turned_off() {
+    let mut state = workspace();
+    press(&mut state, "a", NONE);
+    let key = |state: &mut AppState, named| {
+        let key = Key::Named(named);
+        let press = KeyPress {
+            modified_key: key.clone(),
+            key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            modifiers: NONE,
+        };
+        apply_message(state, Message::KeyPressed(press))
+    };
+    let uninstalls_a = |effects: &[AppEffect]| {
+        effects.contains(&AppEffect::UninstallFamilies(vec!["a".to_string()]))
+    };
+    // Enter after going to "Cancel" keeps the font. The next question starts anew.
+    apply_message(&mut state, Message::DeletePressed);
+    key(&mut state, Named::ArrowLeft);
+    assert!(key(&mut state, Named::Enter).is_empty());
+    assert_eq!(state.confirm, None);
+
+    // Also over the overview, whose text fields must not keep the keyboard.
+    let id = id_of(&state, "a");
+    apply_message(&mut state, Message::OpenDrawer(id));
+    let ask = Message::AskUninstallFamily {
+        slug: "a".into(),
+        name: "A".into(),
+    };
+    let effects = apply_message(&mut state, ask.clone());
+    assert_eq!(effects, [AppEffect::Unfocus]);
+    assert!(uninstalls_a(&key(&mut state, Named::Enter)));
+
+    apply_message(&mut state, Message::ToggleConfirmUninstall);
+    assert!(uninstalls_a(&apply_message(&mut state, ask)));
+    assert_eq!(state.confirm, None);
+}
+
+#[test]
 fn nothing_can_be_changed_while_the_library_is_on_hold() {
     let mut state = workspace();
     apply_message(&mut state, Message::SelectAllCards);

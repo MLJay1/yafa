@@ -420,7 +420,7 @@ impl AppState {
                     .map(|card| (card.slug.clone(), card.name.clone()))
                     .collect();
                 if !families.is_empty() {
-                    self.confirm = Some(ConfirmAction::Uninstall(families));
+                    self.ask_to_uninstall(families, &mut effects);
                 }
             }
             BatchAction::MoveToLibrary => {
@@ -614,7 +614,7 @@ pub(crate) fn view_selection_bar(state: &AppState) -> Option<Element<'_, Message
                     BAR_BUTTON_HEIGHT,
                 )
                 .on_press(Message::Batch(BatchAction::Uninstall))
-                .style(danger_btn_style()),
+                .style(danger_btn_style(false)),
                 "Move their files to the Recycle Bin",
                 state.shortcut(ShortcutAction::Uninstall),
                 Side::Below,

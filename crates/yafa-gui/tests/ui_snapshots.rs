@@ -1235,6 +1235,8 @@ async fn snapshots_of_problems() {
         name: "Open Sans".into(),
     });
     lab.capture("20_uninstall_confirm.png");
+    lab.send(Message::SwitchConfirmButton);
+    lab.capture("169_uninstall_cancel_chosen.png");
 }
 
 #[tokio::test]

@@ -421,6 +421,8 @@ pub struct UserPreferences {
     /// Asks the online sources of installed fonts for new versions once a day.
     #[serde(default = "default_true")]
     pub check_font_updates: bool,
+    #[serde(default = "default_true")]
+    pub confirm_uninstall: bool,
     #[serde(default)]
     pub convert_woff2_on_import: bool,
     /// A click on a preview lets the user type in it. Otherwise it selects the font.
@@ -531,6 +533,7 @@ impl Default for UserPreferences {
             commercial_safe_only: true,
             activate_on_install: true,
             check_font_updates: true,
+            confirm_uninstall: true,
             convert_woff2_on_import: false,
             edit_previews: true,
             preview_alignment: PreviewAlignment::default(),
@@ -686,6 +689,7 @@ impl YafaState {
             commercial_safe_only,
             activate_on_install,
             check_font_updates,
+            confirm_uninstall,
             convert_woff2_on_import,
             edit_previews,
             preview_alignment,
@@ -717,6 +721,11 @@ impl YafaState {
             &mut to.check_font_updates,
             &from.check_font_updates,
             check_font_updates,
+        );
+        merge_value(
+            &mut to.confirm_uninstall,
+            &from.confirm_uninstall,
+            confirm_uninstall,
         );
         merge_value(
             &mut to.convert_woff2_on_import,

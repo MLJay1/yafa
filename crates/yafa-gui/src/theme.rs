@@ -951,16 +951,18 @@ pub fn minimal_editor_style(theme: &Theme, status: text_editor::Status) -> text_
     }
 }
 
-pub fn danger_btn_style() -> impl Fn(&Theme, button::Status) -> button::Style {
-    |_, status| button::Style {
+/// For something that removes fonts. The button that Enter presses is filled.
+pub fn danger_btn_style(is_chosen: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
         background: Some(Background::Color(
-            if matches!(status, button::Status::Hovered) {
-                danger_red().scale_alpha(0.22)
-            } else {
-                danger_red().scale_alpha(0.10)
+            match (is_chosen, status == button::Status::Hovered) {
+                (true, false) => danger_red(),
+                (true, true) => mix(danger_red(), bg_base(), 0.12),
+                (false, true) => danger_red().scale_alpha(0.22),
+                (false, false) => danger_red().scale_alpha(0.10),
             },
         )),
-        text_color: danger_red(),
+        text_color: if is_chosen { bg_base() } else { danger_red() },
         border: control_border(danger_red()),
         ..Default::default()
     }

@@ -440,6 +440,20 @@ impl AppState {
         if is_escape {
             return Some(Message::EscapePressed);
         }
+        if self.confirm.is_some() {
+            match press.key {
+                Key::Named(Named::Enter) if press.modifiers.is_empty() => {
+                    return Some(match self.is_cancel_chosen {
+                        true => Message::CancelConfirm,
+                        false => Message::AcceptConfirm,
+                    });
+                }
+                Key::Named(Named::Tab | Named::ArrowLeft | Named::ArrowRight) => {
+                    return Some(Message::SwitchConfirmButton);
+                }
+                _ => {}
+            }
+        }
         let step = match press.key {
             Key::Named(Named::ArrowLeft) => Some((-1, 0)),
             Key::Named(Named::ArrowRight) => Some((1, 0)),
