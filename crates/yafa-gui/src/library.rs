@@ -10,7 +10,7 @@ use yafa_core::{
     ActiveSelection, CacheDb, CollisionPolicy, Discard, FamilyCollision, FamilyDetails,
     FamilyManifest, FontBuild, FontStyle, FontUpdate, FormatPreference, IndexedFontFile,
     IngestOptions, IngestReport, InstallFamily, LibraryIssue, LibraryProblem, LicenseKind,
-    ReconcileOptions, ReconcileReport, YafaPaths, YafaState, ingest_and_settle_source,
+    ReconcileOptions, ReconcileReport, YafaPaths, YafaState, decode_text, ingest_and_settle_source,
     ingest_with_options, latest_state_backup, library_copy_of, open_library_state, parse_font_file,
     reconcile_library, record_state_backup, replace_library_state,
 };
@@ -488,7 +488,7 @@ fn details_in_files(folder: &Path, manifest: &FamilyManifest) -> FamilyDetails {
     if let Some(name) = license.and_then(Path::file_name)
         && let Ok(text) = fs::read(folder.join(name))
     {
-        found.license = LicenseKind::infer_from_text(&String::from_utf8_lossy(&text));
+        found.license = LicenseKind::infer_from_text(&decode_text(&text));
     }
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     let mut files: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();

@@ -207,6 +207,12 @@ pub struct AppState {
     pub(crate) has_checked_updates: bool,
     /// Whether to look for new versions of Yafa, and what the user knows already.
     pub app_updates: AppUpdates,
+    /// Whether to offer the import of fonts that land in the downloads folder.
+    pub watch_downloads: bool,
+    /// Downloaded files with fonts that the user hasn't decided about.
+    pub downloads: Vec<PathBuf>,
+    /// Archives that Yafa has made itself. They aren't downloads.
+    pub(crate) own_exports: HashSet<PathBuf>,
     /// A version that is newer than this one.
     pub new_app_version: Option<AppVersion>,
     /// The user has asked for a new version of Yafa.
@@ -355,6 +361,9 @@ impl AppState {
             updates_dismissed: false,
             has_checked_updates: false,
             app_updates: AppUpdates::default(),
+            watch_downloads: false,
+            downloads: Vec::new(),
+            own_exports: HashSet::new(),
             new_app_version: None,
             is_checking_app: false,
             checking_update: None,

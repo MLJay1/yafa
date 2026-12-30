@@ -265,9 +265,17 @@ pub(crate) fn view_overview_modal<'a>(
     .align_y(Alignment::Center);
     if drawer.license_text.is_some() {
         copy_actions = copy_actions.push(copy_btn(
-            "License",
+            if drawer.is_license_readme {
+                "Readme"
+            } else {
+                "License"
+            },
             CopyKind::License,
-            "Copy the whole license text",
+            if drawer.is_license_readme {
+                "Copy the whole readme"
+            } else {
+                "Copy the whole license text"
+            },
         ));
     } else if attribution(drawer, known_license(drawer.license)).is_some() {
         copy_actions = copy_actions.push(copy_btn(
@@ -1039,9 +1047,14 @@ pub(crate) fn view_overview_modal<'a>(
         .push(row![left_meta, right_meta].spacing(28));
 
     if let Some(lic) = &drawer.license_text {
+        let title = if drawer.is_license_readme {
+            "Readme"
+        } else {
+            "License file"
+        };
         body = body.push(section_divider()).push(
             column![
-                caption("License file", 11.0),
+                caption(title, 11.0),
                 container(text(lic).size(11).color(text_muted()))
                     .padding(14)
                     .width(Length::Fill)

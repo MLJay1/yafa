@@ -188,6 +188,7 @@ fn view_workspace<'a>(
         .push(view_library_issues(state))
         .push(view_provider_failures(state))
         .push(view_app_update(state))
+        .push(view_downloads(state))
         .push(view_font_updates(state))
         .width(Length::Fill);
 
@@ -563,6 +564,35 @@ fn view_app_update(state: &AppState) -> Option<Element<'_, Message>> {
                 "Open the page of this version in your browser",
             ),
             small_btn("Dismiss", Message::DismissAppUpdate, false),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        hairline(),
+    ))
+}
+
+/// Offers to import fonts that the user has downloaded with a browser.
+fn view_downloads(state: &AppState) -> Option<Element<'_, Message>> {
+    let title = match &state.downloads[..] {
+        [] => return None,
+        [file] => format!(
+            "You have downloaded {}",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        files => format!("You have downloaded {} files with fonts", files.len()),
+    };
+    Some(notice_panel(
+        row![
+            column![
+                text(title).size(12).color(text_primary()),
+                text("Import into My Library? The originals stay in your downloads folder.")
+                    .size(12)
+                    .color(text_muted()),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            small_btn("Import", Message::ImportDownloads, true),
+            small_btn("Dismiss", Message::DismissDownloads, false),
         ]
         .spacing(8)
         .align_y(Alignment::Center),

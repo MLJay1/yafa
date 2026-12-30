@@ -206,6 +206,45 @@ struct CandidateLicense {
     filename: String,
     bytes: Vec<u8>,
     license_kind: LicenseKind,
+    /// See [`is_readme_filename`].
+    is_readme: bool,
+}
+
+impl CandidateLicense {
+    /// Whether a font lies in the same folder or below. Some downloads have a folder just for the
+    /// license, which then stands for the one it is in.
+    fn is_near(&self, font: &CandidateFont) -> bool {
+        const OWN_FOLDERS: [&str; 7] = [
+            "license",
+            "licenses",
+            "licence",
+            "licences",
+            "doc",
+            "docs",
+            "documentation",
+        ];
+        let place = self.display_path.replace('\\', "/");
+        let mut folders: Vec<&str> = place.split('/').collect();
+        folders.pop();
+        if folders
+            .last()
+            .is_some_and(|name| OWN_FOLDERS.contains(&name.to_ascii_lowercase().as_str()))
+        {
+            folders.pop();
+        }
+        let font = font.display_path.replace('\\', "/");
+        let font: Vec<&str> = font.split('/').collect();
+        font.len() > folders.len() && font.starts_with(&folders)
+    }
+
+    /// Whether all fonts near it have names that start with the same word. In a folder with fonts
+    /// from everywhere, nobody knows which one a readme is about.
+    fn is_about_one_font(&self, fonts: &[CandidateFont]) -> bool {
+        let near = fonts.iter().filter(|font| self.is_near(font));
+        let mut names = near.map(|font| font.dedupe_key.family_slug.split('-').next());
+        let first = names.next();
+        names.all(|name| Some(name) == first)
+    }
 }
 
 /// Files everything from one download as a single library family.
@@ -324,7 +363,7 @@ pub fn ingest_with_options(
 
     let Collected {
         mut fonts,
-        licenses,
+        mut licenses,
         files,
     } = found;
     let hash_by_path: HashMap<String, String> = fonts
@@ -358,6 +397,13 @@ pub fn ingest_with_options(
         keep_preferred_builds(&mut deduped_fonts, preference);
     }
 
+    // What comes from a catalog has a license from there. Its readme is about other things.
+    licenses.retain(|text| !text.is_readme || options.family.is_none());
+    let is_one_download = options.family.is_some() || source.is_file();
+    if !is_one_download {
+        licenses.retain(|text| !text.is_readme || text.is_about_one_font(&deduped_fonts));
+    }
+
     // 3. Group surviving candidates by family.
     let mut by_family: BTreeMap<String, Vec<CandidateFont>> = BTreeMap::new();
     for candidate in deduped_fonts {
@@ -368,9 +414,6 @@ pub fn ingest_with_options(
         by_family.entry(slug).or_default().push(candidate);
     }
 
-    // Choose primary license file (if archive/directory contained one).
-    let best_license = select_best_license(&licenses);
-
     // 4. File each family cleanly into `library/<family-slug>/`.
     let mut zip_cache: Option<(PathBuf, ZipArchive<File>)> = None;
     for (slug, candidates) in by_family {
@@ -378,6 +421,7 @@ pub fn ingest_with_options(
         let (mut family_hashes, existing_by_name) = collect_existing_dir_hashes(&family_dir);
         let mut family_installed_any = false;
         let first_meta = candidates[0].metadata.clone();
+        let best_license = select_best_license(&licenses, &candidates, is_one_download);
 
         // Filter out exact duplicates before checking collisions or writing files.
         let mut pending = Vec::with_capacity(candidates.len());
@@ -657,10 +701,81 @@ pub fn is_license_filename(filename: &str) -> bool {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
     // Fontshare ships its terms as `FFL.txt`, many foundries as `EULA.txt`.
     let names_license = lower.contains("license")
+        || lower.contains("licence")
         || stem
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| matches!(word, "ffl" | "eula"));
     names_license && matches!(ext, "" | "txt" | "md")
+}
+
+/// Whether a file is likely to say what the font may be used for, without being a license. Fonts
+/// from hobby designers often have nothing else.
+pub fn is_readme_filename(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    let (stem, ext) = lower.rsplit_once('.').unwrap_or((&lower, ""));
+    if !matches!(ext, "" | "txt" | "md") || is_license_filename(filename) {
+        return false;
+    }
+    let words = || stem.split(|c: char| !c.is_ascii_alphanumeric());
+    let joined: String = words().collect();
+    ["readme", "lisezmoi", "liesmich", "leeme"]
+        .iter()
+        .any(|name| joined.contains(name))
+        || words().any(|word| {
+            matches!(
+                word,
+                "info" | "information" | "terms" | "copyright" | "permission" | "permissions"
+            )
+        })
+}
+
+/// The text of a file from anywhere. Many readmes are older than UTF-8.
+pub fn decode_text(bytes: &[u8]) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks().0.iter().map(|pair| unit(*pair)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => {
+            let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+            match std::str::from_utf8(bytes) {
+                Ok(text) => text.to_string(),
+                // Windows-1252, of which only the quotes and dashes matter here.
+                Err(_) => bytes
+                    .iter()
+                    .map(|byte| match byte {
+                        0x91 | 0x92 => '\'',
+                        0x93 | 0x94 => '"',
+                        0x96 | 0x97 => '-',
+                        byte => char::from(*byte),
+                    })
+                    .collect(),
+            }
+        }
+    }
+}
+
+/// Whether a downloaded file can be imported: a font, or an archive with fonts. Fails if the file
+/// can't be opened right now.
+pub fn has_fonts(path: &Path) -> Result<bool> {
+    let is_font = |name: &Path| FontFormat::is_supported_font_extension(&path_extension(name));
+    if path_extension(path) == "zip" {
+        let file = File::open(path).map_err(|e| YafaError::io(path, e))?;
+        return Ok(ZipArchive::new(file).is_ok_and(|archive| {
+            archive.len() <= MAX_ZIP_ENTRIES
+                && archive
+                    .file_names()
+                    .filter_map(|name| name.ok())
+                    .any(|name| is_font(Path::new(&*name)) && !is_junk_path(Path::new(&*name)))
+        }));
+    }
+    if !is_font(path) {
+        return Ok(false);
+    }
+    let bytes = fs::read(path).map_err(|e| YafaError::io(path, e))?;
+    Ok(parse_font_bytes(&bytes).is_ok())
 }
 
 /// Computes the lowercase hex SHA-256 digest of `bytes`.
@@ -741,7 +856,9 @@ fn collect_from_zip(
         }
 
         let is_font = FontFormat::is_supported_font_extension(&ext);
-        let is_license = !is_font && !is_woff2_convert && is_license_filename(&filename);
+        let is_license = !is_font
+            && !is_woff2_convert
+            && (is_license_filename(&filename) || is_readme_filename(&filename));
         if !is_font && !is_woff2_convert && !is_license {
             continue;
         }
@@ -855,7 +972,9 @@ fn collect_from_dir(
             continue;
         }
         let is_font = FontFormat::is_supported_font_extension(&ext);
-        let is_license = !is_font && !is_woff2_convert && is_license_filename(&filename);
+        let is_license = !is_font
+            && !is_woff2_convert
+            && (is_license_filename(&filename) || is_readme_filename(&filename));
         if !is_font && !is_woff2_convert && !is_license {
             continue;
         }
@@ -915,8 +1034,9 @@ fn add_license_candidate(
     bytes: Vec<u8>,
     licenses: &mut Vec<CandidateLicense>,
 ) {
-    let license_kind = LicenseKind::infer_from_text(&String::from_utf8_lossy(&bytes));
+    let license_kind = LicenseKind::infer_from_text(&decode_text(&bytes));
     licenses.push(CandidateLicense {
+        is_readme: !is_license_filename(&filename),
         display_path,
         filename: portable_file_name(&filename),
         bytes,
@@ -1126,14 +1246,28 @@ fn keep_preferred_builds(fonts: &mut Vec<CandidateFont>, preference: FormatPrefe
     });
 }
 
-fn select_best_license(licenses: &[CandidateLicense]) -> Option<&CandidateLicense> {
-    if licenses.is_empty() {
-        return None;
-    }
-    licenses
+/// The text that says most about the license of `fonts`. In a single download it can be anywhere,
+/// otherwise it has to be near the fonts.
+fn select_best_license<'a>(
+    licenses: &'a [CandidateLicense],
+    fonts: &[CandidateFont],
+    is_one_download: bool,
+) -> Option<&'a CandidateLicense> {
+    let (near, far): (Vec<_>, Vec<_>) = licenses
         .iter()
-        .find(|l| l.license_kind != LicenseKind::Unknown)
-        .or_else(|| licenses.first())
+        .partition(|text| fonts.iter().any(|font| text.is_near(font)));
+    let far = far.into_iter().filter(|_| is_one_download);
+    let texts: Vec<&CandidateLicense> = near.into_iter().chain(far).collect();
+    let find = |is_right: &dyn Fn(&CandidateLicense) -> bool| {
+        texts.iter().copied().find(|text| is_right(text))
+    };
+    let is_known = |text: &CandidateLicense| text.license_kind != LicenseKind::Unknown;
+    find(&|text| !text.is_readme && is_known(text))
+        // If several readmes disagree, the strictest one counts.
+        .or_else(|| find(&|text| text.license_kind == LicenseKind::PersonalOnly))
+        .or_else(|| find(&is_known))
+        .or_else(|| find(&|text| !text.is_readme))
+        .or_else(|| texts.first().copied())
 }
 
 fn collect_existing_dir_hashes(family_dir: &Path) -> (HashSet<String>, HashMap<String, String>) {

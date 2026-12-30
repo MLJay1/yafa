@@ -3,6 +3,7 @@
 
 use yafa_core::{Appearance, ViewLayouts};
 
+use super::overview::has_only_readme;
 use super::{
     AppEffect, AppState, CHECKING_LIBRARY, GLYPHS_PER_PAGE, LoadStatus, Message, Screen,
     ToastNotice, code_point,
@@ -544,6 +545,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                 && drawer.is_installed
             {
                 drawer.license_text = text;
+                drawer.is_license_readme = has_only_readme(&state.local_families, &slug);
             }
         }
         // What is known from before is still the best there is.
@@ -709,6 +711,17 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.app_updates.check = !state.app_updates.check;
             effects.push(AppEffect::SaveAppUpdates(state.app_updates.clone()));
         }
+        Message::ToggleWatchDownloads => {
+            state.watch_downloads = !state.watch_downloads;
+            state.downloads.clear();
+            effects.push(AppEffect::SaveWatchDownloads(state.watch_downloads));
+        }
+        Message::FontsDownloaded(files) => state.fonts_downloaded(files),
+        Message::ImportDownloads => {
+            let files = std::mem::take(&mut state.downloads);
+            state.import_paths_picked(files, &mut effects);
+        }
+        Message::DismissDownloads => state.downloads.clear(),
         Message::CopyAppDetails => {
             effects.push(AppEffect::CopyToClipboard(state.app_details()));
             state.notify(ToastNotice::info("Copied the version and your system."));

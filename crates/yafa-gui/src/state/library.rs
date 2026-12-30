@@ -580,6 +580,18 @@ impl AppState {
         }
     }
 
+    pub(super) fn fonts_downloaded(&mut self, files: Vec<PathBuf>) {
+        // The last look may have been before the user has turned it off.
+        if !self.watch_downloads {
+            return;
+        }
+        for file in files {
+            if !self.own_exports.contains(&file) && !self.downloads.contains(&file) {
+                self.downloads.push(file);
+            }
+        }
+    }
+
     pub(super) fn system_font_copied(
         &mut self,
         slug: &str,
@@ -1080,6 +1092,8 @@ impl AppState {
         path: PathBuf,
         result: Result<ExportReport, String>,
     ) {
+        self.downloads.retain(|file| *file != path);
+        self.own_exports.insert(path.clone());
         match result {
             Ok(report) => {
                 let file_name = path

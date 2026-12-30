@@ -818,6 +818,8 @@ pub struct DrawerState {
     pub has_chosen_source: bool,
     pub offers: Vec<FontSourceOffer>,
     pub license_text: Option<String>,
+    /// The text is a readme, because the font came without a license.
+    pub is_license_readme: bool,
     pub custom_tag_input: String,
     pub inspection: Option<FontInspection>,
     pub feature_overrides: BTreeMap<String, bool>,

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use directories::BaseDirs;
+use directories::{BaseDirs, UserDirs};
 
 use crate::config::AppConfig;
 use crate::error::{Result, YafaError};
@@ -29,6 +29,13 @@ pub fn default_library_root() -> Result<PathBuf> {
     let base = BaseDirs::new()
         .ok_or_else(|| YafaError::Config("could not determine user home directory".into()))?;
     Ok(base.home_dir().join("YafaFonts"))
+}
+
+/// Returns where browsers put their downloads, unless they were told otherwise.
+pub fn downloads_folder() -> Option<PathBuf> {
+    let dirs = UserDirs::new()?;
+    let known = dirs.download_dir().map(Path::to_path_buf);
+    Some(known.unwrap_or_else(|| dirs.home_dir().join("Downloads")))
 }
 
 /// Resolved filesystem layout for a `yafa` library and its disposable cache.

@@ -12,7 +12,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::config::{FamilyManifest, YafaState};
 use crate::error::{Result, YafaError};
-use crate::ingest::{is_junk_path, is_license_filename};
+use crate::ingest::{is_junk_path, is_license_filename, is_readme_filename};
 use crate::model::{FontFormat, slugify_family};
 use crate::paths::YafaPaths;
 
@@ -198,7 +198,7 @@ fn collect_family_export_files(family_dir: &Path) -> Result<Vec<(String, PathBuf
         if is_font {
             has_font = true;
             entries.push((filename, path));
-        } else if is_license_filename(&filename) {
+        } else if is_license_filename(&filename) || is_readme_filename(&filename) {
             entries.push((filename, path));
         }
     }

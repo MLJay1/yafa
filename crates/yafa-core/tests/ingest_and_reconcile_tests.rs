@@ -801,3 +801,103 @@ fn edited_details_and_notes_survive_further_styles() {
     assert_eq!(family.notes.as_deref(), Some("For the posters."));
     assert_eq!(FamilyManifest::load(&file).unwrap(), manifest);
 }
+
+/// Imports `files` and returns the licenses by family, with the file they are from.
+fn licenses_after_import(
+    files: &[(&str, &[u8])],
+    is_archive: bool,
+) -> Vec<(String, LicenseKind, Option<String>)> {
+    let tmp = TempDir::new().unwrap();
+    let paths = test_paths(&tmp);
+    paths.ensure_dirs().unwrap();
+    let source = tmp
+        .path()
+        .join(if is_archive { "fonts.zip" } else { "fonts" });
+    if is_archive {
+        common::write_settled(&source, &build_zip(files));
+    } else {
+        for (name, bytes) in files {
+            common::write_settled(&source.join(name), bytes);
+        }
+    }
+    let mut known = Default::default();
+    ingest_and_settle_source(
+        &source,
+        &paths,
+        &mut known,
+        &IngestOptions::default(),
+        false,
+    )
+    .unwrap();
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&paths.library).unwrap() {
+        let slug = entry.unwrap().file_name().into_string().unwrap();
+        let manifest = FamilyManifest::load(&paths.family_manifest(&slug)).unwrap();
+        if let Some(file) = &manifest.license_text_file {
+            assert!(paths.family_dir(&slug).join(file).exists());
+        }
+        found.push((slug, manifest.license, manifest.license_text_file));
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+#[test]
+fn a_readme_says_what_a_font_may_be_used_for() {
+    let font = build_test_font(&TestFontSpec::default().with_family("Hobby Script"));
+    let license_of = |readme: &[u8]| {
+        let files = [("Hobby.ttf", &font[..]), ("Read Me!.txt", readme)];
+        let (_, license, file) = licenses_after_import(&files, true).remove(0);
+        assert_eq!(file.as_deref(), Some("Read Me!.txt"));
+        license
+    };
+    let personal = b"Free for personal use only. Contact me for a commercial license.";
+    assert_eq!(license_of(personal), LicenseKind::PersonalOnly);
+    // Nobody knows, so it has to be found under unknown licenses.
+    assert_eq!(
+        license_of(b"Thanks for the download!"),
+        LicenseKind::Unknown
+    );
+    // With the apostrophe of Windows-1252, which isn't valid UTF-8.
+    let old = b"You can\x92t use it: this font is not for commercial use.";
+    assert_eq!(license_of(old), LicenseKind::PersonalOnly);
+
+    // A real license counts more.
+    let files = [
+        ("Hobby.ttf", &font[..]),
+        ("readme.txt", personal),
+        ("OFL-License.txt", b"SIL Open Font License, Version 1.1"),
+    ];
+    let (_, license, file) = licenses_after_import(&files, true).remove(0);
+    assert_eq!(license, LicenseKind::Ofl);
+    assert_eq!(file.as_deref(), Some("OFL-License.txt"));
+}
+
+#[test]
+fn texts_in_a_mixed_folder_do_not_license_other_fonts() {
+    let font = |name: &str| build_test_font(&TestFontSpec::default().with_family(name));
+    let (open, other, loose) = (font("Open Sans"), font("Other Serif"), font("Loose Mono"));
+    let files: [(&str, &[u8]); 5] = [
+        ("open/Open.ttf", &open),
+        (
+            "open/license/OFL-License.txt",
+            b"SIL Open Font License, Version 1.1",
+        ),
+        ("Other.ttf", &other),
+        ("Loose.ttf", &loose),
+        ("readme.txt", b"This font is free for commercial use."),
+    ];
+    let found = licenses_after_import(&files, false);
+    let licenses: Vec<_> = found
+        .iter()
+        .map(|(slug, kind, _)| (&slug[..], *kind))
+        .collect();
+    assert_eq!(
+        licenses,
+        [
+            ("loose-mono", LicenseKind::Unknown),
+            ("open-sans", LicenseKind::Ofl),
+            ("other-serif", LicenseKind::Unknown),
+        ]
+    );
+}

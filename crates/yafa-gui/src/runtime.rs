@@ -15,7 +15,8 @@ use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
     AppConfig, AppIcon, AppUpdates, Appearance, CacheDb, FormatPreference, InstallFamily,
     NerdFontVariant, ProviderSyncState, StartView, ViewLayouts, WindowGeometry, YafaPaths,
-    YafaState, default_config_file, default_library_root, export_families_zip, open_library_state,
+    YafaState, decode_text, default_config_file, default_library_root, downloads_folder,
+    export_families_zip, open_library_state,
 };
 use yafa_os::{
     OsFontManager, PlatformFontManager, move_to_trash, open_web_url, reveal_in_file_manager,
@@ -33,6 +34,7 @@ use yafa_sources::{
 
 use crate::dialogs::RENAME_INPUT_ID;
 use crate::doubles::find_doubles;
+use crate::downloads::Downloads;
 use crate::edits::StateEdit;
 use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
@@ -70,6 +72,9 @@ const WATCH_INTERVAL: Duration = Duration::from_millis(900);
 /// How often the system is checked for new fonts, which takes about a millisecond.
 const SYSTEM_WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How often the downloads folder is checked for new fonts.
+const DOWNLOADS_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Files dropped together arrive one by one, but within this time.
 const DROP_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -99,6 +104,7 @@ pub struct YafaApp {
     layouts_save_seq: Arc<AtomicU64>,
     start_view_save_seq: Arc<AtomicU64>,
     app_updates_save_seq: Arc<AtomicU64>,
+    watch_downloads_save_seq: Arc<AtomicU64>,
     system_scan_slot: RenderSlot,
     doubles_slot: RenderSlot,
     card_preview_slot: RenderSlot,
@@ -146,6 +152,7 @@ impl YafaApp {
             state.remembered_window = window;
             state.appearance = cfg.appearance;
             state.app_updates = cfg.app_updates;
+            state.watch_downloads = cfg.watch_downloads;
             state.layouts = cfg.layouts;
             state.open_start_view(cfg.start_view);
             state.canvas_theme = CanvasTheme::matching(cfg.appearance.palette);
@@ -194,6 +201,7 @@ impl YafaApp {
             layouts_save_seq: Arc::new(AtomicU64::new(0)),
             start_view_save_seq: Arc::new(AtomicU64::new(0)),
             app_updates_save_seq: Arc::new(AtomicU64::new(0)),
+            watch_downloads_save_seq: Arc::new(AtomicU64::new(0)),
             system_scan_slot: RenderSlot::default(),
             doubles_slot: RenderSlot::default(),
             card_preview_slot: RenderSlot::default(),
@@ -294,6 +302,9 @@ impl YafaApp {
         {
             let watch = SystemFontsWatch(Arc::clone(&self.library));
             subscriptions.push(Subscription::run_with(watch, SystemFontsWatch::changes));
+        }
+        if self.state.screen == Screen::Workspace && self.state.watch_downloads {
+            subscriptions.push(Subscription::run(new_downloads));
         }
         Subscription::batch(subscriptions)
     }
@@ -922,7 +933,8 @@ impl YafaApp {
                 )
             }
             AppEffect::ReadLicense { slug, file } => Task::future(async move {
-                let text = tokio::fs::read_to_string(file).await.ok();
+                let text = tokio::fs::read(file).await.ok();
+                let text = text.map(|bytes| decode_text(&bytes));
                 Message::LicenseRead { slug, text }
             }),
             AppEffect::InspectFont { slug: _, font } => {
@@ -1389,6 +1401,11 @@ impl YafaApp {
             AppEffect::SaveAppUpdates(updates) => {
                 save_config_soon(&self.app_updates_save_seq, move |cfg| {
                     cfg.app_updates = updates;
+                })
+            }
+            AppEffect::SaveWatchDownloads(is_on) => {
+                save_config_soon(&self.watch_downloads_save_seq, move |cfg| {
+                    cfg.watch_downloads = is_on;
                 })
             }
             AppEffect::ShowIcon(icon) => match self.window {
@@ -1957,6 +1974,28 @@ impl SystemFontsWatch {
     }
 }
 
+/// Reports fonts that land in the downloads folder from now on.
+fn new_downloads() -> impl Stream<Item = Message> {
+    iced::stream::channel(1, async move |mut messages| {
+        let mut downloads = Downloads::default();
+        loop {
+            let look = move || {
+                let folder = downloads_folder();
+                let found = folder.map(|folder| downloads.look(&folder));
+                (downloads, found.unwrap_or_default())
+            };
+            let Ok((looked, found)) = tokio::task::spawn_blocking(look).await else {
+                return;
+            };
+            downloads = looked;
+            if !found.is_empty() {
+                let _ = messages.send(Message::FontsDownloaded(found)).await;
+            }
+            tokio::time::sleep(DOWNLOADS_WATCH_INTERVAL).await;
+        }
+    })
+}
+
 /// Finds, downloads and renders preview fonts off the UI thread.
 #[derive(Clone)]
 struct PreviewLoader {
@@ -2459,6 +2498,7 @@ fn open_library(root: PathBuf, index_read: impl FnOnce(LibrarySnapshot)) -> Libr
         layouts: ViewLayouts::default(),
         start_view: StartView::default(),
         app_updates: AppUpdates::default(),
+        watch_downloads: false,
     };
 
     let paths = resolve_paths(&cfg);
@@ -2501,6 +2541,7 @@ fn persist_library_root_if_changed(root: &Path) {
             layouts: ViewLayouts::default(),
             start_view: StartView::default(),
             app_updates: AppUpdates::default(),
+            watch_downloads: false,
         },
     };
     let _ = cfg.save(&cfg_path);

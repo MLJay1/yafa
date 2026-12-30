@@ -405,6 +405,11 @@ pub enum Message {
     ToggleAppUpdateChecks,
     /// The version and the system, for bug reports.
     CopyAppDetails,
+    ToggleWatchDownloads,
+    /// New files with fonts are in the downloads folder.
+    FontsDownloaded(Vec<PathBuf>),
+    ImportDownloads,
+    DismissDownloads,
     /// Asks before the font in the overview gets other files.
     AskRebuild(Rebuild),
     ModalTextChanged(String),
@@ -537,6 +542,7 @@ impl Message {
                 | Self::ImportFilesPressed
                 | Self::ImportFolderPressed
                 | Self::ImportPathsPicked(_)
+                | Self::ImportDownloads
                 | Self::CopySystemFontToLibrary(_)
                 | Self::ResolveCollision { .. }
                 | Self::TriggerUndo
@@ -704,6 +710,7 @@ pub enum AppEffect {
         is_asked: bool,
     },
     SaveAppUpdates(AppUpdates),
+    SaveWatchDownloads(bool),
     CopyToClipboard(String),
     ResolveCollisions {
         items: Vec<PendingCollision>,

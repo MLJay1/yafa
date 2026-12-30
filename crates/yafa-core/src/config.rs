@@ -321,6 +321,9 @@ pub struct AppConfig {
     pub start_view: StartView,
     #[serde(default)]
     pub app_updates: AppUpdates,
+    /// Whether to offer the import of fonts that land in the downloads folder.
+    #[serde(default)]
+    pub watch_downloads: bool,
 }
 
 /// Looking for new versions of Yafa itself.
@@ -352,6 +355,7 @@ impl AppConfig {
             layouts: ViewLayouts::default(),
             start_view: StartView::default(),
             app_updates: AppUpdates::default(),
+            watch_downloads: false,
         })
     }
 

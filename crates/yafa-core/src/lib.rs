@@ -31,7 +31,8 @@ pub use export::{ExportReport, export_collection_zip, export_families_zip};
 pub use fsutil::is_windows_reserved_name;
 pub use ingest::{
     CollisionPolicy, Discard, FamilyCollision, IngestNotice, IngestOptions, IngestReport,
-    InstallFamily, KnownFonts, ingest_path, ingest_with_options, library_copy_of, sha256_hex,
+    InstallFamily, KnownFonts, decode_text, has_fonts, ingest_path, ingest_with_options,
+    is_license_filename, library_copy_of, sha256_hex,
 };
 pub use license::is_license_page;
 pub use metadata::{parse_font_bytes, parse_font_file};
@@ -39,7 +40,9 @@ pub use model::{
     AxisInfo, FontFormat, FontStyle, FormatPreference, LicenseKind, NerdFontVariant,
     ParsedFontMetadata, PreviewAlignment, StyleDedupeKey, normalize_tag, slugify_family,
 };
-pub use paths::{YafaPaths, default_cache_dir, default_config_file, default_library_root};
+pub use paths::{
+    YafaPaths, default_cache_dir, default_config_file, default_library_root, downloads_folder,
+};
 pub use reconcile::{
     IssueSeverity, LibraryIssue, ReconcileOptions, ReconcileReport, SKIPPED_DIR_NAME,
     ingest_and_settle_source, reconcile_library, reconcile_startup,

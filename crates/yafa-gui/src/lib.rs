@@ -10,6 +10,7 @@ mod dashes;
 mod design;
 mod dialogs;
 pub mod doubles;
+pub mod downloads;
 pub mod edits;
 mod facets;
 mod filter_panel;

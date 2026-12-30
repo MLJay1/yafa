@@ -245,6 +245,18 @@ fn view_installing_page(state: &AppState) -> Element<'_, Message> {
             "Ask the sources of your installed fonts for new versions once a day. Nothing is replaced until you click Update.",
         ),
         setting_box(
+            "Notice downloaded fonts",
+            tip(
+                on_off(state.watch_downloads, Message::ToggleWatchDownloads),
+                if state.watch_downloads {
+                    "Turn off to import downloaded fonts only yourself"
+                } else {
+                    "Turn on to be asked when your browser has downloaded a font"
+                }
+            ),
+            "Offer to import fonts from any website as soon as they are in your downloads folder. Yafa only looks while it is open.",
+        ),
+        setting_box(
             "Convert .woff2 webfonts on import",
             tip(
                 on_off(

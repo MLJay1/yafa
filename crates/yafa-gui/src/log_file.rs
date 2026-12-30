@@ -195,6 +195,7 @@ pub fn line_about(message: &Message) -> Option<String> {
             result: Err(problem),
             ..
         } => Line::new("link-failed").problem(problem),
+        Message::FontsDownloaded(files) => Line::new("downloads").count("files", files.len()),
         Message::DoublesFound(found) => Line::new("duplicates").count("fonts", found.len()),
         Message::UpdateChecked {
             result: Err(problem),

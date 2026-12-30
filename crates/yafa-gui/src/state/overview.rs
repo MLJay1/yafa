@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use yafa_core::{
-    AxisInfo, FamilyDetails, FamilySummary, FormatPreference, YafaPaths, is_license_page,
-    normalize_tag, slugify_family,
+    AxisInfo, FamilyDetails, FamilySummary, FormatPreference, YafaPaths, is_license_filename,
+    is_license_page, normalize_tag, slugify_family,
 };
 use yafa_render::{FontInspection, TextCoverage};
 use yafa_sources::{ALL_PROVIDERS, FontSourceOffer, MergedCatalogFamily, ProviderKind};
@@ -380,6 +380,7 @@ impl AppState {
                 has_chosen_source: false,
                 offers,
                 license_text: None,
+                is_license_readme: false,
                 custom_tag_input: String::new(),
                 inspection: None,
                 feature_overrides: BTreeMap::new(),
@@ -715,7 +716,10 @@ impl AppState {
             CopyKind::License => match &drawer.license_text {
                 Some(license) => (
                     license.clone(),
-                    format!("Copied the license of \"{name}\"."),
+                    match drawer.is_license_readme {
+                        true => format!("Copied the readme of \"{name}\"."),
+                        false => format!("Copied the license of \"{name}\"."),
+                    },
                 ),
                 None => match copy::attribution(drawer, known_license(drawer.license)) {
                     Some(line) => (line, format!("Copied the credits of \"{name}\".")),
@@ -969,6 +973,14 @@ impl AppState {
             effects.push(AppEffect::RevealFolder(paths.family_dir(&slug)));
         }
     }
+}
+
+/// Whether the text that came with a font isn't a license.
+pub(super) fn has_only_readme(families: &[FamilySummary], slug: &str) -> bool {
+    let family = families.iter().find(|family| family.slug == slug);
+    family
+        .and_then(|family| family.license_text_file.as_deref())
+        .is_some_and(|file| !is_license_filename(file))
 }
 
 /// Reads the license text of an installed font, if it came with one.

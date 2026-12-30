@@ -1358,6 +1358,9 @@ async fn snapshots_of_the_settings() {
     lab.show(build_library_state());
     lab.send(newer);
     lab.capture("158_new_version_of_yafa.png");
+    lab.send(Message::ToggleWatchDownloads);
+    lab.send(Message::FontsDownloaded(vec!["elegant_script.zip".into()]));
+    lab.capture("168_downloaded_font.png");
     lab.send(Message::ToggleSettings);
     lab.send(Message::ShowSettingsPage(SettingsPage::About));
     lab.set_window(Size::new(900.0, 600.0));
