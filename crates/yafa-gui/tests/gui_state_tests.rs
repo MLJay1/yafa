@@ -826,7 +826,9 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
     assert_eq!(state.filtered_cards().len(), 1);
     assert_eq!(state.filtered_cards()[0].slug, "clash-display");
 
-    apply_message(&mut state, Message::DeleteCollection("Brand".into()));
+    apply_message(&mut state, Message::AskDeleteCollection("Brand".into()));
+    assert!(state.yafa_state.collections.contains_key("Brand"));
+    apply_message(&mut state, Message::AcceptConfirm);
     assert!(state.selected_collection.is_none());
     assert!(!state.yafa_state.collections.contains_key("Brand"));
 
@@ -1228,7 +1230,11 @@ fn collections_support_activation_rename_safe_delete_and_undo() {
     assert!(state.yafa_state.collections["Brand System"].contains("inter"));
 
     // Delete offers Undo toast and restores collection & members on TriggerUndo.
-    apply_message(&mut state, Message::DeleteCollection("Brand System".into()));
+    apply_message(
+        &mut state,
+        Message::AskDeleteCollection("Brand System".into()),
+    );
+    apply_message(&mut state, Message::AcceptConfirm);
     assert!(!state.yafa_state.collections.contains_key("Brand System"));
     assert!(state.toast.as_ref().and_then(|t| t.undo.as_ref()).is_some());
 

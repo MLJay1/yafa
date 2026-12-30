@@ -115,8 +115,6 @@ impl AppState {
             self.close_drawer();
         } else if self.renaming_collection.is_some() {
             self.renaming_collection = None;
-        } else if self.confirm_delete_collection.is_some() {
-            self.confirm_delete_collection = None;
         } else if self.show_filters {
             self.show_filters = false;
         } else if self.active_preview.is_some() {

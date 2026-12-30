@@ -33,6 +33,7 @@ fn the_log_contains_kinds_and_codes_of_errors_but_nothing_personal() {
         slug: "secret".into(),
         name: "Secret".into(),
         files: vec![PathBuf::from(r"C:\Users\Ada\Secret.ttf")],
+        keep_newest: false,
     };
     let report = MoveReport {
         moved: ["Secret Sans".to_string()].into(),

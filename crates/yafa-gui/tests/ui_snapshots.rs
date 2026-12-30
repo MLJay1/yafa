@@ -34,10 +34,10 @@ use yafa_gui::theme::{app_theme, bg_base};
 use yafa_gui::view;
 use yafa_gui::{
     AppEffect, AppState, BatchAction, CatalogSyncResult, CompareChange, CopyKind, DetailsField,
-    Double, DoubleKind, GlyphTile, InstallEnd, InstallFilter, LoadStatus, Message, MoveProgress,
-    MoveStep, NavView, OverviewMode, OverviewPictures, PendingCollision, Picture, PreviewFont,
-    ProviderFailure, Rebuild, RenderedText, SettingsPage, SortOrder, SpecimenBitmap, SystemFamily,
-    ToastNotice, Work, apply_message,
+    Double, DoubleKind, Fix, GlyphTile, InstallEnd, InstallFilter, LoadStatus, Message,
+    MoveProgress, MoveStep, NavView, OverviewMode, OverviewPictures, PendingCollision, Picture,
+    PreviewFont, ProviderFailure, Rebuild, RenderedText, SettingsPage, SortOrder, SpecimenBitmap,
+    SystemFamily, ToastNotice, Work, apply_message,
 };
 use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -1187,6 +1187,7 @@ async fn snapshots_of_problems() {
         slug: "lato".into(),
         name: "Lato".into(),
         files: vec![PathBuf::from("Lato-Regular.ttf"), "Lato-Bold.ttf".into()],
+        keep_newest: false,
     }];
     lab.show(state);
     lab.capture("08_library_notes.png");
@@ -2356,9 +2357,10 @@ async fn snapshots_of_active_fonts_and_undo() {
     lab.show(build_state_with_collections());
     lab.send(Message::SetPalette(AppPalette::Paper));
     lab.send(Message::SelectCollection(Some("Drafts".into())));
-    lab.send(Message::AskDeleteCollection(Some("Wishlist".into())));
     lab.move_to(100.0, 420.0);
     lab.capture("105_sidebar_collections_light.png");
+    lab.send(Message::AskDeleteCollection("Wishlist".into()));
+    lab.capture("176_delete_collection_confirm.png");
 }
 
 #[tokio::test]
@@ -2516,46 +2518,61 @@ async fn snapshots_of_duplicates_and_links() {
     let mut state = build_online_state();
     state.system_fonts_status = LoadStatus::Done;
     let mut lab = Lab::new(state).await;
-    let double = |slug: &str, name: &str, kind, styles: &[&str], can_move| Double {
+    let double = |slug: &str, name: &str, kind, styles: &[&str], fix| Double {
         slug: slug.into(),
         name: name.into(),
         kind,
         styles: styles.iter().map(|line| line.to_string()).collect(),
-        can_move,
+        fix,
     };
+    let statics = ["Regular", "Italic", "Bold"].map(|style| format!("OpenSans-{style}.ttf"));
     let found = vec![
         double(
             "lato",
             "Lato",
             DoubleKind::OtherVersionInSystem,
             &["Regular: version 2.015 in My Library, version 1.104 in System"],
-            false,
+            Fix::KeepLibrary,
         ),
         double(
             "jetbrains-mono",
             "JetBrains Mono",
             DoubleKind::SameInSystem,
-            &["Regular: version 2.304", "Bold: version 2.304"],
-            true,
+            &[
+                "Regular: version 2.304 in both",
+                "Bold: version 2.304 in both",
+            ],
+            Fix::KeepLibrary,
         ),
         double(
             "open-sans",
             "Open Sans",
             DoubleKind::BothFormats,
-            &["OpenSans-VF.ttf includes 12 static files"],
-            false,
+            &["OpenSans-VF.ttf includes 3 static files"],
+            Fix::TurnOff(statics.into()),
+        ),
+        double(
+            "solo",
+            "Solo",
+            DoubleKind::TwiceInSystem,
+            &["Regular: Solo.ttf (version 1.0), Solo-2.ttf (version 1.1)"],
+            Fix::ByHand,
         ),
     ];
     lab.send(Message::ToggleSettings);
     lab.send(Message::ShowSettingsPage(SettingsPage::Storage));
     lab.capture("160_storage_settings.png");
     lab.send(Message::FindDoubles);
-    lab.send(Message::DoublesFound(found));
+    lab.send(Message::DoublesFound(found.clone()));
     lab.capture("161_duplicates.png");
-    lab.send(Message::ShowDouble {
-        slug: "open-sans".into(),
-        is_in_library: true,
-    });
+    lab.send(Message::ResolveDouble(Box::new(found[0].clone())));
+    lab.capture("173_resolve_in_system.png");
+    lab.send(Message::CancelConfirm);
+    lab.send(Message::ShowDouble(Box::new(found[2].clone())));
+    lab.capture("174_duplicate_in_overview.png");
+    lab.send(Message::ResolveDouble(Box::new(found[2].clone())));
+    lab.capture("175_resolve_in_library.png");
+    lab.send(Message::CancelConfirm);
     assert!(lab.state.doubles.is_none() && !lab.state.show_settings);
     lab.state.local_families.iter_mut().for_each(|family| {
         family.source = Some("system".into());

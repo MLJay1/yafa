@@ -12,7 +12,7 @@ use crate::activity::{Outcome, Work};
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
 use crate::library::Recovery;
-use crate::selection::favorite_label;
+use crate::selection::{ConfirmAction, favorite_label};
 
 /// Pure reducer: mutates `state` and returns side effects to execute asynchronously.
 ///
@@ -35,6 +35,9 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
     let was_asking = state.confirm.is_some();
     let mut effects = reduce(state, message);
     state.follow_shortcuts();
+    if effects.contains(&AppEffect::SaveAndSyncActive) {
+        state.refresh_doubles(&mut effects);
+    }
     let is_new_question = !was_asking && state.confirm.is_some();
     if is_new_question {
         state.is_cancel_chosen = false;
@@ -103,10 +106,9 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.new_collection_input = val;
         }
         Message::CreateCollection => state.create_collection(&mut effects),
-        Message::AskDeleteCollection(target) => {
-            state.confirm_delete_collection = target;
+        Message::AskDeleteCollection(name) => {
+            state.confirm = Some(ConfirmAction::DeleteCollection(name));
         }
-        Message::DeleteCollection(name) => state.delete_collection(name, &mut effects),
         Message::StartRenameCollection(name) => {
             if state.yafa_state.collections.contains_key(&name) {
                 state.renaming_collection = Some((name.clone(), name));
@@ -674,20 +676,13 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             result,
         } => state.font_linked(&slug, source, result, &mut effects),
         Message::FindDoubles => {
-            state.doubles = None;
+            state.doubles = Some(Default::default());
             state.look_for_doubles(&mut effects);
         }
-        Message::DoublesFound(found) => {
-            if let Some(doubles) = &mut state.doubles {
-                doubles.found = Some(found);
-            }
-        }
+        Message::DoublesFound(found) => state.doubles_found(found),
         Message::CloseDoubles => state.doubles = None,
-        Message::ShowDouble {
-            slug,
-            is_in_library,
-        } => state.show_double(slug, is_in_library, &mut effects),
-        Message::MoveDouble(font) => state.ask_to_move(vec![font], 0),
+        Message::ShowDouble(double) => state.show_double(*double, &mut effects),
+        Message::ResolveDouble(double) => state.ask_to_resolve(*double),
         Message::CheckForUpdate => state.check_for_update(&mut effects),
         Message::UpdateChecked { slug, result } => {
             state.update_checked(&slug, result, &mut effects)

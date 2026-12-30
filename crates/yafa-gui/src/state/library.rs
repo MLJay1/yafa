@@ -62,7 +62,8 @@ impl AppState {
         self.toast = None;
         self.selected_collection = None;
         self.renaming_collection = None;
-        self.confirm_delete_collection = None;
+        self.doubles = None;
+        self.shown_double = None;
         self.favorites_only = false;
         self.clear_selection();
         self.pending_collisions.clear();
@@ -490,8 +491,10 @@ impl AppState {
         match self.confirm.take() {
             Some(ConfirmAction::Uninstall(families)) => self.uninstall(families, effects),
             Some(ConfirmAction::Deactivate(fonts)) => self.deactivate(&fonts, effects),
+            Some(ConfirmAction::DeleteCollection(name)) => self.delete_collection(name, effects),
+            Some(ConfirmAction::Resolve { double, .. }) => self.resolve_double(*double, effects),
             Some(ConfirmAction::MoveToLibrary { fonts, .. }) => {
-                self.move_system_fonts(fonts, effects);
+                self.move_system_fonts(fonts, false, effects);
             }
             Some(ConfirmAction::Install(fonts)) => {
                 for (slug, name, offer) in fonts {
@@ -697,7 +700,13 @@ impl AppState {
         });
     }
 
-    fn move_system_fonts(&mut self, fonts: Vec<(String, String)>, effects: &mut Vec<AppEffect>) {
+    /// With `keep_newest`, files that the library has in the same or a newer version just go.
+    pub(crate) fn move_system_fonts(
+        &mut self,
+        fonts: Vec<(String, String)>,
+        keep_newest: bool,
+        effects: &mut Vec<AppEffect>,
+    ) {
         let mut files: HashMap<String, BTreeSet<PathBuf>> = HashMap::new();
         let movable = |font: &&SystemFontEntry| font.removal != Removal::Never;
         for entry in self.system_fonts.iter().filter(movable) {
@@ -710,7 +719,12 @@ impl AppState {
             .into_iter()
             .filter_map(|(slug, name)| {
                 let files = files.remove(&slug)?.into_iter().collect();
-                Some(SystemFamily { slug, name, files })
+                Some(SystemFamily {
+                    slug,
+                    name,
+                    files,
+                    keep_newest,
+                })
             })
             .collect();
         self.start_moving(families, effects);

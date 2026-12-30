@@ -531,8 +531,8 @@ fn view_doubles_setting(state: &AppState) -> Element<'_, Message> {
             ]
             .align_y(Alignment::Center),
             text(
-                "Lists fonts that are in your library and in the system, in different versions, \
-                 or in several files. Nothing is changed.",
+                "Finds fonts that your apps get more than once, and helps you to keep only one of \
+                 each. Nothing changes before you agree.",
             )
             .size(11)
             .color(text_muted()),

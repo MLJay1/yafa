@@ -15,7 +15,7 @@ use yafa_core::{
     LicenseKind, YafaPaths, YafaState, ingest_with_options,
 };
 use yafa_gui::{
-    AllFonts, AppEffect, AppState, DetailsLookup, DoubleKind, FontLink, LibrarySnapshot,
+    AllFonts, AppEffect, AppState, DetailsLookup, DoubleKind, Fix, FontLink, LibrarySnapshot,
     LoadOptions, LoadStatus, Message, NavView, Rebuild, Recovery, SyncScope, SystemFamily,
     apply_message, copy_system_family, fill_missing_details, find_doubles, import_dropped_paths,
     link_family, load_library, move_system_fonts, read_library, read_versions, rebuild_family,
@@ -761,6 +761,7 @@ fn fonts_for_everyone_stay_unless_the_user_permits_it_and_the_copy_is_active() {
             slug: slug.into(),
             name: slug.into(),
             files: vec![path],
+            keep_newest: false,
         }
     };
     let families = [
@@ -824,6 +825,7 @@ fn system_fonts_are_only_removed_once_their_copies_are_active() {
                 path
             })
             .collect(),
+        keep_newest: false,
     };
     let source_sans = fixture("SourceSans3-Regular.otf");
     let mono = fixture("JetBrainsMono-Regular.ttf");
@@ -1387,31 +1389,51 @@ fn fonts_that_exist_more_than_once_are_found() {
             system,
         };
         let found = find_doubles(&fonts).into_iter();
-        let found = found.map(|double| (double.slug, double.kind, double.can_move));
+        let found = found.map(|double| (double.slug, double.kind, double.fix));
         found.collect::<Vec<_>>()
     };
     let write =
         |path: PathBuf, font: TestFontSpec| fs::write(path, build_test_font(&font)).unwrap();
-    let kept_sans = |kind, can_move| ("kept-sans".to_string(), kind, can_move);
+    let kept_sans = |kind, fix| ("kept-sans".to_string(), kind, fix);
+    let off = |files: &[&str]| Fix::TurnOff(files.iter().map(|file| file.to_string()).collect());
     assert_eq!(find(Vec::new()), []);
 
     // The same file, then another one with the same style
     let bold = entry("Bold.ttf", "Kept Sans", "Bold", 700);
     fs::copy(kept.join("Kept-Bold.ttf"), &bold.path).unwrap();
-    let same = kept_sans(DoubleKind::SameInSystem, true);
+    let same = kept_sans(DoubleKind::SameInSystem, Fix::KeepLibrary);
     assert_eq!(find(vec![bold.clone()]), [same]);
     let mut built_in = bold.clone();
     built_in.removal = Removal::Never;
     assert_eq!(
         find(vec![built_in]),
-        [kept_sans(DoubleKind::SameInSystem, false)]
+        [kept_sans(DoubleKind::SameInSystem, off(&["Kept-Bold.ttf"]))]
     );
     write(
         bold.path.clone(),
         static_font("Bold", 700).with_designer("Else"),
     );
-    let other = kept_sans(DoubleKind::OtherVersionInSystem, false);
-    assert_eq!(find(vec![bold]), [other]);
+    let other = |fix| [kept_sans(DoubleKind::OtherVersionInSystem, fix)];
+    assert_eq!(find(vec![bold.clone()]), other(Fix::KeepLibrary));
+    // A newer version is never thrown away.
+    let newer = TestFontSpec {
+        version: Some("Version 1.1".into()),
+        ..static_font("Bold", 700)
+    };
+    write(bold.path.clone(), newer);
+    assert_eq!(find(vec![bold.clone()]), other(off(&["Kept-Bold.ttf"])));
+    // The system lacks most of what a variable font in the library can do.
+    write(bold.path.clone(), variable_font());
+    fs::rename(kept.join("Kept-Bold.ttf"), system.join("moved")).unwrap();
+    let vf = kept.join("Kept-VF.ttf");
+    write(vf.clone(), variable_font());
+    write(bold.path.clone(), static_font("Bold", 700));
+    let mut built_in = bold;
+    built_in.removal = Removal::Never;
+    let found = find(vec![built_in]);
+    assert!(found.contains(&other(Fix::ByHand)[0]), "{found:?}");
+    fs::remove_file(vf).unwrap();
+    fs::rename(system.join("moved"), kept.join("Kept-Bold.ttf")).unwrap();
 
     // Another style isn't a double, and neither is one file with two entries.
     let thin = entry("Thin.ttf", "Kept Sans", "Thin", 100);
@@ -1422,7 +1444,11 @@ fn fonts_that_exist_more_than_once_are_found() {
     assert_eq!(find(vec![thin, solo.clone(), solo.clone()]), []);
     let again = entry("Solo-2.ttf", "Solo", "Regular", 400);
     write(again.path.clone(), solo_font().with_weight(400));
-    let twice = ("solo".to_string(), DoubleKind::TwiceInSystem, false);
+    let twice = (
+        "solo".to_string(),
+        DoubleKind::TwiceInSystem,
+        Fix::KeepLibrary,
+    );
     assert_eq!(find(vec![solo, again]), [twice]);
 
     write(kept.join("Kept-VF.ttf"), variable_font());
@@ -1430,6 +1456,70 @@ fn fonts_that_exist_more_than_once_are_found() {
         kept.join("Bold-2.ttf"),
         static_font("Bold", 700).with_designer("Else"),
     );
-    let kinds = [DoubleKind::TwiceInLibrary, DoubleKind::BothFormats];
-    assert_eq!(find(Vec::new()), kinds.map(|kind| kept_sans(kind, false)));
+    let statics = off(&["Bold-2.ttf", "Kept-Bold.ttf", "Kept-Regular.ttf"]);
+    let expected = [
+        kept_sans(DoubleKind::TwiceInLibrary, off(&["Kept-Bold.ttf"])),
+        kept_sans(DoubleKind::BothFormats, statics),
+    ];
+    assert_eq!(find(Vec::new()), expected);
+}
+
+#[test]
+fn only_older_or_equal_system_files_are_dropped_for_those_in_the_library() {
+    let lab = lab_with_kept_sans();
+    let system = TempDir::new().unwrap();
+    let bin = TempDir::new().unwrap();
+    let install = |file: &str, version: &str, font: TestFontSpec| {
+        let version = Some(format!("Version {version}"));
+        let font = TestFontSpec { version, ..font };
+        let path = system.path().join(file);
+        fs::write(&path, build_test_font(&font)).unwrap();
+        path
+    };
+    let solo = || TestFontSpec::default().with_family("Solo");
+    let family = |slug: &str, files| SystemFamily {
+        slug: slug.into(),
+        name: slug.into(),
+        files,
+        keep_newest: true,
+    };
+    let families = [
+        family(
+            "kept-sans",
+            vec![
+                install("Bold.ttf", "0.9", static_font("Bold", 700)),
+                install("Black.ttf", "1.1", static_font("Black", 900)),
+                install("Thin.ttf", "1.0", static_font("Thin", 100)),
+            ],
+        ),
+        family(
+            "solo",
+            vec![
+                install("Solo-Old.ttf", "1.015", solo()),
+                install("Solo-New.ttf", "1.1", solo()),
+            ],
+        ),
+    ];
+    let trash = |path: &Path| {
+        fs::rename(path, bin.path().join(path.file_name().unwrap())).unwrap();
+        Ok(())
+    };
+    let (report, _) =
+        move_system_fonts(lab.paths.clone(), &lab.os, &families, trash, |_| {}, |_| {}).unwrap();
+
+    // The library has an older Black, so nobody decides for the user.
+    let kept: Vec<&str> = report.kept.iter().map(|(file, _)| &file[..]).collect();
+    assert_eq!(kept, ["Black.ttf"]);
+    assert!(system.path().join("Black.ttf").exists());
+    let gone = ["Bold.ttf", "Thin.ttf", "Solo-Old.ttf", "Solo-New.ttf"];
+    assert!(gone.iter().all(|file| bin.path().join(file).exists()));
+    let files = [
+        "Kept-Black.ttf",
+        "Kept-Bold.ttf",
+        "Kept-Regular.ttf",
+        "Thin.ttf",
+    ];
+    assert_eq!(font_files(&lab), files);
+    let solo = lab.paths.family_dir("solo");
+    assert!(solo.join("Solo-New.ttf").exists() && !solo.join("Solo-Old.ttf").exists());
 }

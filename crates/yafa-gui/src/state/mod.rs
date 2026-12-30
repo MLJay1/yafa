@@ -27,7 +27,7 @@ use yafa_sources::{AppVersion, CacheStats, MergedCatalogFamily};
 use crate::activity::ActivityLog;
 use crate::cards::CardPool;
 use crate::context_menu::CardMenu;
-use crate::doubles::Doubles;
+use crate::doubles::{Double, Doubles};
 use crate::edits::{EditLog, UndoStack};
 use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
@@ -154,6 +154,8 @@ pub struct AppState {
     pub show_activity: bool,
     /// Set while the list of fonts that exist more than once is open.
     pub doubles: Option<Doubles>,
+    /// The one whose font was opened from there.
+    pub shown_double: Option<Double>,
     /// Set while the user links an installed font to an online one.
     pub linking: Option<LinkPicker>,
     /// The time in seconds since 1970, as of the message being handled.
@@ -176,8 +178,6 @@ pub struct AppState {
     /// Running and failed installs, oldest first.
     pub installs: Vec<InstallJob>,
     pub new_collection_input: String,
-    /// Inline confirmation before deleting a collection in the sidebar.
-    pub confirm_delete_collection: Option<String>,
     /// Inline collection rename state `(old_name, draft_new_name)`.
     pub renaming_collection: Option<(String, String)>,
     pub status_banner: Option<String>,
@@ -333,6 +333,7 @@ impl AppState {
             activity: ActivityLog::default(),
             show_activity: false,
             doubles: None,
+            shown_double: None,
             linking: None,
             now: 0,
             hovered_card: None,
@@ -346,7 +347,6 @@ impl AppState {
             active_preview: None,
             installs: Vec::new(),
             new_collection_input: String::new(),
-            confirm_delete_collection: None,
             renaming_collection: None,
             status_banner: None,
             activation_problem: None,

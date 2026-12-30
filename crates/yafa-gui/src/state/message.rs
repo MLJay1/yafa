@@ -50,8 +50,7 @@ pub enum Message {
     SelectCollection(Option<String>),
     NewCollectionInputChanged(String),
     CreateCollection,
-    AskDeleteCollection(Option<String>),
-    DeleteCollection(String),
+    AskDeleteCollection(String),
     StartRenameCollection(String),
     RenameCollectionInputChanged(String),
     ConfirmRenameCollection,
@@ -381,12 +380,10 @@ pub enum Message {
     FindDoubles,
     DoublesFound(Vec<Double>),
     CloseDoubles,
-    ShowDouble {
-        slug: String,
-        is_in_library: bool,
-    },
-    /// Slug and name of a font that is in the system as well.
-    MoveDouble((String, String)),
+    /// Opens the font.
+    ShowDouble(Box<Double>),
+    /// Asks before only one of them is kept.
+    ResolveDouble(Box<Double>),
     /// Asks the source of the font in the overview for a new version.
     CheckForUpdate,
     UpdateChecked {
@@ -499,7 +496,7 @@ impl Message {
         matches!(
             self,
             Self::CreateCollection
-                | Self::DeleteCollection(_)
+                | Self::AskDeleteCollection(_)
                 | Self::ConfirmRenameCollection
                 | Self::SetCollectionActive { .. }
                 | Self::ToggleCollectionMembership { .. }
@@ -527,7 +524,7 @@ impl Message {
                 | Self::SaveDetails
                 | Self::RediscoverDetails
                 | Self::LinkFont(_)
-                | Self::MoveDouble(_)
+                | Self::ResolveDouble(_)
                 | Self::CheckForUpdate
                 | Self::UpdateFont(_)
                 | Self::UpdateAllFonts

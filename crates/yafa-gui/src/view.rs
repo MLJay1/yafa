@@ -40,10 +40,9 @@ use crate::state::{
 use crate::theme::{
     CONTENT_LINE, accent, accent_btn_style, accent_slider_style, active_green, bar_style,
     bg_surface, bg_window, choice_btn_style, choice_ink, content_bg, content_edge_style,
-    content_style, control_label_style, control_line, danger_btn_style, danger_red, floating_style,
-    ghost_btn_style, hairline, menu_entry_style, minimal_input_style, nav_btn_style, nav_ink,
-    on_accent, sidebar_style, text_muted, text_primary, tile_style, transparent_btn_style,
-    use_appearance, warn_amber,
+    content_style, control_label_style, control_line, floating_style, ghost_btn_style, hairline,
+    menu_entry_style, minimal_input_style, nav_btn_style, nav_ink, on_accent, sidebar_style,
+    text_muted, text_primary, tile_style, transparent_btn_style, use_appearance, warn_amber,
 };
 use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
@@ -1043,7 +1042,6 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
 /// to delete it that appears under the mouse.
 fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message> {
     let is_selected = state.selected_collection.as_deref() == Some(name);
-    let is_confirming = state.confirm_delete_collection.as_deref() == Some(name);
     let (total, local, active) = state.collection_local_stats(name);
     let (color, knob_place) = if active == 0 {
         (text_muted(), Alignment::Start)
@@ -1056,7 +1054,7 @@ fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message>
 
     let label = row![
         dot(7.0, faded(color, active == 0)),
-        text(truncate_label(name, if is_confirming { 11 } else { 14 }))
+        text(truncate_label(name, 14))
             .size(12)
             .color(if is_selected { accent() } else { text_muted() })
             .wrapping(Wrapping::None),
@@ -1085,26 +1083,9 @@ fn view_collection_row<'a>(state: &AppState, name: &str) -> Element<'a, Message>
         });
 
     let row = row![].spacing(4).align_y(Alignment::Center);
-    if is_confirming {
-        let delete = Message::DeleteCollection(name.to_string());
-        return row
-            .push(select)
-            .push(
-                collection_button("✓", danger_red())
-                    .on_press(delete)
-                    .style(danger_btn_style(false)),
-            )
-            .push(
-                collection_button("×", text_muted())
-                    .on_press(Message::AskDeleteCollection(None))
-                    .style(ghost_btn_style(false)),
-            )
-            .into();
-    }
-
     // Takes the place of the number while the mouse is there.
     let delete = collection_button("×", text_primary())
-        .on_press(Message::AskDeleteCollection(Some(name.to_string())))
+        .on_press(Message::AskDeleteCollection(name.to_string()))
         .style(|theme, status| button::Style {
             background: Some(Background::Color(bg_surface())),
             ..ghost_btn_style(false)(theme, status)

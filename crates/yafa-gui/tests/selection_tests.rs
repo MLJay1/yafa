@@ -7,13 +7,13 @@ use iced::Point;
 use iced::keyboard::key::{Named, NativeCode, Physical};
 use iced::keyboard::{Key, Modifiers};
 use yafa_core::{
-    FamilyCollision, FamilySummary, FontFormat, FontStyle, GridLayout, LicenseKind,
-    PreviewAlignment, YafaPaths,
+    ActiveSelection, FamilyCollision, FamilySummary, FontFormat, FontStyle, GridLayout,
+    IndexedFontFile, LicenseKind, PreviewAlignment, YafaPaths,
 };
 use yafa_gui::shortcuts::KeyPress;
 use yafa_gui::{
-    AppEffect, AppState, BatchAction, ConfirmAction, MenuEntry, Message, NavView, PendingCollision,
-    ToastNotice, apply_message,
+    AppEffect, AppState, BatchAction, ConfirmAction, Double, DoubleKind, Fix, MenuEntry, Message,
+    NavView, PendingCollision, ToastNotice, apply_message,
 };
 use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
@@ -387,6 +387,56 @@ fn enter_presses_the_chosen_button_and_the_question_can_be_turned_off() {
     apply_message(&mut state, Message::ToggleConfirmUninstall);
     assert!(uninstalls_a(&apply_message(&mut state, ask)));
     assert_eq!(state.confirm, None);
+}
+
+#[test]
+fn a_duplicate_is_resolved_after_asking_and_can_be_undone() {
+    let mut state = workspace();
+    state.yafa_state.set_family_active("a", true);
+    let (kept, unneeded) = ("a.ttf".to_string(), "a-old.ttf".to_string());
+    let files = [&kept, &unneeded].map(|name| IndexedFontFile {
+        rel_path: format!("a/{name}"),
+        family_slug: "a".into(),
+        filename: name.clone(),
+        size: 1,
+        mtime_secs: 0,
+        mtime_nanos: 0,
+        sha256: name.clone(),
+        format: FontFormat::Ttf,
+        subfamily: "Regular".into(),
+        full_name: None,
+        postscript_name: None,
+        weight: 400,
+        width: 100.0,
+        style: FontStyle::Normal,
+        is_variable: false,
+        axes: Vec::new(),
+        scripts: Default::default(),
+    });
+    state.local_files_by_family.insert("a".into(), files.into());
+    let double = Double {
+        slug: "a".into(),
+        name: "A".into(),
+        kind: DoubleKind::TwiceInLibrary,
+        styles: vec!["Regular".into()],
+        fix: Fix::TurnOff(vec![unneeded]),
+    };
+    let before = state.yafa_state.active.clone();
+    begin(&mut state);
+    apply_message(&mut state, Message::FindDoubles);
+    apply_message(&mut state, Message::DoublesFound(vec![double.clone()]));
+    apply_message(&mut state, Message::ShowDouble(Box::new(double.clone())));
+    assert_eq!(state.drawer.as_ref().unwrap().slug, "a");
+
+    apply_message(&mut state, Message::ResolveDouble(Box::new(double)));
+    assert_eq!(state.yafa_state.active, before);
+    let effects = apply_message(&mut state, Message::AcceptConfirm);
+    assert!(effects.contains(&AppEffect::SaveAndSyncActive));
+    let only_kept = ActiveSelection::files([kept]);
+    assert_eq!(state.yafa_state.active["a"], only_kept);
+    assert_eq!(state.shown_double, None);
+    apply_message(&mut state, Message::TriggerUndo);
+    assert_eq!(state.yafa_state.active, before);
 }
 
 #[test]
@@ -855,7 +905,10 @@ fn everything_done_to_the_library_can_be_undone_step_by_step() {
             Message::RenameCollectionInputChanged("Client".into()),
             Message::ConfirmRenameCollection,
         ],
-        vec![Message::DeleteCollection("Client".into())],
+        vec![
+            Message::AskDeleteCollection("Client".into()),
+            Message::AcceptConfirm,
+        ],
         vec![
             Message::NewCollectionInputChanged("New".into()),
             Message::CreateCollection,

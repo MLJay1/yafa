@@ -7,6 +7,7 @@ use iced::{Alignment, Background, Border, Element, Length};
 use yafa_core::{CollisionPolicy, FormatPreference};
 
 use crate::design::shape;
+use crate::doubles::question;
 use crate::installs::plural;
 use crate::lettering::{label_font, text, text_input};
 use crate::library::Rebuild;
@@ -221,23 +222,10 @@ pub fn view_collection_bar(state: &AppState) -> Option<Element<'_, Message>> {
             "Give this collection another name",
         ));
     }
-    let is_confirming_delete =
-        state.confirm_delete_collection.as_deref() == Some(col_name.as_str());
-    actions = if is_confirming_delete {
-        actions
-            .push(
-                action("Delete?", danger_red())
-                    .on_press(Message::DeleteCollection(col_name.clone()))
-                    .style(danger_btn_style(false)),
-            )
-            .push(action("Cancel", text_muted()).on_press(Message::AskDeleteCollection(None)))
-    } else {
-        actions.push(tip(
-            action("Delete", text_muted())
-                .on_press(Message::AskDeleteCollection(Some(col_name.clone()))),
-            "Delete this collection. The fonts stay.",
-        ))
-    };
+    actions = actions.push(tip(
+        action("Delete", text_muted()).on_press(Message::AskDeleteCollection(col_name.clone())),
+        "Delete this collection. The fonts stay.",
+    ));
 
     let content = row![left, space::horizontal(), actions]
         .spacing(12)
@@ -467,6 +455,15 @@ pub fn view_collision_modal(state: &AppState) -> Option<Element<'_, Message>> {
     Some(modal(card, Message::Noop))
 }
 
+/// Why there will be a question from Windows. `which` fonts are the reason: "it is".
+fn permission_note(which: &str) -> String {
+    format!(
+        "\n\nWindows will ask for your permission, because {which} installed for everyone on this \
+         computer. Other people who use it lose what you move. Programs that bring their own \
+         fonts, such as LibreOffice, may install them again with an update."
+    )
+}
+
 /// Asks before fonts are uninstalled or get other files, or before a lot of them are installed.
 /// Enter presses the filled button.
 pub fn view_confirm_modal(action: &ConfirmAction, is_cancel_chosen: bool) -> Element<'_, Message> {
@@ -479,6 +476,8 @@ pub fn view_confirm_modal(action: &ConfirmAction, is_cancel_chosen: bool) -> Ele
         }
         ConfirmAction::Install(fonts) => fonts.iter().map(|(_, name, _)| name.as_str()).collect(),
         ConfirmAction::Rebuild { name, .. } => vec![name],
+        ConfirmAction::Resolve { double, .. } => vec![&double.name],
+        ConfirmAction::DeleteCollection(_) => Vec::new(),
     };
     let what = match &names[..] {
         [name] => name.to_string(),
@@ -499,6 +498,22 @@ pub fn view_confirm_modal(action: &ConfirmAction, is_cancel_chosen: bool) -> Ele
             "Move to Recycle Bin",
             danger_red(),
         ),
+        ConfirmAction::DeleteCollection(name) => (
+            format!("Delete the collection \u{201c}{name}\u{201d}?"),
+            "Its fonts stay in your library. You can undo this with Ctrl+Z.".to_string(),
+            "Delete",
+            danger_red(),
+        ),
+        ConfirmAction::Resolve {
+            double,
+            needs_admin,
+        } => {
+            let (title, mut detail, label) = question(double);
+            if *needs_admin {
+                detail.push_str(&permission_note("it is"));
+            }
+            (title, detail, label, hairline_hover())
+        }
         ConfirmAction::Deactivate(_) => (
             format!("Deactivate {what}?"),
             "Other programs can't use them until you activate them again. They stay in your \
@@ -523,12 +538,7 @@ pub fn view_confirm_modal(action: &ConfirmAction, is_cancel_chosen: bool) -> Ele
                     (_, 1) => "one of them is".to_string(),
                     (_, count) => format!("{count} of them are"),
                 };
-                detail.push_str(&format!(
-                    "\n\nWindows will ask for your permission, because {which} installed for \
-                     everyone on this computer. Other people who use it lose what you move. \
-                     Programs that bring their own fonts, such as LibreOffice, may install them \
-                     again with an update."
-                ));
+                detail.push_str(&permission_note(&which));
             }
             if *staying > 0 {
                 let others = plural(*staying, "other selected font");
@@ -598,16 +608,20 @@ pub fn view_confirm_modal(action: &ConfirmAction, is_cancel_chosen: bool) -> Ele
         }
         body = body.push(text(list).size(13).color(text_primary()));
     }
+    let is_danger = matches!(
+        action,
+        ConfirmAction::Uninstall(_) | ConfirmAction::DeleteCollection(_)
+    );
     let accept = button(
         container(
             text(button_label)
                 .font(label_font(false))
                 .size(12)
-                .color(match (action, is_cancel_chosen) {
-                    (ConfirmAction::Uninstall(_), true) => danger_red(),
-                    (ConfirmAction::Uninstall(_), false) => bg_base(),
-                    (_, true) => text_primary(),
-                    (_, false) => on_accent(),
+                .color(match (is_danger, is_cancel_chosen) {
+                    (true, true) => danger_red(),
+                    (true, false) => bg_base(),
+                    (false, true) => text_primary(),
+                    (false, false) => on_accent(),
                 })
                 .wrapping(Wrapping::None),
         )
@@ -616,10 +630,10 @@ pub fn view_confirm_modal(action: &ConfirmAction, is_cancel_chosen: bool) -> Ele
     .height(Length::Fixed(34.0))
     .padding([0, 16])
     .on_press(Message::AcceptConfirm);
-    let accept = match action {
-        ConfirmAction::Uninstall(_) => accept.style(danger_btn_style(!is_cancel_chosen)),
-        _ if is_cancel_chosen => accept.style(ghost_btn_style(false)),
-        _ => accept.style(accent_btn_style()),
+    let accept = match (is_danger, is_cancel_chosen) {
+        (true, _) => accept.style(danger_btn_style(!is_cancel_chosen)),
+        (false, true) => accept.style(ghost_btn_style(false)),
+        (false, false) => accept.style(accent_btn_style()),
     };
     let cancel = button(
         container(

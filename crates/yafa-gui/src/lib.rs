@@ -41,7 +41,7 @@ mod widgets;
 pub use activity::{ActivityLog, Entry, Outcome, RunningWork, Work};
 pub use context_menu::MenuEntry;
 pub use copy::CopyKind;
-pub use doubles::{AllFonts, Double, DoubleKind, Doubles, find_doubles};
+pub use doubles::{AllFonts, Double, DoubleKind, Doubles, Fix, find_doubles};
 pub use facets::{CardFilters, FilterOptions, InstallFilter};
 pub use icon::window_icon;
 pub use installs::{InstallEnd, InstallJob, InstallOutcome, InstallStatus};

@@ -13,6 +13,7 @@ use yafa_render::FontInspection;
 
 use crate::colors::wide_color_button;
 use crate::copy::{CopyKind, attribution};
+use crate::doubles::view_double_note;
 use crate::installs::{InstallJob, listed};
 use crate::lettering::{label_font, text, text_input};
 use crate::library::Rebuild;
@@ -420,6 +421,7 @@ pub(crate) fn view_overview_modal<'a>(
         .align_y(Alignment::Center),
         secondary_actions,
     ]
+    .push(view_double_note(state))
     .push(new_version)
     .push(missing_details)
     .push(drawer.editor.as_ref().map(view_details_editor))

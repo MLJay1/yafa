@@ -17,6 +17,7 @@ use yafa_core::{
 use yafa_os::{OsError, OsFontManager, Removal, sync_active_fonts};
 use yafa_sources::{FontSourceOffer, InstalledVersion, UpdateStatus};
 
+use crate::doubles::{Copy, read_copies};
 use crate::edits::StateEdit;
 use crate::installs::{listed, plural};
 use crate::linking::FontLink;
@@ -864,6 +865,9 @@ pub struct SystemFamily {
     pub slug: String,
     pub name: String,
     pub files: Vec<PathBuf>,
+    /// Files are not needed if the library has their style in the same or a newer version. Of
+    /// several files with the same style, only the newest is taken over.
+    pub keep_newest: bool,
 }
 
 /// What became of the system fonts that were to be moved to the library.
@@ -1000,7 +1004,8 @@ pub fn move_system_fonts(
 
     // 1. Copy everything into the library.
     let mut report = MoveReport::default();
-    let mut copied: Vec<(&SystemFamily, &Path)> = Vec::new();
+    // The last one is another file of the library that is used from now on.
+    let mut copied: Vec<(&SystemFamily, &Path, Option<PathBuf>)> = Vec::new();
     let mut seen = BTreeSet::new();
     let total = families
         .iter()
@@ -1017,8 +1022,16 @@ pub fn move_system_fonts(
             }),
             ..Default::default()
         };
-        let builds = font_builds(&paths.family_dir(&family.slug));
-        for file in &family.files {
+        let folder = paths.family_dir(&family.slug);
+        let builds = font_builds(&folder);
+        let mut files: Vec<&PathBuf> = family.files.iter().collect();
+        let mut own = Vec::new();
+        if family.keep_newest {
+            own = library_copies(&folder);
+            files = newest_first(files);
+        }
+        let mut added: Vec<Copy> = Vec::new();
+        for file in files {
             // A collection with several families is among the files of each. Others may have
             // been removed since the fonts were listed.
             if !seen.insert(file) {
@@ -1033,6 +1046,16 @@ pub fn move_system_fonts(
                 continue;
             }
             let mut copy = library_copy_of(file, &known);
+            let mut other = None;
+            if copy.is_none()
+                && family.keep_newest
+                && let Some(font) = Copy::alone_in(file)
+            {
+                let own = own.iter().find(|own| own.replaces(&font));
+                let own = own.or_else(|| added.iter().find(|own| own.is_as_new_as(&font)));
+                other = own.map(|own| own.path.clone());
+                copy = other.clone();
+            }
             if copy.is_none() {
                 if has_other_version(file, &builds) {
                     let reason = "My Library has another version of this style. Uninstall one of \
@@ -1062,7 +1085,10 @@ pub fn move_system_fonts(
                 } else {
                     state.set_family_active(&slug, true);
                 }
-                copied.push((family, file));
+                if family.keep_newest {
+                    added.extend(Copy::alone_in(&copy));
+                }
+                copied.push((family, file, other));
             }
         }
     }
@@ -1086,9 +1112,12 @@ pub fn move_system_fonts(
         .filter(|font| font.is_registered)
         .map(|font| (font.family_slug, font.filename))
         .collect();
-    copied.retain(|(_, file)| {
-        let is_replaced = library_copy_of(file, &known)
-            .is_some_and(|copy| active.contains(&place_in_library(&copy)));
+    copied.retain(|(_, file, other)| {
+        let copy = match other {
+            Some(other) => other.exists().then(|| other.clone()),
+            None => library_copy_of(file, &known),
+        };
+        let is_replaced = copy.is_some_and(|copy| active.contains(&place_in_library(&copy)));
         if !is_replaced {
             let reason = "The copy in My Library could not be activated.";
             report.kept.push((file_name(file), reason.to_string()));
@@ -1098,6 +1127,7 @@ pub fn move_system_fonts(
     let not_removed = |err| format!("In My Library, but the old file could not be removed: {err}");
     let (for_everyone, mut own): (Vec<_>, Vec<_>) = copied
         .into_iter()
+        .map(|(family, file, _)| (family, file))
         .partition(|(_, file)| os.removal_of(file) == Removal::NeedsAdmin);
     // Returns whether the file is in use.
     let mut remove = |family: &SystemFamily, file: &Path| {
@@ -1162,6 +1192,26 @@ pub fn move_system_fonts(
     let notes = report.kept.iter();
     snap.add_events(notes.map(|(file, reason)| LibraryIssue::warning(file, reason)));
     Ok((report, snap))
+}
+
+/// The fonts in a folder of the library.
+fn library_copies(folder: &Path) -> Vec<Copy> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .flat_map(|entry| read_copies(&entry.path(), None, None))
+        .collect()
+}
+
+fn newest_first(files: Vec<&PathBuf>) -> Vec<&PathBuf> {
+    let mut files: Vec<(&PathBuf, Option<Copy>)> = files
+        .into_iter()
+        .map(|file| (file, Copy::alone_in(file)))
+        .collect();
+    files.sort_by(|(_, a), (_, b)| match (a, b) {
+        (Some(a), Some(b)) => b.version_key().cmp(&a.version_key()),
+        _ => b.is_some().cmp(&a.is_some()),
+    });
+    files.into_iter().map(|(file, _)| file).collect()
 }
 
 /// Whether one of `builds` is the same style as the font in this file.

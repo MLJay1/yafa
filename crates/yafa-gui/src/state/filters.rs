@@ -73,7 +73,6 @@ impl AppState {
     pub(super) fn select_collection(&mut self, col: Option<String>, effects: &mut Vec<AppEffect>) {
         self.selected_collection = col;
         self.renaming_collection = None;
-        self.confirm_delete_collection = None;
         if self.selected_collection.is_some() {
             self.favorites_only = false;
         }
@@ -101,9 +100,6 @@ impl AppState {
     }
 
     pub(super) fn delete_collection(&mut self, name: String, effects: &mut Vec<AppEffect>) {
-        if self.confirm_delete_collection.as_deref() == Some(name.as_str()) {
-            self.confirm_delete_collection = None;
-        }
         if self.yafa_state.collections.remove(&name).is_some() {
             if self.selected_collection.as_deref() == Some(name.as_str()) {
                 self.selected_collection = None;
@@ -333,7 +329,6 @@ impl AppState {
         self.favorites_only = false;
         self.selected_collection = None;
         self.renaming_collection = None;
-        self.confirm_delete_collection = None;
         self.system_origin_filter = SystemOriginFilter::All;
         self.sample_preset = SamplePreset::Names;
         self.sample_text.clear();

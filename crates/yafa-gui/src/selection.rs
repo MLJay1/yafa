@@ -9,6 +9,7 @@ use iced::{Alignment, Element, Length};
 use yafa_core::normalize_tag;
 use yafa_sources::{FontSourceOffer, LocalStatus};
 
+use crate::doubles::Double;
 use crate::filter_panel::chip;
 use crate::installs::{InstallJob, plural};
 use crate::lettering::{text, text_input};
@@ -61,6 +62,14 @@ pub enum ConfirmAction {
     Uninstall(Vec<(String, String)>),
     /// Slugs and names of active fonts.
     Deactivate(Vec<(String, String)>),
+    /// The name of a collection.
+    DeleteCollection(String),
+    /// Keep only one of several copies of a font.
+    Resolve {
+        double: Box<Double>,
+        /// Some of its files are installed for everyone on this computer.
+        needs_admin: bool,
+    },
     /// Slugs and names of system fonts.
     MoveToLibrary {
         fonts: Vec<(String, String)>,
