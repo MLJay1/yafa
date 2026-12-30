@@ -1,5 +1,6 @@
 //! Pure-Rust `iced` desktop application for `yafa`.
 
+pub mod activity;
 mod cards;
 mod colors;
 mod compare;
@@ -33,6 +34,7 @@ pub mod view;
 pub mod watcher;
 mod widgets;
 
+pub use activity::{ActivityLog, Entry, Outcome, RunningWork, Work};
 pub use context_menu::MenuEntry;
 pub use copy::CopyKind;
 pub use facets::{CardFilters, FilterOptions, InstallFilter};

@@ -9,13 +9,16 @@ use yafa_core::{
     slugify_family,
 };
 use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
-use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily};
+use yafa_sources::{
+    DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind,
+};
 
 use super::{
     AppEffect, AppState, CHECKING_LIBRARY, CatalogSyncResult, LibrarySnapshot, LoadStatus, NavView,
     PendingCollision, REFRESHING, SWITCHING_LIBRARY, SamplePreset, Screen, SyncScope, ToastNotice,
     default_sort_for_view,
 };
+use crate::activity::{Outcome, Work, note_lines};
 use crate::edits::UndoStep;
 use crate::installs::{InstallEnd, InstallJob, InstallStatus, listed, plural};
 use crate::library::{MoveReport, Rebuild, SystemFamily, UninstallReport};
@@ -23,11 +26,13 @@ use crate::selection::{ConfirmAction, active_label, name_or_count};
 use crate::watcher::is_managed_drop_source;
 
 impl AppState {
-    /// How many lines the running and failed installs take. Waiting ones share a line.
+    /// How many lines the running and failed installs and other work with known progress take.
+    /// Waiting installs share a line.
     pub(crate) fn install_lines(&self) -> usize {
         let is_waiting = |job: &&InstallJob| job.status == InstallStatus::Waiting;
         let waiting = self.installs.iter().filter(is_waiting).count();
-        self.installs.len() - waiting + waiting.min(1)
+        let others = self.activity.in_progress().count();
+        self.installs.len() - waiting + waiting.min(1) + others
     }
 
     pub fn install_job(&self, slug: &str) -> Option<&InstallJob> {
@@ -125,6 +130,11 @@ impl AppState {
         self.backup_age = snap.backup_age;
         self.confirm_start_fresh = false;
         self.library_issues.retain(|issue| issue.is_event);
+        if let Some(notice) = &snap.notice {
+            let events: Vec<LibraryIssue> =
+                snap.issues.iter().filter(|n| n.is_event).cloned().collect();
+            self.log_notice(notice, &events);
+        }
         self.add_issues(snap.issues);
         for collision in snap.collisions {
             if self.snoozed_collisions.contains(&collision.incoming_source) {
@@ -344,6 +354,7 @@ impl AppState {
             && self.color_panel.is_none()
             && !self.show_settings
             && !self.show_shortcuts
+            && !self.show_activity
             && !self.show_compare
             && !is_editing_details
     }
@@ -454,6 +465,9 @@ impl AppState {
                     [(_, name)] => format!("Moving '{name}' to Recycle Bin…"),
                     _ => format!("Moving {} fonts to Recycle Bin…", families.len()),
                 });
+                let names: Vec<&str> = families.iter().map(|(_, name)| name.as_str()).collect();
+                let title = format!("Uninstalling {}", name_or_count(&names));
+                self.activity.start(Work::Uninstall, title);
                 let slugs = families.into_iter().map(|(slug, _)| slug).collect();
                 effects.push(AppEffect::UninstallFamilies(slugs));
             }
@@ -482,6 +496,7 @@ impl AppState {
         snapshot: Box<LibrarySnapshot>,
         effects: &mut Vec<AppEffect>,
     ) {
+        self.activity.end(&Work::Uninstall);
         if !self.is_current_library(&snapshot) {
             return;
         }
@@ -510,7 +525,34 @@ impl AppState {
         } else {
             self.add_issues(snapshot.issues.into_iter().filter(|issue| issue.is_event));
         }
-        self.notify(report.toast());
+        let failed = report.failed.iter();
+        let details = failed.map(|(name, reason)| format!("{name}: {reason}"));
+        self.notify_and_log(report.toast(), details.collect());
+    }
+
+    pub(super) fn start_import(&mut self, paths: Vec<PathBuf>, effects: &mut Vec<AppEffect>) {
+        let title = match paths.len() {
+            1 => "Importing fonts".to_string(),
+            count => format!("Importing {count} files or folders"),
+        };
+        self.activity.start(Work::Import, title);
+        effects.push(AppEffect::ImportDroppedPaths(paths));
+    }
+
+    /// The notes about the library, for the clipboard.
+    pub(super) fn notes_as_text(&self) -> String {
+        let mut lines = Vec::new();
+        if !self.missing_active.is_empty() {
+            let fonts = self.missing_active.join(", ");
+            lines.push(format!("Active fonts not in the library: {fonts}"));
+        }
+        for font in &self.fonts_in_use {
+            for file in &font.files {
+                lines.push(format!("Still installed: {}", file.display()));
+            }
+        }
+        lines.extend(note_lines(&self.library_issues));
+        lines.join("\n")
     }
 
     pub(super) fn file_dropped(&mut self, path: PathBuf, effects: &mut Vec<AppEffect>) {
@@ -531,7 +573,7 @@ impl AppState {
     ) {
         if self.screen == Screen::Workspace && !paths.is_empty() {
             self.status_banner = Some("Importing fonts…".to_string());
-            effects.push(AppEffect::ImportDroppedPaths(paths));
+            self.start_import(paths, effects);
         }
     }
 
@@ -542,9 +584,10 @@ impl AppState {
         effects: &mut Vec<AppEffect>,
     ) {
         self.copying_system_fonts.remove(slug);
+        self.activity.end(&Work::Copy(slug.to_string()));
         match result {
             Ok(snapshot) => self.library_reloaded(snapshot, effects),
-            Err(problem) => self.notify(ToastNotice::warning(problem)),
+            Err(problem) => self.report_failure(problem),
         }
     }
 
@@ -658,11 +701,16 @@ impl AppState {
         if families.is_empty() {
             return;
         }
-        let slugs = families.iter().map(|family| family.slug.clone());
-        self.copying_system_fonts.extend(slugs);
+        let slugs: Vec<String> = families.iter().map(|family| family.slug.clone()).collect();
+        self.copying_system_fonts.extend(slugs.iter().cloned());
         self.refresh_selection_summary();
         let names: Vec<&str> = families.iter().map(|f| f.name.as_str()).collect();
-        self.status_banner = Some(format!("Moving {} to My Library…", name_or_count(&names)));
+        let title = format!("Moving {} to My Library", name_or_count(&names));
+        self.status_banner = Some(format!("{title}…"));
+        let work = Work::Move(slugs);
+        self.activity.start(work.clone(), title);
+        self.activity
+            .set_progress(&work, "Waiting".to_string(), 0.0);
         effects.push(AppEffect::MoveSystemFonts(families));
     }
 
@@ -676,18 +724,27 @@ impl AppState {
             self.copying_system_fonts.remove(slug);
         }
         self.refresh_selection_summary();
+        self.activity.end(&Work::Move(slugs.to_vec()));
         match result {
             Ok((report, snapshot)) => {
                 if !self.is_current_library(&snapshot) {
                     return;
                 }
                 self.library_reloaded(snapshot, effects);
-                self.notify(report.toast());
+                let kept = report.kept.iter();
+                let mut details: Vec<String> = kept
+                    .map(|(file, reason)| format!("{file}: {reason}"))
+                    .collect();
+                details.extend(report.in_use.iter().map(|font| {
+                    let files = plural(font.files.len(), "old file");
+                    format!("{}: {files} could not be removed yet", font.name)
+                }));
+                self.notify_and_log(report.toast(), details);
                 self.fonts_in_use.retain(|font| !slugs.contains(&font.slug));
                 self.fonts_in_use.extend(report.in_use);
                 effects.push(AppEffect::ScanSystemFonts);
             }
-            Err(problem) => self.notify(ToastNotice::warning(problem)),
+            Err(problem) => self.report_failure(problem),
         }
     }
 
@@ -772,7 +829,17 @@ impl AppState {
                         .find(|f| f.slug == family)
                         .map_or_else(|| family.to_string(), |f| f.name.clone())
                 });
-                if outcome.needs_attention() {
+                let is_complete = !outcome.needs_attention();
+                self.log(
+                    if is_complete {
+                        Outcome::Completed
+                    } else {
+                        Outcome::Incomplete
+                    },
+                    summary.clone(),
+                    Vec::new(),
+                );
+                if !is_complete {
                     self.notify(ToastNotice::warning(summary));
                 } else if outcome.rebuilt.is_some() {
                     self.notify(ToastNotice::info(summary));
@@ -780,10 +847,18 @@ impl AppState {
                     self.status_banner = Some(summary);
                 }
             }
-            InstallEnd::Cancelled => self.installs.retain(|job| job.slug != slug),
+            InstallEnd::Cancelled => {
+                if let Some(job) = self.install_job(&slug) {
+                    let title = format!("Installing {} was cancelled.", job.name);
+                    self.log(Outcome::Cancelled, title, Vec::new());
+                }
+                self.installs.retain(|job| job.slug != slug);
+            }
             InstallEnd::Failed(reason) => {
                 if let Some(job) = self.installs.iter_mut().find(|job| job.slug == slug) {
-                    job.status = InstallStatus::Failed(reason);
+                    job.status = InstallStatus::Failed(reason.clone());
+                    let title = format!("{} was not {}.", job.name, job.verb());
+                    self.log(Outcome::Failed, title, vec![reason]);
                 }
             }
         }
@@ -895,6 +970,11 @@ impl AppState {
                     return;
                 }
                 let count = outcome.families.len();
+                let failures = self.visible_provider_failures().map(|failure| {
+                    let source = ProviderKind::from_id(&failure.provider_id);
+                    format!("{}: {}", source.display_name(), failure.reason)
+                });
+                let failures: Vec<String> = failures.collect();
                 self.failed_previews.clear();
                 self.show_catalog(outcome.families);
                 let failed = self.visible_provider_failures().count();
@@ -903,11 +983,24 @@ impl AppState {
                     1 => "One online source could not be refreshed.".to_string(),
                     _ => format!("{failed} online sources could not be refreshed."),
                 });
+                let (result, title) = match failed {
+                    0 => (
+                        Outcome::Completed,
+                        "Refreshed the online font lists.".to_string(),
+                    ),
+                    _ => (
+                        Outcome::Incomplete,
+                        self.status_banner.clone().unwrap_or_default(),
+                    ),
+                };
+                self.log(result, title, failures);
                 effects.extend(self.schedule_visible_renders());
                 effects.push(AppEffect::LoadDiagnostics);
             }
             Err(err) => {
-                self.status_banner = Some(format!("Catalog refresh failed: {err}"));
+                let problem = format!("Catalog refresh failed: {err}");
+                self.log(Outcome::Failed, problem.clone(), Vec::new());
+                self.status_banner = Some(problem);
             }
         }
     }
@@ -1004,11 +1097,10 @@ impl AppState {
                         report.missing_families.len()
                     ));
                 }
-                self.notify(ToastNotice::info(msg));
+                self.notify_and_log(ToastNotice::info(msg), Vec::new());
             }
             Err(err) => {
-                let msg = format!("Could not export '{title}': {err}");
-                self.notify(ToastNotice::warning(msg));
+                self.report_failure(format!("Could not export '{title}': {err}"));
             }
         }
     }

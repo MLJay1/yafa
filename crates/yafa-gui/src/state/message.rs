@@ -25,8 +25,8 @@ use crate::copy::CopyKind;
 use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
 use crate::library::{
-    DetailsLookup, MoveReport, Rebuild, Recovery, Rediscovery, SystemFamily, UninstallReport,
-    UpdateCheck,
+    DetailsLookup, MoveProgress, MoveReport, Rebuild, Recovery, Rediscovery, SystemFamily,
+    UninstallReport, UpdateCheck,
 };
 use crate::selection::BatchAction;
 use crate::shortcuts::{KeyCombo, KeyPress, ShortcutAction};
@@ -187,6 +187,12 @@ pub enum Message {
     SystemFontsChanged,
     /// The button in the toast about new system fonts.
     MoveFoundFonts,
+    /// How far a move is.
+    SystemFontsMoving {
+        slugs: Vec<String>,
+        progress: MoveProgress,
+    },
+    FontsImported(Result<Box<LibrarySnapshot>, String>),
     /// All files dropped together have arrived.
     ImportDropped,
     LibraryFilesChanged,
@@ -318,6 +324,14 @@ pub enum Message {
     StartFresh,
     AcceptEmptyLibrary,
     ToggleIssueDetails,
+    /// To the clipboard, as well as the other two below.
+    CopyIssues,
+    CopyToast,
+    CopyActivity(u64),
+    /// The list of what Yafa is doing and has done.
+    ToggleActivity,
+    ToggleActivityDetails(u64),
+    ClearActivity,
     DismissIssues,
     /// Try again to remove the old files of [`crate::AppState::fonts_in_use`].
     RetryMove,

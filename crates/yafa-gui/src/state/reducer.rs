@@ -7,6 +7,7 @@ use super::{
     AppEffect, AppState, CHECKING_LIBRARY, GLYPHS_PER_PAGE, LoadStatus, Message, Screen,
     ToastNotice, code_point,
 };
+use crate::activity::{Outcome, Work};
 use crate::facets;
 use crate::installs::{InstallJob, InstallStatus};
 use crate::library::Recovery;
@@ -347,7 +348,10 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::FamiliesUninstalled(Ok((report, snapshot))) => {
             state.families_uninstalled(report, snapshot, &mut effects)
         }
-        Message::FamiliesUninstalled(Err(err)) => state.notify(ToastNotice::warning(err)),
+        Message::FamiliesUninstalled(Err(err)) => {
+            state.activity.end(&Work::Uninstall);
+            state.report_failure(err);
+        }
         Message::DragFileHovered(hovered) => {
             if state.screen == Screen::Workspace {
                 state.drag_hovered = hovered;
@@ -357,7 +361,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::ImportDropped => {
             let paths = std::mem::take(&mut state.dropped_paths);
             if !paths.is_empty() {
-                effects.push(AppEffect::ImportDroppedPaths(paths));
+                state.start_import(paths, &mut effects);
             }
         }
         Message::ImportFilesPressed => effects.push(AppEffect::PickImportFilesDialog {
@@ -373,6 +377,18 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SystemFontsMoved { slugs, result } => {
             state.system_fonts_moved(&slugs, result, &mut effects)
+        }
+        Message::SystemFontsMoving { slugs, progress } => {
+            state
+                .activity
+                .set_progress(&Work::Move(slugs), progress.detail(), progress.fraction())
+        }
+        Message::FontsImported(result) => {
+            state.activity.end(&Work::Import);
+            match result {
+                Ok(snapshot) => state.library_reloaded(snapshot, &mut effects),
+                Err(problem) => state.report_failure(problem),
+            }
         }
         Message::LibraryFilesChanged => state.library_files_changed(&mut effects),
         Message::ResolveCollision {
@@ -501,6 +517,12 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::DismissProviderFailures => state.provider_failures.clear(),
         Message::StateSaved { revision, problem } => {
             state.edits.saved(revision);
+            if let Some(problem) = problem
+                .as_ref()
+                .filter(|p| state.activation_problem.as_ref() != Some(p))
+            {
+                state.log(Outcome::Failed, problem.clone(), Vec::new());
+            }
             if problem.is_some() || state.status_banner == state.activation_problem {
                 state.status_banner = problem.clone();
             }
@@ -508,7 +530,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         }
         Message::SyncFailed(err) => {
             state.is_checking_library = false;
-            state.notify(ToastNotice::warning(err));
+            state.report_failure(err);
         }
         Message::CatalogLoaded(result) => state.catalog_loaded(result, &mut effects),
         Message::LicenseRead { slug, text } => {
@@ -560,6 +582,18 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             effects.push(AppEffect::RecoverLibrary(Recovery::AcceptEmptyLibrary));
         }
         Message::ToggleIssueDetails => state.show_issue_details = !state.show_issue_details,
+        Message::CopyIssues => effects.push(AppEffect::CopyToClipboard(state.notes_as_text())),
+        Message::CopyToast => {
+            if let Some(toast) = &state.toast {
+                effects.push(AppEffect::CopyToClipboard(toast.message.clone()));
+            }
+        }
+        Message::CopyActivity(id) => {
+            effects.extend(state.activity.text_of(id).map(AppEffect::CopyToClipboard));
+        }
+        Message::ToggleActivity => state.show_activity = !state.show_activity,
+        Message::ToggleActivityDetails(id) => state.activity.toggle(id),
+        Message::ClearActivity => state.activity.clear(),
         Message::DismissIssues => {
             state.library_issues.clear();
             state.fonts_in_use.clear();

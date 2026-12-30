@@ -91,6 +91,8 @@ impl AppState {
             // Blocking collision modal requires an explicit decision; do not leak Escape behind it.
         } else if self.show_shortcuts {
             self.show_shortcuts = false;
+        } else if self.show_activity {
+            self.show_activity = false;
         } else if self.color_panel.is_some() {
             self.color_panel = None;
         } else if self.show_settings {
@@ -133,7 +135,7 @@ impl AppState {
                 height += 38.0;
             }
         }
-        if !self.installs.is_empty() {
+        if self.install_lines() > 0 {
             let lines = self.install_lines() as f32 * 42.0;
             height += lines.min(MAX_INSTALL_LIST_HEIGHT) + 20.0 + GAP;
         }

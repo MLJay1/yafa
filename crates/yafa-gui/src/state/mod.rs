@@ -24,6 +24,7 @@ use yafa_core::{
 use yafa_os::{SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{CacheStats, MergedCatalogFamily};
 
+use crate::activity::ActivityLog;
 use crate::cards::CardPool;
 use crate::context_menu::CardMenu;
 use crate::edits::{EditLog, UndoStack};
@@ -145,6 +146,11 @@ pub struct AppState {
     pub shortcut_edit: Option<ShortcutEdit>,
     /// Whether the overview of all shortcuts is open.
     pub show_shortcuts: bool,
+    /// What is being done and has been done, and whether the list of it is open.
+    pub activity: ActivityLog,
+    pub show_activity: bool,
+    /// The time in seconds since 1970, as of the message being handled.
+    pub now: i64,
     pub hovered_card: Option<String>,
     /// Index of the keyboard-focused card in `cached_cards`.
     pub focused_card_idx: Option<usize>,
@@ -303,6 +309,9 @@ impl AppState {
             shortcuts: ShortcutMap::default(),
             shortcut_edit: None,
             show_shortcuts: false,
+            activity: ActivityLog::default(),
+            show_activity: false,
+            now: 0,
             hovered_card: None,
             focused_card_idx: None,
             selected_cards: HashSet::new(),
@@ -562,6 +571,7 @@ impl AppState {
     pub(crate) fn has_dialog_open(&self) -> bool {
         self.show_settings
             || self.show_shortcuts
+            || self.show_activity
             || self.show_compare
             || self.drawer.is_some()
             || self.confirm.is_some()

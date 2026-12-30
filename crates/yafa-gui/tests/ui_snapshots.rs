@@ -33,10 +33,11 @@ use yafa_gui::shortcuts::{KeyPress, ShortcutAction};
 use yafa_gui::theme::{app_theme, bg_base};
 use yafa_gui::view;
 use yafa_gui::{
-    AppEffect, AppState, BatchAction, CompareChange, CopyKind, DetailsField, GlyphTile, InstallEnd,
-    InstallFilter, LoadStatus, Message, NavView, OverviewMode, OverviewPictures, PendingCollision,
-    Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SettingsPage, SortOrder,
-    SpecimenBitmap, SystemFamily, ToastNotice, apply_message,
+    AppEffect, AppState, BatchAction, CatalogSyncResult, CompareChange, CopyKind, DetailsField,
+    GlyphTile, InstallEnd, InstallFilter, LoadStatus, Message, MoveProgress, MoveStep, NavView,
+    OverviewMode, OverviewPictures, PendingCollision, Picture, PreviewFont, ProviderFailure,
+    Rebuild, RenderedText, SettingsPage, SortOrder, SpecimenBitmap, SystemFamily, ToastNotice,
+    Work, apply_message,
 };
 use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -1232,6 +1233,53 @@ async fn snapshots_of_problems() {
         name: "Open Sans".into(),
     });
     lab.capture("20_uninstall_confirm.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_the_activity() {
+    let mut state = build_demo_state();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    state.now = now.unwrap().as_secs() as i64 - 200;
+    let mut lab = Lab::new(state).await;
+    lab.send(Message::SelectView(NavView::System));
+    lab.send(Message::ToggleActivity);
+    lab.capture("154_activity_empty.png");
+    lab.send(Message::ToggleActivity);
+
+    lab.send(Message::SyncFailed(
+        "The font index could not be opened: disk I/O error".into(),
+    ));
+    lab.send(Message::CatalogSynced(Ok(CatalogSyncResult {
+        families: Vec::new(),
+        attempted: ["fontshare", "nerd_fonts"].map(String::from).into(),
+        failures: vec![ProviderFailure {
+            provider_id: "nerd_fonts".into(),
+            reason: "could not connect to api.github.com".into(),
+        }],
+    })));
+    lab.state.now += 180;
+    lab.send(Message::SelectAllCards);
+    lab.send(Message::Batch(BatchAction::MoveToLibrary));
+    lab.send(Message::AcceptConfirm);
+    let slugs: Vec<String> = match &lab.state.activity.running[0].work {
+        Work::Move(slugs) => slugs.clone(),
+        other => panic!("{other:?}"),
+    };
+    lab.send(Message::SystemFontsMoving {
+        slugs,
+        progress: MoveProgress {
+            step: MoveStep::Copying,
+            done: 72,
+            total: 120,
+        },
+    });
+    lab.capture("155_moving_fonts.png");
+    lab.send(Message::ToggleActivity);
+    lab.send(Message::ToggleActivityDetails(2));
+    lab.capture("156_activity.png");
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.capture("157_activity_smallest_window.png");
 }
 
 #[tokio::test]

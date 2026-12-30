@@ -10,6 +10,7 @@ use yafa_core::{Design, GridLayout, IssueSeverity, LibraryProblem};
 use yafa_os::SystemFontOrigin;
 use yafa_sources::ProviderKind;
 
+use crate::activity::view_activity;
 use crate::colors::{color_button, view_color_panel};
 use crate::compare::view_compare_modal;
 use crate::context_menu::{RightPresses, view_context_menu};
@@ -236,6 +237,10 @@ fn view_workspace<'a>(
         root_layers = root_layers.push(view_shortcuts(state));
     }
 
+    if state.show_activity {
+        root_layers = root_layers.push(view_activity(state));
+    }
+
     if let Some(collision_modal) = view_collision_modal(state) {
         root_layers = root_layers.push(collision_modal);
     }
@@ -392,6 +397,7 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
             Message::ToggleIssueDetails,
             false,
         ),
+        small_btn("Copy", Message::CopyIssues, false),
         small_btn("Dismiss", Message::DismissIssues, false),
     ]
     .spacing(8)
@@ -576,9 +582,9 @@ fn provider_name(id: &str) -> String {
     ProviderKind::from_id(id).display_name().to_string()
 }
 
-/// Running and failed installs.
+/// Running and failed installs, and other work whose progress is known.
 fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
-    if state.installs.is_empty() {
+    if state.install_lines() == 0 {
         return None;
     }
     // Fonts that are not being downloaded yet are only counted.
@@ -589,6 +595,9 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
     let mut list = column![]
         .spacing(8)
         .padding(Padding::ZERO.right(scrollbar_room));
+    for (work, detail, fraction) in state.activity.in_progress() {
+        list = list.push(view_progress(&work.title, fraction, detail, None));
+    }
     for job in state.installs.iter().filter(|job| !is_waiting(job)) {
         list = list.push(view_install_job(job));
     }
@@ -618,23 +627,15 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
     ))
 }
 
-fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
+pub(crate) fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
     let line = row![].spacing(12).align_y(Alignment::Center);
     if !job.is_running() {
         return line
             .push(
                 column![
-                    text(format!(
-                        "{} was not {}",
-                        job.name,
-                        if job.rebuild.is_some() {
-                            "changed"
-                        } else {
-                            "installed"
-                        }
-                    ))
-                    .size(12)
-                    .color(warn_amber()),
+                    text(format!("{} was not {}", job.name, job.verb()))
+                        .size(12)
+                        .color(warn_amber()),
                     text(job.detail()).size(12).color(text_muted()),
                 ]
                 .spacing(2)
@@ -653,16 +654,32 @@ fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
             .into();
     }
 
-    let line = line
+    let cancel = job
+        .can_cancel()
+        .then(|| Message::CancelInstall(job.slug.clone()));
+    let fraction = job.fraction().unwrap_or(0.0);
+    view_progress(&job.name, fraction, job.detail(), cancel)
+}
+
+/// One line about something that is being done, with a bar.
+pub(crate) fn view_progress<'a>(
+    title: &str,
+    fraction: f32,
+    detail: impl text::IntoFragment<'a>,
+    cancel: Option<Message>,
+) -> Element<'a, Message> {
+    let line = row![]
+        .spacing(12)
+        .align_y(Alignment::Center)
         .push(
-            text(truncate_label(&job.name, 34))
+            text(truncate_label(title, 34))
                 .size(12)
                 .color(text_primary())
                 .wrapping(Wrapping::None)
                 .width(Length::Fixed(200.0)),
         )
         .push(
-            progress_bar(0.0..=1.0, job.fraction().unwrap_or(0.0))
+            progress_bar(0.0..=1.0, fraction)
                 .length(Length::Fill)
                 .girth(Length::Fixed(4.0))
                 .style(|_| progress_bar::Style {
@@ -672,16 +689,15 @@ fn view_install_job(job: &InstallJob) -> Element<'_, Message> {
                 }),
         )
         .push(
-            text(job.detail())
+            text(detail)
                 .size(12)
                 .color(text_muted())
                 .wrapping(Wrapping::None)
-                .width(Length::Fixed(130.0)),
+                .width(Length::Fixed(160.0)),
         );
-    let action: Element<'_, Message> = if job.can_cancel() {
-        small_btn("Cancel", Message::CancelInstall(job.slug.clone()), false)
-    } else {
-        space::horizontal().into()
+    let action: Element<'_, Message> = match cancel {
+        Some(cancel) => small_btn("Cancel", cancel, false),
+        None => space::horizontal().into(),
     };
     line.push(
         container(action)
@@ -844,9 +860,18 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             .height(Length::Fill),
         create_col,
         space::vertical().height(10),
-        container(text(status_text).size(11).color(status_color))
-            .height(Length::Fixed(34.0))
-            .clip(true),
+        with_tooltip(
+            button(text(status_text).size(11).color(status_color))
+                .width(Length::Fill)
+                .height(Length::Fixed(34.0))
+                .padding(0)
+                .clip(true)
+                .on_press(Message::ToggleActivity)
+                .style(transparent_btn_style()),
+            "See what Yafa is doing and has done",
+            None,
+            Side::Right,
+        ),
         row![
             with_tooltip(
                 button(

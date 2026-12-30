@@ -94,6 +94,15 @@ impl InstallJob {
         }
     }
 
+    /// What was to be done, as in "Lato was not installed".
+    pub(crate) fn verb(&self) -> &'static str {
+        if self.rebuild.is_some() {
+            "changed"
+        } else {
+            "installed"
+        }
+    }
+
     /// Text for the small button on a font card.
     pub fn button_label(&self) -> String {
         match (&self.status, self.fraction()) {

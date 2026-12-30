@@ -53,6 +53,9 @@ pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
             "Let Yafa take care of them. Other apps keep them.",
         ));
     }
+    if toast.is_warning {
+        content = content.push(small_btn("Copy", Message::CopyToast, false));
+    }
     content = content.push(small_btn("Dismiss", Message::DismissToast, false));
 
     Some(opaque(

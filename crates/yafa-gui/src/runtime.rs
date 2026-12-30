@@ -3,7 +3,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iced::advanced::widget::operate;
 use iced::advanced::widget::operation::focusable;
@@ -36,11 +36,11 @@ use crate::edits::StateEdit;
 use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
-    LoadOptions, Rebuild, UpdateCheck, copy_system_family, describe_problem, fill_missing_details,
-    import_dropped_paths, load_library, move_system_fonts, read_library, read_versions,
-    rebuild_family, recover_library, rediscover_details, resolve_collisions, save_changes,
-    save_edits, save_family_details, save_update_checks, set_family_source, set_family_version,
-    uninstall_families,
+    LoadOptions, MoveProgress, Rebuild, UpdateCheck, copy_system_family, describe_problem,
+    fill_missing_details, import_dropped_paths, load_library, move_system_fonts, read_library,
+    read_versions, rebuild_family, recover_library, rediscover_details, resolve_collisions,
+    save_changes, save_edits, save_family_details, save_update_checks, set_family_source,
+    set_family_version, uninstall_families,
 };
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
@@ -308,6 +308,7 @@ impl YafaApp {
                 | Message::FamiliesUninstalled(Ok(_))
                 | Message::SystemFontsMoved { result: Ok(_), .. }
                 | Message::SystemFontCopied { result: Ok(_), .. }
+                | Message::FontsImported(Ok(_))
                 | Message::DetailsSaved { result: Ok(_), .. }
                 | Message::DetailsRediscovered { result: Ok(_), .. }
                 | Message::UpdateChecked { result: Ok(_), .. }
@@ -324,6 +325,7 @@ impl YafaApp {
         };
         let previous_toast = self.state.toast.clone();
 
+        self.state.now = unix_now_secs();
         let effects = apply_message(&mut self.state, message);
 
         // Keep atomic render epoch and visible-card set synced so queued stale or off-screen
@@ -1091,16 +1093,16 @@ impl YafaApp {
                 };
                 let library = Arc::clone(&self.library);
                 Task::future(async move {
-                    let loaded = library
+                    let imported = library
                         .run(move |access| {
                             let manager = PlatformFontManager::new().ok();
                             let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
                             let snap = import_dropped_paths(paths, os, &dropped)?;
-                            Ok(access.number(snap))
+                            Ok(Box::new(access.number(snap)))
                         })
                         .await
                         .and_then(|inner| inner);
-                    library_message(loaded)
+                    Message::FontsImported(imported)
                 })
             }
             AppEffect::PickImportFilesDialog { allow_woff2 } => Task::future(async move {
@@ -1155,8 +1157,23 @@ impl YafaApp {
                     return Task::none();
                 };
                 let library = Arc::clone(&self.library);
-                Task::future(async move {
-                    let slugs = families.iter().map(|family| family.slug.clone()).collect();
+                streaming_task(move |messages| async move {
+                    let slugs: Vec<String> =
+                        families.iter().map(|family| family.slug.clone()).collect();
+                    let (moving, inbox) = (slugs.clone(), messages.clone());
+                    let mut last = None;
+                    let report = move |progress: MoveProgress| {
+                        // Small files are faster than the eye.
+                        let step = Some(progress.step);
+                        let is_due = last.is_none_or(|(at, of): (Instant, _)| {
+                            of != step || at.elapsed() >= PROGRESS_INTERVAL
+                        });
+                        if is_due {
+                            last = Some((Instant::now(), step));
+                            let slugs = moving.clone();
+                            let _ = inbox.send(Message::SystemFontsMoving { slugs, progress });
+                        }
+                    };
                     let result = library
                         .run(move |access| {
                             let os = PlatformFontManager::new().map_err(|e| e.to_string())?;
@@ -1166,13 +1183,13 @@ impl YafaApp {
                                 &families,
                                 move_to_trash,
                                 std::thread::sleep,
-                                |_| {},
+                                report,
                             )?;
                             Ok((report, Box::new(access.number(snap))))
                         })
                         .await
                         .and_then(|inner| inner);
-                    Message::SystemFontsMoved { slugs, result }
+                    let _ = messages.send(Message::SystemFontsMoved { slugs, result });
                 })
             }
             AppEffect::SaveFamilyDetails { slug, details } => {

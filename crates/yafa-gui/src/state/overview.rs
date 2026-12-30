@@ -16,6 +16,7 @@ use super::{
     SpecimenBitmap, ToastNotice, WATERFALL_SIZES_PX, default_style_index, local_style_options,
     same_style_index, to_render_align,
 };
+use crate::activity::Work;
 use crate::cards::source_name;
 use crate::copy::{self, CopyKind};
 use crate::installs::InstallJob;
@@ -753,7 +754,9 @@ impl AppState {
             .collect();
         let name = self.family_name(&slug);
         if !files.is_empty() && self.copying_system_fonts.insert(slug.clone()) {
-            self.status_banner = Some(format!("Copying '{name}' to My Library…"));
+            let title = format!("Copying '{name}' to My Library");
+            self.status_banner = Some(format!("{title}…"));
+            self.activity.start(Work::Copy(slug.clone()), title);
             effects.push(AppEffect::CopySystemFamily {
                 slug,
                 name,
