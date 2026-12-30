@@ -20,7 +20,8 @@ use crate::model::{
 /// 8 added the notes from `family.toml`.
 /// 9 has no new columns, but more fonts in the catalogs, which must be fetched again.
 /// 10 added [`FONT_UPDATES_TABLE`] and versions in the catalogs.
-const SCHEMA_VERSION: i32 = 10;
+/// 11 added `source_font` to the families.
+const SCHEMA_VERSION: i32 = 11;
 
 /// Installed fonts that had a newer version when their sources were asked last.
 const FONT_UPDATES_TABLE: &str = "
@@ -131,6 +132,8 @@ pub struct FamilyRecord {
     pub designer: Option<String>,
     pub foundry: Option<String>,
     pub source: Option<String>,
+    /// See [`crate::FamilyManifest::source_font`].
+    pub source_font: Option<String>,
     pub source_url: Option<String>,
     pub license: LicenseKind,
     pub license_text_file: Option<String>,
@@ -174,6 +177,8 @@ pub struct FamilySummary {
     pub designer: Option<String>,
     pub foundry: Option<String>,
     pub source: Option<String>,
+    /// See [`crate::FamilyManifest::source_font`].
+    pub source_font: Option<String>,
     pub source_url: Option<String>,
     pub license: LicenseKind,
     pub license_text_file: Option<String>,
@@ -277,7 +282,7 @@ impl CacheDb {
             return Ok(());
         }
 
-        if matches!(version, 7..=9) {
+        if matches!(version, 7..=10) {
             if version == 7 {
                 // Without its stamp, a `family.toml` is read again. It may already have notes.
                 tx.execute_batch(
@@ -285,8 +290,11 @@ impl CacheDb {
                      DELETE FROM family_manifests;",
                 )?;
             }
-            tx.execute_batch("DELETE FROM provider_sync_state;")?;
-            tx.execute_batch(FONT_UPDATES_TABLE)?;
+            if version < 10 {
+                tx.execute_batch("DELETE FROM provider_sync_state;")?;
+                tx.execute_batch(FONT_UPDATES_TABLE)?;
+            }
+            tx.execute_batch("ALTER TABLE local_families ADD COLUMN source_font TEXT;")?;
             tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
             tx.commit()?;
             return Ok(());
@@ -303,6 +311,7 @@ impl CacheDb {
                 "DELETE FROM provider_sync_state;
                  ALTER TABLE local_families ADD COLUMN scripts_json TEXT NOT NULL DEFAULT '[]';
                  ALTER TABLE local_families ADD COLUMN notes TEXT;
+                 ALTER TABLE local_families ADD COLUMN source_font TEXT;
                  ALTER TABLE local_files ADD COLUMN scripts_json TEXT;",
             )?;
             tx.execute_batch(
@@ -369,6 +378,7 @@ impl CacheDb {
                 designer TEXT,
                 foundry TEXT,
                 source TEXT,
+                source_font TEXT,
                 source_url TEXT,
                 license TEXT NOT NULL,
                 license_text_file TEXT,
@@ -666,13 +676,14 @@ impl CacheDb {
                 "INSERT INTO local_families (
                     slug, name, designer, foundry, source, source_url, license, license_text_file,
                     is_variable, style_count, tags_json, axes_json, updated_at, scripts_json,
-                    notes
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                    notes, source_font
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                  ON CONFLICT(slug) DO UPDATE SET
                     name = excluded.name,
                     designer = excluded.designer,
                     foundry = excluded.foundry,
                     source = excluded.source,
+                    source_font = excluded.source_font,
                     source_url = excluded.source_url,
                     license = excluded.license,
                     license_text_file = excluded.license_text_file,
@@ -699,6 +710,7 @@ impl CacheDb {
                 now,
                 scripts_json,
                 family.notes,
+                family.source_font,
             ])?;
 
             let mut rowid_stmt =
@@ -911,7 +923,7 @@ impl CacheDb {
             .query_row(
                 "SELECT slug, name, designer, foundry, source, source_url, license, license_text_file,
                         is_variable, style_count, tags_json, axes_json, updated_at, scripts_json,
-                        notes
+                        notes, source_font
                  FROM local_families WHERE slug = ?1",
                 [slug],
                 row_to_family_summary,
@@ -938,7 +950,7 @@ impl CacheDb {
             let mut stmt = self.conn.prepare(
                 "SELECT f.slug, f.name, f.designer, f.foundry, f.source, f.source_url, f.license,
                         f.license_text_file, f.is_variable, f.style_count, f.tags_json, f.axes_json,
-                        f.updated_at, f.scripts_json, f.notes
+                        f.updated_at, f.scripts_json, f.notes, f.source_font
                  FROM families_fts
                  JOIN local_families f ON f.slug = families_fts.slug
                  WHERE families_fts MATCH ?1
@@ -957,7 +969,7 @@ impl CacheDb {
             let mut stmt = self.conn.prepare(
                 "SELECT slug, name, designer, foundry, source, source_url, license,
                         license_text_file, is_variable, style_count, tags_json, axes_json, updated_at,
-                        scripts_json, notes
+                        scripts_json, notes, source_font
                  FROM local_families
                  ORDER BY name COLLATE NOCASE ASC",
             )?;
@@ -1239,6 +1251,7 @@ fn row_to_family_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<FamilySumm
         license: LicenseKind::from_str_lossy(&license_str),
         license_text_file: row.get(7)?,
         notes: row.get(14)?,
+        source_font: row.get(15)?,
         is_variable: row.get::<_, i32>(8)? != 0,
         style_count: row.get::<_, i64>(9)? as usize,
         tags,

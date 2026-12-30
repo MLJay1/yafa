@@ -951,6 +951,7 @@ fn placeholder_record(file: &IndexedFontFile, face: &ParsedFontMetadata) -> Fami
         designer: face.designer.clone(),
         foundry: face.manufacturer.clone(),
         source: None,
+        source_font: None,
         source_url: face.license_url.clone(),
         license: LicenseKind::Unknown,
         license_text_file: None,
@@ -993,6 +994,7 @@ fn refresh_family_record(
                 slug: slug.to_string(),
                 name: detail.family.name,
                 source: detail.family.source,
+                source_font: detail.family.source_font,
                 source_version: None,
                 source_url: detail.family.source_url,
                 designer: detail.family.designer,
@@ -1038,6 +1040,7 @@ fn refresh_family_record(
         designer: manifest.as_ref().and_then(|m| m.designer.clone()),
         foundry: manifest.as_ref().and_then(|m| m.foundry.clone()),
         source: manifest.as_ref().and_then(|m| m.source.clone()),
+        source_font: manifest.as_ref().and_then(|m| m.source_font.clone()),
         source_url: manifest.as_ref().and_then(|m| m.source_url.clone()),
         license: manifest
             .as_ref()

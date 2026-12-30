@@ -50,6 +50,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     | AppEffect::SaveFamilyDetails { .. }
                     | AppEffect::FillMissingDetails(_)
                     | AppEffect::RediscoverDetails(_)
+                    | AppEffect::LinkFont { .. }
                     | AppEffect::CheckAllForUpdates(_)
                     | AppEffect::CheckForUpdate(_)
                     | AppEffect::ResolveCollisions { .. }
@@ -641,6 +642,34 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::DetailsRediscovered { slug, result } => {
             state.details_rediscovered(&slug, result, &mut effects)
         }
+        Message::OpenLinkPicker => state.open_link_picker(),
+        Message::CloseLinkPicker => state.linking = None,
+        Message::LinkQueryTyped(query) => {
+            if let Some(picker) = &mut state.linking {
+                picker.query = query;
+            }
+        }
+        Message::LinkFont(link) => state.link_font(link, &mut effects),
+        Message::FontLinked {
+            slug,
+            source,
+            result,
+        } => state.font_linked(&slug, source, result, &mut effects),
+        Message::FindDoubles => {
+            state.doubles = None;
+            state.look_for_doubles(&mut effects);
+        }
+        Message::DoublesFound(found) => {
+            if let Some(doubles) = &mut state.doubles {
+                doubles.found = Some(found);
+            }
+        }
+        Message::CloseDoubles => state.doubles = None,
+        Message::ShowDouble {
+            slug,
+            is_in_library,
+        } => state.show_double(slug, is_in_library, &mut effects),
+        Message::MoveDouble(font) => state.ask_to_move(vec![font], 0),
         Message::CheckForUpdate => state.check_for_update(&mut effects),
         Message::UpdateChecked { slug, result } => {
             state.update_checked(&slug, result, &mut effects)

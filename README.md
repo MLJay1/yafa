@@ -22,7 +22,7 @@
 - Search seven online catalogs and your own fonts in one place, with typo-tolerant or exact search.
 - Filter by source, classification, style, script, license and your own tags.
 - Preview every font with your own text, as a list or in up to three columns.
-- Install with one click, and update when the source has a new version.
+- Install with one click, and update when the source has a new version. Fonts from elsewhere can be linked to a source.
 
 **Inspect and compare**
 - View a font as a headline, a paragraph, or in a range of sizes.
@@ -35,6 +35,7 @@
 - Use collections, favorites, tags and notes. Export a collection as a `.zip` file.
 - Import `.ttf`, `.otf` and `.ttc` files, folders and `.zip` archives. `.woff2` files can be converted during import (off by default).
 - Move fonts that you installed without Yafa into the library. Only for fonts that are installed for everyone, Windows asks for administrator rights.
+- Find fonts that you have more than once, in the library or also in the system.
 
 **Customize**
 - Combine eight themes with twelve color palettes, light and dark.

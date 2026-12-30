@@ -10,20 +10,21 @@ use std::sync::Mutex;
 use common::{TestFontSpec, build_test_font};
 use tempfile::TempDir;
 use yafa_core::{
-    ActiveSelection, CacheDb, CollisionPolicy, FamilyDetails, FamilyManifest, FormatPreference,
-    IngestOptions, IngestReport, InstallFamily, LibraryProblem, LicenseKind, YafaPaths, YafaState,
-    ingest_with_options,
+    ActiveSelection, CacheDb, CollisionPolicy, FamilyDetails, FamilyManifest, FontFormat,
+    FontStyle, FormatPreference, IngestOptions, IngestReport, InstallFamily, LibraryProblem,
+    LicenseKind, YafaPaths, YafaState, ingest_with_options,
 };
 use yafa_gui::{
-    AppEffect, AppState, DetailsLookup, LibrarySnapshot, LoadOptions, LoadStatus, Message, NavView,
-    Rebuild, Recovery, SyncScope, SystemFamily, apply_message, copy_system_family,
-    fill_missing_details, import_dropped_paths, load_library, move_system_fonts, read_library,
-    read_versions, rebuild_family, recover_library, rediscover_details, resolve_collision,
-    save_edits, save_family_details, save_update_checks, uninstall_families,
+    AllFonts, AppEffect, AppState, DetailsLookup, DoubleKind, FontLink, LibrarySnapshot,
+    LoadOptions, LoadStatus, Message, NavView, Rebuild, Recovery, SyncScope, SystemFamily,
+    apply_message, copy_system_family, fill_missing_details, find_doubles, import_dropped_paths,
+    link_family, load_library, move_system_fonts, read_library, read_versions, rebuild_family,
+    recover_library, rediscover_details, resolve_collision, save_edits, save_family_details,
+    save_update_checks, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    Removal, SystemFontOrigin,
+    Removal, SystemFontEntry, SystemFontOrigin,
 };
 use yafa_sources::{FontSourceOffer, InstalledVersion, ProviderKind, UpdateStatus};
 
@@ -1305,4 +1306,130 @@ fn an_update_can_replace_static_fonts_with_a_variable_one() {
     let state = lab.saved_state();
     let active = ActiveSelection::files(["Kept-VF.ttf", "Kept-Black.ttf"].map(String::from));
     assert_eq!(state.active["kept-sans"], active);
+}
+
+#[test]
+fn a_link_changes_only_where_a_font_comes_from() {
+    let lab = Lab::used();
+    let file = lab.paths.family_manifest("lato");
+    let mut manifest = FamilyManifest::load(&file).unwrap();
+    manifest.source_version = Some("v1".into());
+    manifest.details_edited = true;
+    manifest.source_url = Some("https://example.com/mine".into());
+    manifest.save(&file).unwrap();
+    let link = FontLink {
+        font: "lato-2".into(),
+        offer: FontSourceOffer {
+            provider: ProviderKind::GoogleFonts,
+            provider_font_id: "lato-2".into(),
+            license: LicenseKind::Ofl,
+            license_url: None,
+            homepage_url: Some("https://example.com/theirs".into()),
+            is_variable: false,
+            download_url: None,
+            version: None,
+            preview_font_url: None,
+            styles: Vec::new(),
+            missing_charsets: Vec::new(),
+        },
+    };
+    let set = |link| {
+        let snap = link_family(lab.paths.clone(), Some(&lab.os), "lato", link).unwrap();
+        let mut families = snap.local_families.into_iter();
+        let lato = families.find(|family| family.slug == "lato").unwrap();
+        (lato.source, lato.source_font)
+    };
+    let linked = (Some("google_fonts".into()), Some("lato-2".into()));
+    assert_eq!(set(Some(&link)), linked);
+    let expected = FamilyManifest {
+        source: linked.0,
+        source_font: linked.1,
+        source_version: None,
+        ..manifest
+    };
+    assert_eq!(FamilyManifest::load(&file).unwrap(), expected);
+    assert_eq!(set(None), (None, None));
+
+    fs::write(&file, "not = [valid").unwrap();
+    assert!(link_family(lab.paths.clone(), None, "lato", None).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "not = [valid");
+}
+
+#[test]
+fn fonts_that_exist_more_than_once_are_found() {
+    let lab = lab_with_kept_sans();
+    let system = lab.paths.root.parent().unwrap().join("system");
+    fs::create_dir_all(&system).unwrap();
+    let kept = lab.paths.family_dir("kept-sans");
+    let entry = |name: &str, family: &str, style: &str, weight| SystemFontEntry {
+        family_name: family.into(),
+        subfamily_name: style.into(),
+        designer: None,
+        foundry: None,
+        path: system.join(name),
+        face_index: 0,
+        format: FontFormat::Ttf,
+        is_variable: false,
+        axes: Vec::new(),
+        weight,
+        style: FontStyle::Normal,
+        origin: SystemFontOrigin::UserInstalled,
+        removal: Removal::Allowed,
+        scripts: Default::default(),
+    };
+    let find = |system: Vec<SystemFontEntry>| {
+        let snap = lab.load();
+        let families = snap.local_families.into_iter();
+        let fonts = AllFonts {
+            library: lab.paths.library.clone(),
+            families: families.map(|family| (family.slug, family.name)).collect(),
+            files: snap.local_files_by_family,
+            system,
+        };
+        let found = find_doubles(&fonts).into_iter();
+        let found = found.map(|double| (double.slug, double.kind, double.can_move));
+        found.collect::<Vec<_>>()
+    };
+    let write =
+        |path: PathBuf, font: TestFontSpec| fs::write(path, build_test_font(&font)).unwrap();
+    let kept_sans = |kind, can_move| ("kept-sans".to_string(), kind, can_move);
+    assert_eq!(find(Vec::new()), []);
+
+    // The same file, then another one with the same style
+    let bold = entry("Bold.ttf", "Kept Sans", "Bold", 700);
+    fs::copy(kept.join("Kept-Bold.ttf"), &bold.path).unwrap();
+    let same = kept_sans(DoubleKind::SameInSystem, true);
+    assert_eq!(find(vec![bold.clone()]), [same]);
+    let mut built_in = bold.clone();
+    built_in.removal = Removal::Never;
+    assert_eq!(
+        find(vec![built_in]),
+        [kept_sans(DoubleKind::SameInSystem, false)]
+    );
+    write(
+        bold.path.clone(),
+        static_font("Bold", 700).with_designer("Else"),
+    );
+    let other = kept_sans(DoubleKind::OtherVersionInSystem, false);
+    assert_eq!(find(vec![bold]), [other]);
+
+    // Another style isn't a double, and neither is one file with two entries.
+    let thin = entry("Thin.ttf", "Kept Sans", "Thin", 100);
+    write(thin.path.clone(), static_font("Thin", 100));
+    let solo = entry("Solo.ttf", "Solo", "Regular", 400);
+    let solo_font = || TestFontSpec::default().with_family("Solo");
+    write(solo.path.clone(), solo_font().with_weight(400));
+    assert_eq!(find(vec![thin, solo.clone(), solo.clone()]), []);
+    let again = entry("Solo-2.ttf", "Solo", "Regular", 400);
+    write(again.path.clone(), solo_font().with_weight(400));
+    let twice = ("solo".to_string(), DoubleKind::TwiceInSystem, false);
+    assert_eq!(find(vec![solo, again]), [twice]);
+
+    write(kept.join("Kept-VF.ttf"), variable_font());
+    write(
+        kept.join("Bold-2.ttf"),
+        static_font("Bold", 700).with_designer("Else"),
+    );
+    let kinds = [DoubleKind::TwiceInLibrary, DoubleKind::BothFormats];
+    assert_eq!(find(Vec::new()), kinds.map(|kind| kept_sans(kind, false)));
 }

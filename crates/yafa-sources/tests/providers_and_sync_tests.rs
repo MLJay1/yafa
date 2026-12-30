@@ -1291,3 +1291,71 @@ async fn foundry_fonts_are_installed_file_by_file_with_their_license() {
         assert!(files.iter().any(|f| f == "LICENSE.txt"), "{files:?}");
     }
 }
+
+#[tokio::test]
+async fn a_linked_font_takes_only_its_own_files_from_a_download() {
+    use yafa_core::FamilyManifest;
+    use yafa_sources::{download_offer_bundle, ingest_downloaded_bundle};
+
+    let http = MockHttp::default();
+    let url = "https://mock/icons.zip";
+    let pack = |own: &str| {
+        ok(build_zip(&[
+            ("Icons-Free.ttf", &minimal_ttf(own, "Regular")),
+            ("Icons-Brands.ttf", &minimal_ttf("Icons Brands", "Regular")),
+        ]))
+    };
+    http.insert(url, pack("Icons Free"));
+    let offer = FontSourceOffer {
+        provider: ProviderKind::FontSquirrel,
+        provider_font_id: "icons".into(),
+        license: LicenseKind::Ofl,
+        license_url: None,
+        homepage_url: None,
+        is_variable: false,
+        download_url: Some(url.into()),
+        version: None,
+        preview_font_url: None,
+        styles: Vec::new(),
+        missing_charsets: Vec::new(),
+    };
+    let (_tmp, paths, db) = test_library();
+    let folder = paths.family_dir("icons-free");
+    std::fs::create_dir_all(&folder).unwrap();
+    // The same font with another file name and content
+    std::fs::write(folder.join("Old.ttf"), minimal_ttf("Icons Free", "Bold")).unwrap();
+    let mut manifest = FamilyManifest::from_metadata(
+        "icons-free".into(),
+        &yafa_core::parse_font_file(&folder.join("Old.ttf")).unwrap()[0],
+        Some("fontsquirrel".into()),
+        LicenseKind::Ofl,
+        None,
+    );
+    manifest.source_font = Some("icons".into());
+    manifest.save(&paths.family_manifest("icons-free")).unwrap();
+
+    let request = request(&offer, "icons-free", "Icons Free");
+    let discard =
+        |_: &std::path::Path| -> std::result::Result<(), String> { panic!("nothing is replaced") };
+    let bundle = download_offer_bundle(&request, &http, &|_| {})
+        .await
+        .unwrap();
+    ingest_downloaded_bundle(&bundle, &request, &paths, &db, Some(&discard)).unwrap();
+    let files = library_files(&paths, "icons-free");
+    assert!(files.contains(&"Icons-Free.ttf".to_string()), "{files:?}");
+    assert!(!files.contains(&"Icons-Brands.ttf".to_string()));
+
+    // The next version has another name, so it is another font.
+    http.insert(url, pack("Icons 2 Free"));
+    let bundle = download_offer_bundle(&request, &http, &|_| {})
+        .await
+        .unwrap();
+    let result = ingest_downloaded_bundle(&bundle, &request, &paths, &db, Some(&discard));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("has no fonts with the name")
+    );
+    assert_eq!(library_files(&paths, "icons-free"), files);
+}

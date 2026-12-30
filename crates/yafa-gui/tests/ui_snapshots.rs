@@ -34,10 +34,10 @@ use yafa_gui::theme::{app_theme, bg_base};
 use yafa_gui::view;
 use yafa_gui::{
     AppEffect, AppState, BatchAction, CatalogSyncResult, CompareChange, CopyKind, DetailsField,
-    GlyphTile, InstallEnd, InstallFilter, LoadStatus, Message, MoveProgress, MoveStep, NavView,
-    OverviewMode, OverviewPictures, PendingCollision, Picture, PreviewFont, ProviderFailure,
-    Rebuild, RenderedText, SettingsPage, SortOrder, SpecimenBitmap, SystemFamily, ToastNotice,
-    Work, apply_message,
+    Double, DoubleKind, GlyphTile, InstallEnd, InstallFilter, LoadStatus, Message, MoveProgress,
+    MoveStep, NavView, OverviewMode, OverviewPictures, PendingCollision, Picture, PreviewFont,
+    ProviderFailure, Rebuild, RenderedText, SettingsPage, SortOrder, SpecimenBitmap, SystemFamily,
+    ToastNotice, Work, apply_message,
 };
 use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
@@ -618,6 +618,7 @@ fn build_demo_state() -> AppState {
             designer: Some("Steve Matteson".into()),
             foundry: Some("Ascender".into()),
             source: Some("google_fonts".into()),
+            source_font: None,
             source_url: Some("https://fonts.google.com/specimen/Open+Sans".into()),
             license: LicenseKind::Ofl,
             license_text_file: None,
@@ -641,6 +642,7 @@ fn build_demo_state() -> AppState {
             designer: Some("Philipp Nurullin".into()),
             foundry: Some("JetBrains".into()),
             source: Some("google_fonts".into()),
+            source_font: None,
             source_url: None,
             license: LicenseKind::Ofl,
             license_text_file: None,
@@ -2497,4 +2499,62 @@ async fn pictures_for_the_readme() {
     lab.send(Message::ToggleSettings);
     window(&mut lab, 760.0);
     lab.capture("readme_themes.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_duplicates_and_links() {
+    let mut state = build_online_state();
+    state.system_fonts_status = LoadStatus::Done;
+    let mut lab = Lab::new(state).await;
+    let double = |slug: &str, name: &str, kind, styles: &[&str], can_move| Double {
+        slug: slug.into(),
+        name: name.into(),
+        kind,
+        styles: styles.iter().map(|line| line.to_string()).collect(),
+        can_move,
+    };
+    let found = vec![
+        double(
+            "lato",
+            "Lato",
+            DoubleKind::OtherVersionInSystem,
+            &["Regular: version 2.015 in My Library, version 1.104 in System"],
+            false,
+        ),
+        double(
+            "jetbrains-mono",
+            "JetBrains Mono",
+            DoubleKind::SameInSystem,
+            &["Regular: version 2.304", "Bold: version 2.304"],
+            true,
+        ),
+        double(
+            "open-sans",
+            "Open Sans",
+            DoubleKind::BothFormats,
+            &["OpenSans-VF.ttf includes 12 static files"],
+            false,
+        ),
+    ];
+    lab.send(Message::ToggleSettings);
+    lab.send(Message::ShowSettingsPage(SettingsPage::Storage));
+    lab.capture("160_storage_settings.png");
+    lab.send(Message::FindDoubles);
+    lab.send(Message::DoublesFound(found));
+    lab.capture("161_duplicates.png");
+    lab.send(Message::ShowDouble {
+        slug: "open-sans".into(),
+        is_in_library: true,
+    });
+    assert!(lab.state.doubles.is_none() && !lab.state.show_settings);
+    lab.state.local_families.iter_mut().for_each(|family| {
+        family.source = Some("system".into());
+    });
+    lab.state.catalog_status = LoadStatus::Done;
+    lab.set_window(Size::new(900.0, 600.0));
+    lab.capture("162_font_without_a_source.png");
+    lab.send(Message::OpenLinkPicker);
+    lab.send(Message::LinkQueryTyped("c".into()));
+    lab.capture("163_link_picker.png");
 }

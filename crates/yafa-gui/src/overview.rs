@@ -1439,7 +1439,21 @@ fn view_rebuild_choices<'a>(
             .style(ghost_btn_style(false));
         tip(button, "Ask the source of this font for a new version")
     });
-    row(check.into_iter().chain(buttons)).spacing(6).into()
+    let link = state.can_link().then(|| {
+        let label = if state.is_linked() {
+            "Change Link…"
+        } else {
+            "Link to a Source…"
+        };
+        let button = label_btn(label, 11.0, text_primary(), 24.0)
+            .padding([0, 10])
+            .on_press(Message::OpenLinkPicker)
+            .style(ghost_btn_style(false));
+        tip(button, "Choose where this font can be updated from")
+    });
+    row(check.into_iter().chain(buttons).chain(link))
+        .spacing(6)
+        .into()
 }
 
 /// Adds the number of a version. Many sources only have codes for them.

@@ -230,6 +230,8 @@ pub struct IngestOptions<'a> {
     pub source_url: Option<&'a str>,
     /// Without it, fonts are grouped by the family name stored inside each file.
     pub family: Option<InstallFamily<'a>>,
+    /// See [`FontBuild::family`]. Fonts of other families are left out.
+    pub only_families: Option<&'a BTreeSet<String>>,
     /// Keep only the preferred build where variable and static files cover the same styles.
     pub format_preference: Option<FormatPreference>,
     /// Used when neither a license file nor the font itself names a license.
@@ -332,6 +334,9 @@ pub fn ingest_with_options(
     let mut stored_hashes: HashSet<String> = HashSet::new();
     let mut stored_licenses: HashSet<String> = HashSet::new();
 
+    if let Some(wanted) = options.only_families {
+        fonts.retain(|font| wanted.contains(FontBuild::of(&font.metadata).family()));
+    }
     if options.family.is_some() {
         drop_web_builds(&mut fonts);
     }

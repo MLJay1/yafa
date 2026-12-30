@@ -187,6 +187,7 @@ fn export_collection_zip_bundles_fonts_licenses_readme_and_tracks_missing() {
         slug: "alpha-sans".to_string(),
         name: "Alpha Sans".to_string(),
         source: Some("fontshare".to_string()),
+        source_font: None,
         source_version: None,
         source_url: Some("https://example.com/alpha-sans".to_string()),
         designer: Some("Ada Lovelace".to_string()),

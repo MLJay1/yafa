@@ -93,6 +93,10 @@ impl AppState {
             self.show_shortcuts = false;
         } else if self.show_activity {
             self.show_activity = false;
+        } else if self.linking.is_some() {
+            self.linking = None;
+        } else if self.doubles.is_some() {
+            self.doubles = None;
         } else if self.color_panel.is_some() {
             self.color_panel = None;
         } else if self.show_settings {

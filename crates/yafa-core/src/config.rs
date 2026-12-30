@@ -952,6 +952,10 @@ pub struct FamilyManifest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// The slug that `source` has the font under, if that isn't `slug`. The user has linked the
+    /// two, and downloads can hold more fonts than this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_font: Option<String>,
     /// What `source` called the version of the files when they were downloaded. Only comparable
     /// with what the same source says later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1135,6 +1139,7 @@ impl FamilyManifest {
             slug,
             name: meta.family_name.clone(),
             source,
+            source_font: None,
             source_version: None,
             source_url: meta.license_url.clone(),
             designer: meta.designer.clone(),
@@ -1237,6 +1242,7 @@ mod tests {
             slug: "lato".into(),
             name: "Lato".into(),
             source: Some("google_fonts".into()),
+            source_font: None,
             source_version: None,
             source_url: Some(LICENSE_PAGE.into()),
             designer: Some("Me".into()),

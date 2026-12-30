@@ -19,6 +19,7 @@ use yafa_sources::{FontSourceOffer, InstalledVersion, UpdateStatus};
 
 use crate::edits::StateEdit;
 use crate::installs::{listed, plural};
+use crate::linking::FontLink;
 use crate::state::{LibrarySnapshot, ToastNotice};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -630,6 +631,36 @@ pub fn rebuild_family(
         )]);
     }
     Ok((report, snap))
+}
+
+/// Links a font to one from an online list, or removes the link. The files stay as they are.
+pub fn link_family(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    slug: &str,
+    link: Option<&FontLink>,
+) -> Result<LibrarySnapshot, String> {
+    let file = paths.family_manifest(slug);
+    let mut manifest =
+        FamilyManifest::load(&file).map_err(|err| format!("Nothing was changed, because {err}"))?;
+    manifest.source = link.map(|link| link.offer.provider.as_str().to_string());
+    manifest.source_font = link
+        .map(|link| link.font.clone())
+        .filter(|font| font != slug);
+    // It is not known which version the files are.
+    manifest.source_version = None;
+    if let Some(url) = link.and_then(|link| link.offer.homepage_url.clone())
+        && !manifest.details_edited
+    {
+        manifest.source_url = Some(url);
+    }
+    manifest
+        .save(&file)
+        .map_err(|err| format!("The link could not be saved: {err}"))?;
+    if let Ok(db) = CacheDb::open(&paths.cache_db) {
+        let _ = db.delete_font_update(slug);
+    }
+    Ok(load_library(paths, os, LoadOptions::again()))
 }
 
 /// Remembers that the files of a font come from another source now.

@@ -25,6 +25,7 @@ fn overview() -> AppState {
         designer: None,
         foundry: None,
         source: None,
+        source_font: None,
         source_url: None,
         license: LicenseKind::Ofl,
         license_text_file: None,

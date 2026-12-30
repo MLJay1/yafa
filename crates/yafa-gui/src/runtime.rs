@@ -32,15 +32,16 @@ use yafa_sources::{
 };
 
 use crate::dialogs::RENAME_INPUT_ID;
+use crate::doubles::find_doubles;
 use crate::edits::StateEdit;
 use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
     LoadOptions, MoveProgress, Rebuild, UpdateCheck, copy_system_family, describe_problem,
-    fill_missing_details, import_dropped_paths, load_library, move_system_fonts, read_library,
-    read_versions, rebuild_family, recover_library, rediscover_details, resolve_collisions,
-    save_changes, save_edits, save_family_details, save_update_checks, set_family_source,
-    set_family_version, uninstall_families,
+    fill_missing_details, import_dropped_paths, link_family, load_library, move_system_fonts,
+    read_library, read_versions, rebuild_family, recover_library, rediscover_details,
+    resolve_collisions, save_changes, save_edits, save_family_details, save_update_checks,
+    set_family_source, set_family_version, uninstall_families,
 };
 use crate::log_file;
 use crate::selection::BATCH_TAG_INPUT_ID;
@@ -99,6 +100,7 @@ pub struct YafaApp {
     start_view_save_seq: Arc<AtomicU64>,
     app_updates_save_seq: Arc<AtomicU64>,
     system_scan_slot: RenderSlot,
+    doubles_slot: RenderSlot,
     card_preview_slot: RenderSlot,
     drawer_slot: RenderSlot,
     glyph_slot: RenderSlot,
@@ -193,6 +195,7 @@ impl YafaApp {
             start_view_save_seq: Arc::new(AtomicU64::new(0)),
             app_updates_save_seq: Arc::new(AtomicU64::new(0)),
             system_scan_slot: RenderSlot::default(),
+            doubles_slot: RenderSlot::default(),
             card_preview_slot: RenderSlot::default(),
             drawer_slot: RenderSlot::default(),
             glyph_slot: RenderSlot::default(),
@@ -315,6 +318,7 @@ impl YafaApp {
                 | Message::FontsImported(Ok(_))
                 | Message::DetailsSaved { result: Ok(_), .. }
                 | Message::DetailsRediscovered { result: Ok(_), .. }
+                | Message::FontLinked { result: Ok(_), .. }
                 | Message::UpdateChecked { result: Ok(_), .. }
         );
         let is_state_saved = matches!(&message, Message::StateSaved { .. });
@@ -1255,6 +1259,43 @@ impl YafaApp {
                         .await
                         .and_then(|inner| inner);
                     Message::DetailsRediscovered { slug, result }
+                })
+            }
+            AppEffect::LinkFont { slug, link } => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let source = link
+                        .as_ref()
+                        .map(|link| link.offer.provider.display_name().to_string());
+                    let family = slug.clone();
+                    let result = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let snap = link_family(paths, os, &family, link.as_deref())?;
+                            Ok(Box::new(access.number(snap)))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    Message::FontLinked {
+                        slug,
+                        source,
+                        result,
+                    }
+                })
+            }
+            AppEffect::FindDoubles(fonts) => {
+                let ticket = self.doubles_slot.next();
+                Task::future(async move {
+                    let search = move || find_doubles(&fonts);
+                    let found = tokio::task::spawn_blocking(search).await;
+                    if !ticket.is_current() {
+                        return Message::Noop;
+                    }
+                    Message::DoublesFound(found.unwrap_or_default())
                 })
             }
             AppEffect::CheckAllForUpdates(fonts) => {

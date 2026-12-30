@@ -11,6 +11,7 @@ use super::overview::offers_of;
 use super::{AppEffect, AppState, LoadStatus, ToastNotice};
 use crate::installs::InstallJob;
 use crate::library::{Rebuild, UpdateCheck};
+use crate::linking::online_slug;
 
 impl AppState {
     pub(super) fn app_version_checked(
@@ -76,7 +77,8 @@ impl AppState {
 
     fn find_update_offer(&self, slug: &str) -> Option<(FormatPreference, &FontSourceOffer)> {
         let family = self.local_families.iter().find(|f| f.slug == slug)?;
-        let online = self.online_families.iter().find(|f| f.slug == slug)?;
+        let online = online_slug(family);
+        let online = self.online_families.iter().find(|f| f.slug == online)?;
         self.update_offer(family, online)
     }
 
@@ -111,7 +113,7 @@ impl AppState {
             .local_families
             .iter()
             .filter_map(|family| {
-                let (_, offer) = self.update_offer(family, online.get(family.slug.as_str())?)?;
+                let (_, offer) = self.update_offer(family, online.get(online_slug(family))?)?;
                 self.is_provider_enabled(offer.provider.as_str())
                     .then(|| self.installed_version(&family.slug, offer))
             })

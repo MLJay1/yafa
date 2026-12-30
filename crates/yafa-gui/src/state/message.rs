@@ -23,12 +23,14 @@ use super::{
     SettingsPage, SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice,
 };
 use crate::copy::CopyKind;
+use crate::doubles::{AllFonts, Double};
 use crate::facets::InstallFilter;
 use crate::installs::InstallEnd;
 use crate::library::{
     DetailsLookup, MoveProgress, MoveReport, Rebuild, Recovery, Rediscovery, SystemFamily,
     UninstallReport, UpdateCheck,
 };
+use crate::linking::FontLink;
 use crate::selection::BatchAction;
 use crate::shortcuts::{KeyCombo, KeyPress, ShortcutAction};
 
@@ -358,6 +360,28 @@ pub enum Message {
         slug: String,
         result: Result<Rediscovery, String>,
     },
+    /// Lets the user choose the online font that the one in the overview is the same as.
+    OpenLinkPicker,
+    CloseLinkPicker,
+    LinkQueryTyped(String),
+    /// Or forgets the one it was linked to.
+    LinkFont(Option<Box<FontLink>>),
+    FontLinked {
+        slug: String,
+        /// The name of the source, unless the link was removed.
+        source: Option<String>,
+        result: Result<Box<LibrarySnapshot>, String>,
+    },
+    /// Shows which fonts exist more than once.
+    FindDoubles,
+    DoublesFound(Vec<Double>),
+    CloseDoubles,
+    ShowDouble {
+        slug: String,
+        is_in_library: bool,
+    },
+    /// Slug and name of a font that is in the system as well.
+    MoveDouble((String, String)),
     /// Asks the source of the font in the overview for a new version.
     CheckForUpdate,
     UpdateChecked {
@@ -491,6 +515,8 @@ impl Message {
                 | Self::EditDetails
                 | Self::SaveDetails
                 | Self::RediscoverDetails
+                | Self::LinkFont(_)
+                | Self::MoveDouble(_)
                 | Self::CheckForUpdate
                 | Self::UpdateFont(_)
                 | Self::UpdateAllFonts
@@ -663,6 +689,11 @@ pub enum AppEffect {
     /// Without asking, so nothing is said about it either.
     FillMissingDetails(Vec<DetailsLookup>),
     RediscoverDetails(DetailsLookup),
+    LinkFont {
+        slug: String,
+        link: Option<Box<FontLink>>,
+    },
+    FindDoubles(Box<AllFonts>),
     /// Unless that was done today.
     CheckAllForUpdates(Vec<InstalledVersion>),
     CheckForUpdate(InstalledVersion),

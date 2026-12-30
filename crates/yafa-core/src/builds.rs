@@ -36,6 +36,11 @@ impl FontBuild {
         }
     }
 
+    /// The family without the words that only tell the format.
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
     pub fn is_variable(&self) -> bool {
         self.key.is_variable
     }

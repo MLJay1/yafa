@@ -13,8 +13,8 @@ use yafa_core::{
 use yafa_gui::{
     AppEffect, AppState, CatalogSyncResult, CompareChange, CompareFontItem, ConfirmAction,
     DetailsEditor, DetailsField, DetailsLookup, DrawerState, InstallEnd, InstallOutcome,
-    LibrarySnapshot, Message, PreviewFont, PreviewInk, Rebuild, RebuildReport, Rediscovery,
-    UpdateCheck, apply_message,
+    LibrarySnapshot, LoadStatus, Message, PreviewFont, PreviewInk, Rebuild, RebuildReport,
+    Rediscovery, UpdateCheck, apply_message,
 };
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind, UpdateStatus};
 
@@ -40,6 +40,7 @@ fn family(slug: &str) -> FamilySummary {
         designer: None,
         foundry: None,
         source: Some("google_fonts".into()),
+        source_font: None,
         source_url: None,
         license: LicenseKind::Unknown,
         license_text_file: None,
@@ -910,4 +911,30 @@ fn the_user_can_check_a_single_font() {
     answer(offline, "no connection", true);
     answer(UpdateStatus::Available(id()), "new version", false);
     assert_eq!(state.font_updates["fixed"], "v2");
+}
+
+#[test]
+fn a_linked_font_is_updated_from_the_font_it_is_linked_to() {
+    let mut state = workspace();
+    state.catalog_status = LoadStatus::Done;
+    let mut snap = snapshot(&state);
+    // An online font has the name of this one, but it is linked to another.
+    snap.local_families[0].source = Some("fontshare".into());
+    snap.local_families[0].source_font = Some("other".into());
+    reload(&mut state, snap);
+    let mut other = state.online_families[0].clone();
+    other.slug = "other".into();
+    other.primary_source.download_url = Some("https://example.com/other.zip".into());
+    state.online_families.push(other);
+
+    apply_message(&mut state, Message::OpenDrawer("local:fixed".into()));
+    let effects = apply_message(&mut state, Message::CheckForUpdate);
+    let [AppEffect::CheckForUpdate(font)] = &effects[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(font.slug, "fixed");
+    let url = font.offer.download_url.as_deref();
+    assert_eq!(url, Some("https://example.com/other.zip"));
+    let (_, offer) = state.rebuild_choices()[0];
+    assert_eq!(offer.download_url.as_deref(), url);
 }

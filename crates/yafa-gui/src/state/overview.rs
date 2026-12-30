@@ -21,6 +21,7 @@ use crate::cards::source_name;
 use crate::copy::{self, CopyKind};
 use crate::installs::InstallJob;
 use crate::library::{DetailsLookup, Rebuild, Rediscovery};
+use crate::linking::online_slug;
 use crate::overview::known_license;
 use crate::selection::ConfirmAction;
 
@@ -32,7 +33,7 @@ fn is_from(offer: &FontSourceOffer, family: &FamilySummary) -> bool {
     family.source.as_deref() == Some(offer.provider.as_str())
 }
 
-pub(super) fn offers_of(family: &MergedCatalogFamily) -> impl Iterator<Item = &FontSourceOffer> {
+pub(crate) fn offers_of(family: &MergedCatalogFamily) -> impl Iterator<Item = &FontSourceOffer> {
     std::iter::once(&family.primary_source).chain(&family.alternative_sources)
 }
 
@@ -287,7 +288,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn open_drawer(&mut self, id_or_slug: String, effects: &mut Vec<AppEffect>) {
+    pub(crate) fn open_drawer(&mut self, id_or_slug: String, effects: &mut Vec<AppEffect>) {
         let found = self
             .cached_cards
             .iter()
@@ -407,7 +408,7 @@ impl AppState {
     }
 
     /// Closes the overview, unless that would throw away what the user has typed.
-    pub(super) fn close_drawer(&mut self) {
+    pub(crate) fn close_drawer(&mut self) {
         let editor = self.drawer.as_ref().and_then(|d| d.editor.as_ref());
         if editor.is_some_and(|editor| editor.is_changed() && !editor.is_saving) {
             self.notify(ToastNotice::warning(
@@ -485,7 +486,7 @@ impl AppState {
         find: impl Fn(&str) -> Option<&'a MergedCatalogFamily>,
     ) -> Option<(String, FamilyDetails)> {
         let name = slugify_family(&family.name);
-        let online = find(&family.slug).or_else(|| find(&name));
+        let online = find(online_slug(family)).or_else(|| find(&name));
         let from_own_source = |online| offers_of(online).find(|offer| is_from(offer, family));
         let starts_name = |online: &&MergedCatalogFamily| {
             name.strip_prefix(&online.slug)
@@ -646,7 +647,8 @@ impl AppState {
             return Vec::new();
         };
         let installed = self.local_families.iter().find(|f| f.slug == drawer.slug);
-        let online = self.online_families.iter().find(|f| f.slug == drawer.slug);
+        let online = installed.map_or(drawer.slug.as_str(), online_slug);
+        let online = self.online_families.iter().find(|f| f.slug == online);
         let (Some(installed), Some(online)) = (installed, online) else {
             return Vec::new();
         };

@@ -180,6 +180,7 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
             designer: None,
             foundry: None,
             source: None,
+            source_font: None,
             source_url: None,
             license: LicenseKind::Ofl,
             license_text_file: None,
@@ -216,7 +217,8 @@ fn upgrade_from_version_2_keeps_the_local_index_and_refetches_catalogs() {
 const OLDER_THAN_5: &str = "DROP TABLE family_manifests; DROP TABLE system_font_files;";
 const OLDER_THAN_7: &str = "ALTER TABLE local_families DROP COLUMN scripts_json;
                             ALTER TABLE local_files DROP COLUMN scripts_json;
-                            ALTER TABLE local_families DROP COLUMN notes;";
+                            ALTER TABLE local_families DROP COLUMN notes;
+                            ALTER TABLE local_families DROP COLUMN source_font;";
 
 #[test]
 fn upgrade_from_version_4_keeps_the_catalogs() {
@@ -279,8 +281,12 @@ fn upgrade_from_version_7_keeps_everything_but_reads_family_files_again() {
     db.upsert_provider_sync_state(&state).unwrap();
     drop(db);
     let old = Connection::open(&path).unwrap();
-    old.execute_batch("ALTER TABLE local_families DROP COLUMN notes; PRAGMA user_version = 7;")
-        .unwrap();
+    old.execute_batch(
+        "ALTER TABLE local_families DROP COLUMN notes;
+         ALTER TABLE local_families DROP COLUMN source_font;
+         PRAGMA user_version = 7;",
+    )
+    .unwrap();
     drop(old);
 
     let db = CacheDb::open(&path).unwrap();

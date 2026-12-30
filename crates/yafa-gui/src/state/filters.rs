@@ -27,7 +27,7 @@ impl AppState {
         self.sort_order = default_sort_for_view(self.active_view);
     }
 
-    pub(super) fn select_view(&mut self, view: NavView, effects: &mut Vec<AppEffect>) {
+    pub(crate) fn select_view(&mut self, view: NavView, effects: &mut Vec<AppEffect>) {
         self.active_view = view;
         self.show_filters = false;
         self.choose_start_view = false;

@@ -356,6 +356,7 @@ fn view_sources_page(state: &AppState) -> Element<'_, Message> {
 fn view_storage_page(state: &AppState) -> Element<'_, Message> {
     column![
         view_library_setting(state),
+        view_doubles_setting(state),
         view_preview_cache_setting(state)
     ]
     .spacing(10)
@@ -485,6 +486,29 @@ fn view_library_setting(state: &AppState) -> Element<'_, Message> {
             text("Holds your fonts, favorites, tags and collections. Put it into a synced folder to use it on several computers.")
                 .size(11)
                 .color(text_muted()),
+        ]
+        .spacing(6),
+    )
+}
+
+fn view_doubles_setting(state: &AppState) -> Element<'_, Message> {
+    let find = label_btn("Find Duplicates…", 11.0, text_primary(), 28.0)
+        .on_press_maybe(state.paths.is_some().then_some(Message::FindDoubles))
+        .style(ghost_btn_style(false));
+    outlined(
+        column![
+            row![
+                text("Duplicate fonts").size(14).color(text_primary()),
+                space::horizontal(),
+                find,
+            ]
+            .align_y(Alignment::Center),
+            text(
+                "Lists fonts that are in your library and in the system, in different versions, \
+                 or in several files. Nothing is changed.",
+            )
+            .size(11)
+            .color(text_muted()),
         ]
         .spacing(6),
     )

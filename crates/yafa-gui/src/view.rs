@@ -19,11 +19,13 @@ use crate::dialogs::{
     view_active_bar, view_collection_bar, view_collision_modal, view_confirm_modal,
     view_drag_drop_overlay, view_toast,
 };
+use crate::doubles::view_doubles;
 use crate::filter_panel::{bar_chips, chip, view_filter_button, view_filter_panel};
 use crate::grid::view_grid;
 use crate::installs::{InstallJob, InstallStatus, plural};
 use crate::lettering::{label_font, text, text_input};
 use crate::library::describe_problem;
+use crate::linking::view_link_picker;
 use crate::overview::view_overview_modal;
 use crate::selection::view_selection_bar;
 use crate::settings::view_settings_modal;
@@ -236,6 +238,14 @@ fn view_workspace<'a>(
 
     if state.show_shortcuts {
         root_layers = root_layers.push(view_shortcuts(state));
+    }
+
+    if let Some(doubles) = &state.doubles {
+        root_layers = root_layers.push(view_doubles(state, doubles));
+    }
+
+    if let Some(picker) = &state.linking {
+        root_layers = root_layers.push(view_link_picker(state, picker));
     }
 
     if state.show_activity {

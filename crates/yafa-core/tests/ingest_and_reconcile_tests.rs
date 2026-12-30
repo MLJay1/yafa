@@ -748,6 +748,7 @@ fn scripts_are_added_to_an_index_of_an_older_version() {
             "ALTER TABLE local_families DROP COLUMN scripts_json;
              ALTER TABLE local_files DROP COLUMN scripts_json;
              ALTER TABLE local_families DROP COLUMN notes;
+             ALTER TABLE local_families DROP COLUMN source_font;
              UPDATE local_families SET updated_at = 5;
              PRAGMA user_version = 6;",
         )

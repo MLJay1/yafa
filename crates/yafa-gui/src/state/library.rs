@@ -357,7 +357,7 @@ impl AppState {
             && self.color_panel.is_none()
             && !self.show_settings
             && !self.show_shortcuts
-            && !self.show_activity
+            && !self.has_window_open()
             && !self.show_compare
             && !is_editing_details
     }
@@ -625,6 +625,7 @@ impl AppState {
         effects.extend(self.schedule_visible_renders());
         self.is_checking_system = false;
         self.finish_refresh();
+        self.refresh_doubles(effects);
         if new.is_empty() {
             return;
         }
@@ -1033,7 +1034,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn library_reloaded(
+    pub(crate) fn library_reloaded(
         &mut self,
         snapshot: Box<LibrarySnapshot>,
         effects: &mut Vec<AppEffect>,
@@ -1051,6 +1052,7 @@ impl AppState {
         self.show_library(*snapshot, effects);
         self.is_checking_library = false;
         self.finish_refresh();
+        self.refresh_doubles(effects);
         if self.catalog_status == LoadStatus::Done
             && self.online_families.is_empty()
             && !self.has_tried_catalogs

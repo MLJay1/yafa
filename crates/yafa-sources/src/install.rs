@@ -10,8 +10,9 @@ use futures_util::stream::{self, StreamExt, TryStreamExt};
 use serde::Deserialize;
 use tempfile::TempDir;
 use yafa_core::{
-    CacheDb, CollisionPolicy, Discard, FontFormat, FormatPreference, IngestOptions, IngestReport,
-    InstallFamily, NerdFontVariant, YafaPaths, ingest_with_options,
+    CacheDb, CollisionPolicy, Discard, FamilyManifest, FontBuild, FontFormat, FormatPreference,
+    IngestOptions, IngestReport, InstallFamily, NerdFontVariant, YafaPaths, ingest_with_options,
+    parse_font_file,
 };
 
 use crate::archive::{XZ_MAGIC, unpack_nerd_fonts};
@@ -157,6 +158,12 @@ pub fn ingest_downloaded_bundle(
         }
     };
 
+    // The download of a linked font can hold others, which must not end up in its folder.
+    let is_linked = replace.is_some()
+        && FamilyManifest::load(&paths.family_manifest(request.family.slug))
+            .is_ok_and(|manifest| manifest.source_font.is_some());
+    let own_families = is_linked.then(|| families_in(&paths.family_dir(request.family.slug)));
+
     let known_fonts = db.known_font_paths(&paths.library)?;
     let report = ingest_with_options(
         &source,
@@ -171,6 +178,7 @@ pub fn ingest_downloaded_bundle(
             source_label: Some(offer.provider.as_str()),
             source_url: offer.homepage_url.as_deref(),
             family: Some(request.family),
+            only_families: own_families.as_ref(),
             format_preference: Some(request.format_preference),
             fallback_license: offer.license,
             convert_woff2: false,
@@ -186,12 +194,28 @@ pub fn ingest_downloaded_bundle(
         && report.duplicates_skipped == 0
         && report.collisions.is_empty()
     {
+        if is_linked {
+            return Err(SourceError::Parse(format!(
+                "the download from {} has no fonts with the name of this one",
+                offer.provider.display_name()
+            )));
+        }
         return Err(SourceError::Parse(format!(
             "the download from {} contained no desktop fonts",
             offer.provider.display_name()
         )));
     }
     Ok(report)
+}
+
+/// See [`FontBuild::family`].
+fn families_in(folder: &Path) -> BTreeSet<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter_map(|entry| parse_font_file(&entry.path()).ok())
+        .flatten()
+        .map(|font| FontBuild::of(&font).family().to_string())
+        .collect()
 }
 
 /// Downloads a font offer and files it in the library.

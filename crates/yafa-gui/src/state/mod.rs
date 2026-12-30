@@ -27,10 +27,12 @@ use yafa_sources::{AppVersion, CacheStats, MergedCatalogFamily};
 use crate::activity::ActivityLog;
 use crate::cards::CardPool;
 use crate::context_menu::CardMenu;
+use crate::doubles::Doubles;
 use crate::edits::{EditLog, UndoStack};
 use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
 use crate::library::SystemFamily;
+use crate::linking::LinkPicker;
 use crate::selection::{ConfirmAction, SelectionSummary};
 use crate::shortcuts::{ShortcutEdit, ShortcutMap};
 use model::{
@@ -48,6 +50,7 @@ pub use model::{
     SortOrder, SpecimenBitmap, SyncScope, SystemOriginFilter, ToastNotice, WATERFALL_SIZES_PX,
     WeightAxis, code_point, default_sort_for_view,
 };
+pub(crate) use overview::offers_of;
 pub use reducer::apply_message;
 
 pub const DEFAULT_HEADLINE_TEXT: &str = "The Quick Brown Fox";
@@ -149,6 +152,10 @@ pub struct AppState {
     /// What is being done and has been done, and whether the list of it is open.
     pub activity: ActivityLog,
     pub show_activity: bool,
+    /// Set while the list of fonts that exist more than once is open.
+    pub doubles: Option<Doubles>,
+    /// Set while the user links an installed font to an online one.
+    pub linking: Option<LinkPicker>,
     /// The time in seconds since 1970, as of the message being handled.
     pub now: i64,
     pub hovered_card: Option<String>,
@@ -317,6 +324,8 @@ impl AppState {
             show_shortcuts: false,
             activity: ActivityLog::default(),
             show_activity: false,
+            doubles: None,
+            linking: None,
             now: 0,
             hovered_card: None,
             focused_card_idx: None,
@@ -576,11 +585,16 @@ impl AppState {
         self.color_panel.is_some() || self.has_dialog_open()
     }
 
+    /// Whether one of the windows is open that can be in front of all other dialogs.
+    pub(crate) fn has_window_open(&self) -> bool {
+        self.show_activity || self.doubles.is_some() || self.linking.is_some()
+    }
+
     /// Whether a dialog is open. The colors for previews are only a panel.
     pub(crate) fn has_dialog_open(&self) -> bool {
         self.show_settings
             || self.show_shortcuts
-            || self.show_activity
+            || self.has_window_open()
             || self.show_compare
             || self.drawer.is_some()
             || self.confirm.is_some()

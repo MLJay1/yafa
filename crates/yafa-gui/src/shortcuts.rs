@@ -471,7 +471,7 @@ impl AppState {
             || self.confirm.is_some()
             || !self.pending_collisions.is_empty()
             || self.show_shortcuts
-            || self.show_activity
+            || self.has_window_open()
             || self.color_panel.is_some();
         if is_blocked {
             return None;
@@ -512,7 +512,8 @@ impl AppState {
         }
         let is_asking = self.confirm.is_some() || !self.pending_collisions.is_empty();
         let is_free = !self.has_modal_open();
-        let is_covered = self.show_shortcuts || self.show_activity || self.color_panel.is_some();
+        let is_covered =
+            self.show_shortcuts || self.has_window_open() || self.color_panel.is_some();
         let when = |is_possible: bool, message| is_possible.then_some(message);
         match action {
             ShortcutAction::FocusSearch => when(is_free, Message::FocusSearchShortcut),

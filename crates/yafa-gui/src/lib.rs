@@ -9,6 +9,7 @@ mod copy;
 mod dashes;
 mod design;
 mod dialogs;
+pub mod doubles;
 pub mod edits;
 mod facets;
 mod filter_panel;
@@ -17,6 +18,7 @@ mod icon;
 pub mod installs;
 pub mod lettering;
 pub mod library;
+pub mod linking;
 pub mod log_file;
 mod overview;
 pub mod runtime;
@@ -38,16 +40,18 @@ mod widgets;
 pub use activity::{ActivityLog, Entry, Outcome, RunningWork, Work};
 pub use context_menu::MenuEntry;
 pub use copy::CopyKind;
+pub use doubles::{AllFonts, Double, DoubleKind, Doubles, find_doubles};
 pub use facets::{CardFilters, FilterOptions, InstallFilter};
 pub use icon::window_icon;
 pub use installs::{InstallEnd, InstallJob, InstallOutcome, InstallStatus};
 pub use library::{
     DetailsLookup, LoadOptions, MoveProgress, MoveReport, MoveStep, Rebuild, RebuildReport,
     Recovery, Rediscovery, SystemFamily, UninstallReport, UpdateCheck, copy_system_family,
-    fill_missing_details, import_dropped_paths, load_library, move_system_fonts, read_library,
-    read_versions, rebuild_family, recover_library, rediscover_details, resolve_collision,
-    save_edits, save_family_details, save_update_checks, uninstall_families,
+    fill_missing_details, import_dropped_paths, link_family, load_library, move_system_fonts,
+    read_library, read_versions, rebuild_family, recover_library, rediscover_details,
+    resolve_collision, save_edits, save_family_details, save_update_checks, uninstall_families,
 };
+pub use linking::{FontLink, LinkPicker};
 pub use runtime::YafaApp;
 pub use search::score_card;
 pub use selection::{BatchAction, ConfirmAction};

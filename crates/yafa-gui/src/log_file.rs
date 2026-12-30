@@ -191,6 +191,11 @@ pub fn line_about(message: &Message) -> Option<String> {
             result: Err(problem),
             ..
         } => Line::new("details-failed").problem(problem),
+        Message::FontLinked {
+            result: Err(problem),
+            ..
+        } => Line::new("link-failed").problem(problem),
+        Message::DoublesFound(found) => Line::new("duplicates").count("fonts", found.len()),
         Message::UpdateChecked {
             result: Err(problem),
             ..
