@@ -27,6 +27,8 @@ pub enum Work {
     /// Slug of the font.
     Copy(String),
     Import,
+    /// A download from a link, by its address.
+    Link(String),
     Uninstall,
 }
 

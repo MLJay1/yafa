@@ -10,7 +10,7 @@ use yafa_core::{Design, GridLayout, IssueSeverity, LibraryProblem};
 use yafa_os::SystemFontOrigin;
 use yafa_sources::ProviderKind;
 
-use crate::activity::view_activity;
+use crate::activity::{Work, view_activity};
 use crate::colors::{color_button, view_color_panel};
 use crate::compare::view_compare_modal;
 use crate::context_menu::{RightPresses, view_context_menu};
@@ -25,6 +25,7 @@ use crate::grid::view_grid;
 use crate::installs::{InstallJob, InstallStatus, plural};
 use crate::lettering::{label_font, text, text_input};
 use crate::library::describe_problem;
+use crate::link_import::view_link_import;
 use crate::linking::view_link_picker;
 use crate::overview::view_overview_modal;
 use crate::selection::view_selection_bar;
@@ -242,6 +243,10 @@ fn view_workspace<'a>(
 
     if let Some(doubles) = &state.doubles {
         root_layers = root_layers.push(view_doubles(state, doubles));
+    }
+
+    if let Some(window) = &state.link_import {
+        root_layers = root_layers.push(view_link_import(window));
     }
 
     if let Some(picker) = &state.linking {
@@ -665,7 +670,11 @@ fn view_installs(state: &AppState) -> Option<Element<'_, Message>> {
         .spacing(8)
         .padding(Padding::ZERO.right(scrollbar_room));
     for (work, detail, fraction) in state.activity.in_progress() {
-        list = list.push(view_progress(&work.title, fraction, detail, None));
+        let cancel = match &work.work {
+            Work::Link(id) => Some(Message::CancelLinked(id.clone())),
+            _ => None,
+        };
+        list = list.push(view_progress(&work.title, fraction, detail, cancel));
     }
     for job in state.installs.iter().filter(|job| !is_waiting(job)) {
         list = list.push(view_install_job(job));
@@ -945,7 +954,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             with_tooltip(
                 button(
                     container(
-                        text("Import Fonts…")
+                        text("Import…")
                             .font(label_font(false))
                             .size(12)
                             .color(text_primary())
@@ -968,6 +977,14 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                     .on_press(Message::ImportFolderPressed)
                     .style(ghost_btn_style(false)),
                 "Import all fonts in a folder",
+                None,
+                Side::Right,
+            ),
+            with_tooltip(
+                label_btn("Link…", 12.0, text_primary(), 36.0)
+                    .on_press(Message::OpenLinkImport)
+                    .style(ghost_btn_style(false)),
+                "Import fonts from GitHub or a download link",
                 None,
                 Side::Right,
             ),

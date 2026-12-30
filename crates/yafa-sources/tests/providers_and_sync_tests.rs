@@ -526,7 +526,7 @@ async fn installs_google_fonts_download_list_manifest_and_rejects_html() {
     let err = download_offer_bundle(&request(&html_offer, "x", "X"), &http, &|_| {})
         .await
         .expect_err("HTML payload must fail");
-    assert!(err.to_string().contains("HTML"));
+    assert!(err.to_string().contains("web page"));
 }
 
 #[tokio::test]

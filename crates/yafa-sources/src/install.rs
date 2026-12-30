@@ -67,12 +67,31 @@ impl DownloadedBundle {
         Ok(bundle)
     }
 
-    fn files_dir(&self) -> PathBuf {
+    pub(crate) fn files_dir(&self) -> PathBuf {
         self.dir.path().join("files")
     }
 
     fn archive_path(&self) -> PathBuf {
         self.dir.path().join("download.zip")
+    }
+
+    /// The file or folder to import. `extras` are the Nerd Fonts builds that are wanted.
+    pub fn unpacked(&self, extras: &BTreeSet<NerdFontVariant>) -> Result<PathBuf> {
+        Ok(match self.kind {
+            BundleKind::Files => self.files_dir(),
+            BundleKind::Zip => self.archive_path(),
+            BundleKind::TarXz => {
+                unpack_nerd_fonts(&self.archive_path(), &self.files_dir(), extras)?;
+                self.files_dir()
+            }
+        })
+    }
+}
+
+impl PartialEq for DownloadedBundle {
+    /// Every download has a folder of its own.
+    fn eq(&self, other: &Self) -> bool {
+        self.dir.path() == other.dir.path()
     }
 }
 
@@ -104,7 +123,15 @@ pub async fn download_offer_bundle(
     if url.ends_with('/') {
         return download_style_files(request, url, http, progress).await;
     }
+    download_single(url, http, progress).await
+}
 
+/// Downloads an archive or a font.
+pub(crate) async fn download_single(
+    url: &str,
+    http: &dyn HttpClient,
+    progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+) -> Result<DownloadedBundle> {
     let mut bundle = DownloadedBundle::new(BundleKind::Zip)?;
     let path = bundle.archive_path();
     http.download(url, &path, &|received, total| {
@@ -145,18 +172,7 @@ pub fn ingest_downloaded_bundle(
     replace: Option<&Discard<'_>>,
 ) -> Result<IngestReport> {
     let offer = request.offer;
-    let source = match bundle.kind {
-        BundleKind::Files => bundle.files_dir(),
-        BundleKind::Zip => bundle.archive_path(),
-        BundleKind::TarXz => {
-            unpack_nerd_fonts(
-                &bundle.archive_path(),
-                &bundle.files_dir(),
-                request.nerd_font_extras,
-            )?;
-            bundle.files_dir()
-        }
-    };
+    let source = bundle.unpacked(request.nerd_font_extras)?;
 
     // The download of a linked font can hold others, which must not end up in its folder.
     let is_linked = replace.is_some()
@@ -533,7 +549,7 @@ async fn download_style_files(
 }
 
 /// Turns `%20` in a web address back into a space, and so on.
-fn percent_decode(text: &str) -> String {
+pub(crate) fn percent_decode(text: &str) -> String {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let [first, tail @ ..] = rest {
@@ -564,15 +580,15 @@ pub(crate) fn woff2_alternative(url: &str, err: &SourceError) -> Option<String> 
     Some(format!("{stem}.woff2"))
 }
 
-struct FontFile {
-    name: String,
-    url: String,
+pub(crate) struct FontFile {
+    pub(crate) name: String,
+    pub(crate) url: String,
     /// Skip the file if the server doesn't have it, instead of failing.
-    may_be_missing: bool,
+    pub(crate) may_be_missing: bool,
 }
 
 /// Downloads separate font files, several at a time.
-async fn download_files(
+pub(crate) async fn download_files(
     files: Vec<FontFile>,
     http: &dyn HttpClient,
     progress: &(dyn Fn(DownloadProgress) + Send + Sync),
@@ -753,7 +769,7 @@ fn not_a_font(head: &[u8]) -> SourceError {
     let text = String::from_utf8_lossy(head).trim_start().to_lowercase();
     SourceError::Parse(
         if text.starts_with("<!doctype html") || text.starts_with("<html") {
-            "the download is an HTML page instead of a font".into()
+            "this address leads to a web page instead of a font".into()
         } else {
             "the download is not a font file".into()
         },
@@ -770,7 +786,7 @@ pub(crate) fn font_extension(head: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn safe_leaf_filename(raw: &str) -> String {
+pub(crate) fn safe_leaf_filename(raw: &str) -> String {
     let leaf = raw.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = leaf
         .chars()

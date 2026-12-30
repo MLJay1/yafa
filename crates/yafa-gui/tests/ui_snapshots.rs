@@ -42,8 +42,8 @@ use yafa_gui::{
 use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
 use yafa_sources::{
-    AppVersion, CacheStats, CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus,
-    MergedCatalogFamily, ProviderKind,
+    AppVersion, CacheStats, CatalogStyle, DownloadProgress, FontSourceOffer, LinkedFonts,
+    LocalStatus, MergedCatalogFamily, ProviderKind,
 };
 
 const WINDOW: Size = Size::new(1320.0, 860.0);
@@ -2583,4 +2583,42 @@ async fn snapshots_of_duplicates_and_links() {
     lab.send(Message::OpenLinkPicker);
     lab.send(Message::LinkQueryTyped("c".into()));
     lab.capture("163_link_picker.png");
+}
+
+#[tokio::test]
+#[ignore = "opt-in headless UI snapshot generator"]
+async fn snapshots_of_importing_from_links() {
+    let mut lab = Lab::new(build_online_state()).await;
+    lab.set_window(Size::new(900.0, 600.0));
+    let link = "https://github.com/nicoverbruggen/readerly";
+    let look = |lab: &mut Lab, result| {
+        lab.send(Message::LinkTyped(link.into()));
+        lab.send(Message::FindLinkedFonts);
+        let link = link.into();
+        lab.send(Message::LinkedFontsFound { link, result });
+    };
+    lab.send(Message::OpenLinkImport);
+    lab.capture("177_link_import.png");
+    look(&mut lab, Err("GitHub can't be reached".into()));
+    lab.capture("178_link_import_problem.png");
+    let names = ["Readerly.zip", "KF_Readerly.zip", "Readerly_Web.zip"];
+    let found = names.map(|name| LinkedFonts {
+        name: name.into(),
+        files: vec![(String::new(), format!("https://example.com/{name}"))],
+        licenses: Vec::new(),
+        is_folder: false,
+        size: Some(1_300_000),
+        page: link.into(),
+    });
+    look(&mut lab, Ok(found.to_vec()));
+    lab.capture("179_link_import_choices.png");
+    let id = found[0].id().to_string();
+    lab.send(Message::DownloadLinked(Box::new(found[0].clone())));
+    let progress = DownloadProgress {
+        received: 650_000,
+        total: Some(1_300_000),
+        ..Default::default()
+    };
+    lab.send(Message::LinkedProgress { id, progress });
+    lab.capture("180_link_download.png");
 }

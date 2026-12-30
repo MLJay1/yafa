@@ -56,6 +56,10 @@ fn the_log_contains_kinds_and_codes_of_errors_but_nothing_personal() {
         Message::LibraryReloaded(snapshot()),
         Message::FontsImported(Err(problem())),
         Message::FamiliesUninstalled(Err(problem())),
+        Message::LinkedFontsFound {
+            link: "https://example.com/Secret.zip".into(),
+            result: Err(problem()),
+        },
         Message::StateSaved {
             revision: 1,
             problem: Some(problem()),

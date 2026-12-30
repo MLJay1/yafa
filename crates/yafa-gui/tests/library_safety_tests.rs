@@ -18,9 +18,9 @@ use yafa_gui::{
     AllFonts, AppEffect, AppState, DetailsLookup, DoubleKind, Fix, FontLink, LibrarySnapshot,
     LoadOptions, LoadStatus, Message, NavView, Rebuild, Recovery, SyncScope, SystemFamily,
     apply_message, copy_system_family, fill_missing_details, find_doubles, import_dropped_paths,
-    link_family, load_library, move_system_fonts, read_library, read_versions, rebuild_family,
-    recover_library, rediscover_details, resolve_collision, save_edits, save_family_details,
-    save_update_checks, uninstall_families,
+    import_linked_fonts, link_family, load_library, move_system_fonts, read_library, read_versions,
+    rebuild_family, recover_library, rediscover_details, resolve_collision, save_edits,
+    save_family_details, save_update_checks, uninstall_families,
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
@@ -582,6 +582,22 @@ fn a_font_that_cannot_be_moved_to_the_trash_keeps_everything() {
     assert_eq!(lab.os.active(), ["lato"]);
     let members = lab.saved_state().collections["Work"].clone();
     assert_eq!(members.into_iter().collect::<Vec<_>>(), ["lato"]);
+}
+
+#[test]
+fn fonts_from_a_link_remember_where_they_are_from() {
+    let lab = Lab::used();
+    let download = TempDir::new().unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let name = "SourceSans3-Regular.otf";
+    fs::copy(fixtures.join(name), download.path().join(name)).unwrap();
+    let page = "https://github.com/ada/source-sans";
+    let snap = import_linked_fonts(lab.paths.clone(), Some(&lab.os), download.path(), page);
+    assert!(snap.unwrap().issues.is_empty());
+    let manifest = lab.paths.family_dir("source-sans-3").join("family.toml");
+    let manifest = fs::read_to_string(manifest).unwrap();
+    assert!(manifest.contains(page), "{manifest}");
+    assert!(manifest.contains("source = \"link\""), "{manifest}");
 }
 
 #[test]

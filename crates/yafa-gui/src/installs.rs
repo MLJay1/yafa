@@ -28,6 +28,41 @@ pub enum InstallStatus {
     Failed(String),
 }
 
+impl InstallStatus {
+    /// Finished share of the download from 0 to 1, if the size is known.
+    pub fn fraction(&self) -> Option<f32> {
+        match self {
+            Self::Downloading(p) if p.files_total > 1 => {
+                Some(p.files_done as f32 / p.files_total as f32)
+            }
+            Self::Downloading(p) => p
+                .total
+                .filter(|total| *total > 0)
+                .map(|total| (p.received as f64 / total as f64).min(1.0) as f32),
+            Self::Saving => Some(1.0),
+            Self::Waiting | Self::Failed(_) => None,
+        }
+    }
+
+    /// Progress in words, e.g. `12.4 of 134.0 MB`.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Waiting => "Waiting".to_string(),
+            Self::Downloading(p) if p.files_total > 1 => {
+                format!("{} of {} files", p.files_done, p.files_total)
+            }
+            Self::Downloading(p) => match p.total {
+                Some(total) => {
+                    format!("{:.1} of {:.1} MB", megabytes(p.received), megabytes(total))
+                }
+                None => format!("{:.1} MB", megabytes(p.received)),
+            },
+            Self::Saving => "Adding to library".to_string(),
+            Self::Failed(reason) => reason.clone(),
+        }
+    }
+}
+
 /// How an install ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallEnd {
@@ -63,35 +98,12 @@ impl InstallJob {
 
     /// Finished share of the download from 0 to 1, if the size is known.
     pub fn fraction(&self) -> Option<f32> {
-        match self.status {
-            InstallStatus::Downloading(p) if p.files_total > 1 => {
-                Some(p.files_done as f32 / p.files_total as f32)
-            }
-            InstallStatus::Downloading(p) => p
-                .total
-                .filter(|total| *total > 0)
-                .map(|total| (p.received as f64 / total as f64).min(1.0) as f32),
-            InstallStatus::Saving => Some(1.0),
-            InstallStatus::Waiting | InstallStatus::Failed(_) => None,
-        }
+        self.status.fraction()
     }
 
     /// Progress in words, e.g. `12.4 of 134.0 MB`.
     pub fn detail(&self) -> String {
-        match &self.status {
-            InstallStatus::Waiting => "Waiting".to_string(),
-            InstallStatus::Downloading(p) if p.files_total > 1 => {
-                format!("{} of {} files", p.files_done, p.files_total)
-            }
-            InstallStatus::Downloading(p) => match p.total {
-                Some(total) => {
-                    format!("{:.1} of {:.1} MB", megabytes(p.received), megabytes(total))
-                }
-                None => format!("{:.1} MB", megabytes(p.received)),
-            },
-            InstallStatus::Saving => "Adding to library".to_string(),
-            InstallStatus::Failed(reason) => reason.clone(),
-        }
+        self.status.detail()
     }
 
     /// What was to be done, as in "Lato was not installed".

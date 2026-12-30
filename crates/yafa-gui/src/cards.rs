@@ -49,6 +49,7 @@ pub(crate) fn source_name(family: &FamilySummary) -> String {
     match family.source.as_deref() {
         Some("system") => "System Fonts".to_string(),
         Some("local-drop" | "inbox") => "Local Import".to_string(),
+        Some("link") => "Imported from a Link".to_string(),
         Some(id) => ProviderKind::from_id(id).display_name().to_string(),
         None => "Local Library".to_string(),
     }

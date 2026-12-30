@@ -34,6 +34,7 @@
 - Activate and deactivate single fonts or whole collections, without administrator rights.
 - Use collections, favorites, tags and notes. Export a collection as a `.zip` file.
 - Import `.ttf`, `.otf` and `.ttc` files, folders and `.zip` archives. `.woff2` files can be converted during import (off by default).
+- Import fonts from a link to a GitHub project or a download.
 - Get asked about importing when your browser has downloaded a font from any website (off by default).
 - Move fonts that you installed without Yafa into the library. Only for fonts that are installed for everyone, Windows asks for administrator rights.
 - Find fonts that your apps get more than once, from the library or also the system, and keep only one of each.

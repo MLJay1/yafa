@@ -55,6 +55,10 @@ impl From<yafa_core::YafaError> for SourceError {
 fn status_message(host: &str, status: u16) -> String {
     match status {
         429 => format!("{host} allows no more downloads right now; try again later"),
+        // It answers so if somebody asks more than 60 times an hour.
+        403 if host == "api.github.com" => {
+            "GitHub allows no more questions right now; try again in an hour".to_string()
+        }
         _ => format!("{host} answered with error {status}"),
     }
 }

@@ -43,7 +43,8 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         state.is_cancel_chosen = false;
     }
     // Enter has to reach the question, not a text field in the overview behind it.
-    if is_new_question || !had_modal && state.has_modal_open() {
+    let has_own_field = effects.contains(&AppEffect::FocusLinkInput);
+    if is_new_question || !had_modal && state.has_modal_open() && !has_own_field {
         effects.push(AppEffect::Unfocus);
     }
     if state.save_block_reason().is_some() {
@@ -55,6 +56,7 @@ pub fn apply_message(state: &mut AppState, message: Message) -> Vec<AppEffect> {
                     | AppEffect::InstallOffer { .. }
                     | AppEffect::UninstallFamilies(_)
                     | AppEffect::ImportDroppedPaths(_)
+                    | AppEffect::ImportLinked { .. }
                     | AppEffect::CopySystemFamily { .. }
                     | AppEffect::MoveSystemFonts(_)
                     | AppEffect::SaveFamilyDetails { .. }
@@ -388,6 +390,19 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             allow_woff2: state.yafa_state.preferences.convert_woff2_on_import,
         }),
         Message::ImportFolderPressed => effects.push(AppEffect::PickImportFolderDialog),
+        Message::OpenLinkImport => state.open_link_import(&mut effects),
+        Message::CloseLinkImport => state.link_import = None,
+        Message::LinkTyped(link) => state.link_typed(link),
+        Message::FindLinkedFonts => state.find_linked_fonts(&mut effects),
+        Message::LinkedFontsFound { link, result } => {
+            state.linked_fonts_found(&link, result, &mut effects)
+        }
+        Message::DownloadLinked(fonts) => state.download_linked(*fonts, &mut effects),
+        Message::LinkedProgress { id, progress } => state.linked_progress(id, progress),
+        Message::CancelLinked(id) => state.cancel_linked(id, &mut effects),
+        Message::LinkedDownloaded { fonts, result } => {
+            state.linked_downloaded(*fonts, result, &mut effects)
+        }
         Message::ImportPathsPicked(paths) => state.import_paths_picked(paths, &mut effects),
         Message::CopySystemFontToLibrary(slug) => {
             state.copy_system_font_to_library(slug, &mut effects)

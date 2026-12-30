@@ -10,7 +10,7 @@ use iced::advanced::widget::operation::focusable;
 use iced::futures::{SinkExt, Stream};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{Id, operation};
-use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, window};
+use iced::{Element, Event, Subscription, Task, Theme, event, keyboard, task, window};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use yafa_core::{
     AppConfig, AppIcon, AppUpdates, Appearance, CacheDb, FormatPreference, InstallFamily,
@@ -27,9 +27,10 @@ use yafa_sources::{
     ALL_PROVIDERS, AppVersion, DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle,
     FontLibraryProvider, FontProvider, FontSourceOffer, FontSquirrelProvider, FontshareProvider,
     FontsourceProvider, GoogleFontsProvider, HttpRequestHeaders, IndieFoundriesProvider,
-    InstallRequest, InstalledVersion, NerdFontsProvider, PreviewCache, ReqwestHttpClient,
-    UpdateStatus, check_for_updates, commit_provider_fetch_result, download_offer_bundle,
-    ingest_downloaded_bundle, load_merged_catalog, newest_release, upstream_version,
+    InstallRequest, InstalledVersion, LinkedFonts, NerdFontsProvider, PreviewCache,
+    ReqwestHttpClient, UpdateStatus, check_for_updates, commit_provider_fetch_result,
+    download_linked, download_offer_bundle, fonts_behind, ingest_downloaded_bundle,
+    load_merged_catalog, newest_release, upstream_version,
 };
 
 use crate::dialogs::RENAME_INPUT_ID;
@@ -40,11 +41,12 @@ use crate::icon::{window_icon, window_pixels};
 use crate::installs::{InstallEnd, InstallOutcome};
 use crate::library::{
     LoadOptions, MoveProgress, Rebuild, UpdateCheck, copy_system_family, describe_problem,
-    fill_missing_details, import_dropped_paths, link_family, load_library, move_system_fonts,
-    read_library, read_versions, rebuild_family, recover_library, rediscover_details,
-    resolve_collisions, save_changes, save_edits, save_family_details, save_update_checks,
-    set_family_source, set_family_version, uninstall_families,
+    fill_missing_details, import_dropped_paths, import_linked_fonts, link_family, load_library,
+    move_system_fonts, read_library, read_versions, rebuild_family, recover_library,
+    rediscover_details, resolve_collisions, save_changes, save_edits, save_family_details,
+    save_update_checks, set_family_source, set_family_version, uninstall_families,
 };
+use crate::link_import::LINK_INPUT_ID;
 use crate::log_file;
 use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
@@ -105,6 +107,8 @@ pub struct YafaApp {
     start_view_save_seq: Arc<AtomicU64>,
     app_updates_save_seq: Arc<AtomicU64>,
     watch_downloads_save_seq: Arc<AtomicU64>,
+    /// Running downloads from links, by their address.
+    link_downloads: HashMap<String, task::Handle>,
     system_scan_slot: RenderSlot,
     doubles_slot: RenderSlot,
     card_preview_slot: RenderSlot,
@@ -202,6 +206,7 @@ impl YafaApp {
             start_view_save_seq: Arc::new(AtomicU64::new(0)),
             app_updates_save_seq: Arc::new(AtomicU64::new(0)),
             watch_downloads_save_seq: Arc::new(AtomicU64::new(0)),
+            link_downloads: HashMap::new(),
             system_scan_slot: RenderSlot::default(),
             doubles_slot: RenderSlot::default(),
             card_preview_slot: RenderSlot::default(),
@@ -1126,6 +1131,48 @@ impl YafaApp {
                     Message::FontsImported(imported)
                 })
             }
+            AppEffect::FindLinkedFonts(link) => {
+                let http = Arc::clone(&self.http);
+                Task::future(async move {
+                    let result = fonts_behind(&link, http.as_ref()).await;
+                    let result = result.map_err(|err| err.to_string());
+                    Message::LinkedFontsFound { link, result }
+                })
+            }
+            AppEffect::DownloadLinked(fonts) => {
+                let http = Arc::clone(&self.http);
+                let id = fonts.id().to_string();
+                let download = |messages| download_link(*fonts, http, messages);
+                let (task, handle) = streaming_task(download).abortable();
+                self.link_downloads.insert(id, handle);
+                task
+            }
+            AppEffect::CancelLinked(id) => {
+                if let Some(download) = self.link_downloads.remove(&id) {
+                    download.abort();
+                }
+                Task::none()
+            }
+            AppEffect::ImportLinked { bundle, page } => {
+                let Some(paths) = self.state.paths.clone() else {
+                    return Task::none();
+                };
+                let extras = self.state.yafa_state.preferences.nerd_font_extras.clone();
+                let library = Arc::clone(&self.library);
+                Task::future(async move {
+                    let imported = library
+                        .run(move |access| {
+                            let manager = PlatformFontManager::new().ok();
+                            let os = manager.as_ref().map(|m| m as &dyn OsFontManager);
+                            let files = bundle.unpacked(&extras).map_err(|e| e.to_string())?;
+                            let snap = import_linked_fonts(paths, os, &files, &page)?;
+                            Ok(Box::new(access.number(snap)))
+                        })
+                        .await
+                        .and_then(|inner| inner);
+                    Message::FontsImported(imported)
+                })
+            }
             AppEffect::PickImportFilesDialog { allow_woff2 } => Task::future(async move {
                 let mut extensions = vec!["ttf", "otf", "ttc", "zip"];
                 if allow_woff2 {
@@ -1435,6 +1482,7 @@ impl YafaApp {
             AppEffect::Unfocus => operate(focusable::unfocus::<()>()).discard(),
             AppEffect::FocusSearchInput => operation::focus(self.search_input_id.clone()),
             AppEffect::FocusCardPreviewInput => focus_and_select(&self.card_preview_input_id),
+            AppEffect::FocusLinkInput => focus_and_select(&LINK_INPUT_ID),
             AppEffect::FocusRenameInput => focus_and_select(&RENAME_INPUT_ID),
             AppEffect::FocusBatchTagInput => focus_and_select(&BATCH_TAG_INPUT_ID),
         }
@@ -1581,6 +1629,38 @@ where
             inbox.poll_recv(cx)
         })),
     ])
+}
+
+/// Downloads fonts from a link and tells how far it is. Stops when it is dropped.
+async fn download_link(
+    fonts: LinkedFonts,
+    http: Arc<ReqwestHttpClient>,
+    messages: mpsc::UnboundedSender<Message>,
+) {
+    let (progress, mut latest) = watch::channel(DownloadProgress::default());
+    let report = async {
+        // Ends with the download, which owns the sender.
+        while latest.changed().await.is_ok() {
+            let _ = messages.send(Message::LinkedProgress {
+                id: fonts.id().to_string(),
+                progress: *latest.borrow_and_update(),
+            });
+            tokio::time::sleep(PROGRESS_INTERVAL).await;
+        }
+        std::future::pending::<()>().await;
+    };
+    let on_progress = move |now: DownloadProgress| {
+        let _ = progress.send(now);
+    };
+    let result = tokio::select! {
+        result = download_linked(&fonts, http.as_ref(), &on_progress) => result,
+        () = report => unreachable!("progress reports never finish first"),
+    };
+    let result = result.map(Arc::new).map_err(|err| err.to_string());
+    let _ = messages.send(Message::LinkedDownloaded {
+        fonts: Box::new(fonts),
+        result,
+    });
 }
 
 fn library_message(loaded: Result<LibrarySnapshot, String>) -> Message {

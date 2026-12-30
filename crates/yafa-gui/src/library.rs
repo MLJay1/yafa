@@ -311,11 +311,33 @@ pub fn import_dropped_paths(
     os: Option<&dyn OsFontManager>,
     dropped: &[PathBuf],
 ) -> Result<LibrarySnapshot, String> {
+    import_paths(paths, os, dropped, None)
+}
+
+/// Imports what was downloaded from a link. `page` is where the user can read more about it.
+pub fn import_linked_fonts(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    downloaded: &Path,
+    page: &str,
+) -> Result<LibrarySnapshot, String> {
+    import_paths(paths, os, &[downloaded.to_path_buf()], Some(page))
+}
+
+fn import_paths(
+    paths: YafaPaths,
+    os: Option<&dyn OsFontManager>,
+    dropped: &[PathBuf],
+    page: Option<&str>,
+) -> Result<LibrarySnapshot, String> {
     let state = open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
     let db = CacheDb::open(&paths.cache_db).map_err(|e| format!("Failed to open cache DB: {e}"))?;
 
     let options = IngestOptions {
-        source_label: Some("local-drop"),
+        source_label: Some(if page.is_some() { "link" } else { "local-drop" }),
+        source_url: page,
+        // Projects often have every font in both formats. Own files are all wanted.
+        format_preference: page.map(|_| state.preferences.format_preference),
         convert_woff2: state.preferences.convert_woff2_on_import,
         ..Default::default()
     };

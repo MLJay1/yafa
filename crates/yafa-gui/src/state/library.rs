@@ -64,6 +64,12 @@ impl AppState {
         self.renaming_collection = None;
         self.doubles = None;
         self.shown_double = None;
+        self.link_import = None;
+        // Their fonts were meant for this library.
+        let is_link = |work: &Work| matches!(work, Work::Link(_));
+        self.activity
+            .running
+            .retain(|running| !is_link(&running.work));
         self.favorites_only = false;
         self.clear_selection();
         self.pending_collisions.clear();

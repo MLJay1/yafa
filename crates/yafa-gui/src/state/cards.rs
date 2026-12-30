@@ -93,6 +93,8 @@ impl AppState {
             self.show_shortcuts = false;
         } else if self.show_activity {
             self.show_activity = false;
+        } else if self.link_import.is_some() {
+            self.link_import = None;
         } else if self.linking.is_some() {
             self.linking = None;
         } else if self.doubles.is_some() {

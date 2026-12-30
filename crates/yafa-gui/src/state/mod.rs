@@ -32,6 +32,7 @@ use crate::edits::{EditLog, UndoStack};
 use crate::facets::{CardFilters, FilterOptions};
 use crate::installs::InstallJob;
 use crate::library::SystemFamily;
+use crate::link_import::LinkImport;
 use crate::linking::LinkPicker;
 use crate::selection::{ConfirmAction, SelectionSummary};
 use crate::shortcuts::{ShortcutEdit, ShortcutMap};
@@ -154,6 +155,9 @@ pub struct AppState {
     pub show_activity: bool,
     /// Set while the list of fonts that exist more than once is open.
     pub doubles: Option<Doubles>,
+    pub link_import: Option<LinkImport>,
+    /// What the user has typed there last.
+    pub(crate) last_link: String,
     /// The one whose font was opened from there.
     pub shown_double: Option<Double>,
     /// Set while the user links an installed font to an online one.
@@ -333,6 +337,8 @@ impl AppState {
             activity: ActivityLog::default(),
             show_activity: false,
             doubles: None,
+            link_import: None,
+            last_link: String::new(),
             shown_double: None,
             linking: None,
             now: 0,
@@ -599,7 +605,10 @@ impl AppState {
 
     /// Whether one of the windows is open that can be in front of all other dialogs.
     pub(crate) fn has_window_open(&self) -> bool {
-        self.show_activity || self.doubles.is_some() || self.linking.is_some()
+        self.show_activity
+            || self.doubles.is_some()
+            || self.linking.is_some()
+            || self.link_import.is_some()
     }
 
     /// Whether a dialog is open. The colors for previews are only a panel.

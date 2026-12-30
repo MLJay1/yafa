@@ -6,6 +6,7 @@ pub mod dedupe;
 pub mod error;
 pub mod http;
 pub mod install;
+pub mod links;
 pub mod model;
 pub mod preview_cache;
 pub mod provider;
@@ -24,6 +25,7 @@ pub use install::{
     DownloadProgress, DownloadedBundle, InstallRequest, download_offer_bundle,
     ingest_downloaded_bundle, install_offer,
 };
+pub use links::{LinkedFonts, download_linked, fonts_behind};
 pub use model::{
     ALL_PROVIDERS, CatalogEntry, CatalogFilter, CatalogStyle, FontSourceOffer, LocalStatus,
     MergedCatalogFamily, ProviderInfo, ProviderKind, ProviderTagSupport, canonicalize_tags,

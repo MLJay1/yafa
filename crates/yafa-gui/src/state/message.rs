@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use iced::widget::text_editor;
 use iced::{Point, keyboard, window};
@@ -13,8 +14,8 @@ use yafa_core::{
 use yafa_os::SystemFontEntry;
 use yafa_render::{FontInspection, TextAlign, TextCoverage};
 use yafa_sources::{
-    AppVersion, CacheStats, DownloadProgress, FontSourceOffer, InstalledVersion,
-    MergedCatalogFamily,
+    AppVersion, CacheStats, DownloadProgress, DownloadedBundle, FontSourceOffer, InstalledVersion,
+    LinkedFonts, MergedCatalogFamily,
 };
 
 use super::{
@@ -179,6 +180,25 @@ pub enum Message {
     /// Choose fonts to import. A system dialog shows either files or folders.
     ImportFilesPressed,
     ImportFolderPressed,
+    OpenLinkImport,
+    CloseLinkImport,
+    LinkTyped(String),
+    FindLinkedFonts,
+    LinkedFontsFound {
+        link: String,
+        result: Result<Vec<LinkedFonts>, String>,
+    },
+    DownloadLinked(Box<LinkedFonts>),
+    LinkedProgress {
+        /// See [`LinkedFonts::id`].
+        id: String,
+        progress: DownloadProgress,
+    },
+    CancelLinked(String),
+    LinkedDownloaded {
+        fonts: Box<LinkedFonts>,
+        result: Result<Arc<DownloadedBundle>, String>,
+    },
     ImportPathsPicked(Vec<PathBuf>),
     /// Add a system font to the library.
     CopySystemFontToLibrary(String),
@@ -542,6 +562,8 @@ impl Message {
                 | Self::FileDropped(_)
                 | Self::ImportFilesPressed
                 | Self::ImportFolderPressed
+                | Self::OpenLinkImport
+                | Self::DownloadLinked(_)
                 | Self::ImportPathsPicked(_)
                 | Self::ImportDownloads
                 | Self::CopySystemFontToLibrary(_)
@@ -686,6 +708,15 @@ pub enum AppEffect {
         allow_woff2: bool,
     },
     PickImportFolderDialog,
+    /// Ask what can be downloaded behind a link.
+    FindLinkedFonts(String),
+    DownloadLinked(Box<LinkedFonts>),
+    CancelLinked(String),
+    ImportLinked {
+        bundle: Arc<DownloadedBundle>,
+        page: String,
+    },
+    FocusLinkInput,
     CopySystemFamily {
         slug: String,
         name: String,
