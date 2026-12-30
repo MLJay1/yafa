@@ -329,6 +329,15 @@ pub struct FontSourceOffer {
     pub missing_charsets: Vec<String>,
 }
 
+impl FontSourceOffer {
+    /// Where the whole family can be downloaded, if that is the only way to see it.
+    pub fn package_url(&self) -> Option<&str> {
+        self.download_url
+            .as_deref()
+            .filter(|_| self.preview_font_url.is_none())
+    }
+}
+
 impl From<&CatalogEntry> for FontSourceOffer {
     fn from(entry: &CatalogEntry) -> Self {
         Self {
@@ -380,6 +389,12 @@ pub struct MergedCatalogFamily {
     /// See [`CatalogEntry::scripts`].
     #[serde(default)]
     pub scripts: BTreeSet<String>,
+}
+
+impl MergedCatalogFamily {
+    pub fn offers_mut(&mut self) -> impl Iterator<Item = &mut FontSourceOffer> {
+        std::iter::once(&mut self.primary_source).chain(&mut self.alternative_sources)
+    }
 }
 
 /// Filter parameters for browsing merged online catalog families.

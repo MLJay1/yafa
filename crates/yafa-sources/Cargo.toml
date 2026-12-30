@@ -21,8 +21,8 @@ tokio.workspace = true
 url.workspace = true
 wuff.workspace = true
 yafa-core.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 toml.workspace = true
-zip.workspace = true

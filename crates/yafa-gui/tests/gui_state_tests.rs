@@ -861,6 +861,55 @@ fn status(state: &AppState, slug: &str) -> Option<InstallStatus> {
 }
 
 #[test]
+fn a_package_is_downloaded_for_a_preview_only_when_asked() {
+    let mut state = sample_workspace();
+    let mut families = state.online_families.iter_mut();
+    let family = families.find(|f| f.slug == "clash-display").unwrap();
+    let url = "https://example.com/clash-display".to_string();
+    for offer in family.offers_mut() {
+        offer.preview_font_url = None;
+        offer.styles.iter_mut().for_each(|s| s.download_url = None);
+        offer.download_url = Some(url.clone());
+    }
+    let loads = |effects: &[AppEffect]| {
+        let load = |effect: &&AppEffect| matches!(effect, AppEffect::LoadPackage(_));
+        effects.iter().filter(load).count()
+    };
+    let refreshed = apply_message(&mut state, Message::SelectView(NavView::BrowseOnline));
+    assert_eq!(loads(&refreshed), 0);
+    let opened = Message::OpenDrawer("online:clash-display".into());
+    assert_eq!(loads(&apply_message(&mut state, opened)), 0);
+    assert!(state.drawer.as_ref().unwrap().font().is_none());
+
+    let show = || Message::ShowPackage(url.clone());
+    let loaded = |result| Message::PackageLoaded {
+        url: url.clone(),
+        result,
+    };
+    assert_eq!(loads(&apply_message(&mut state, show())), 1);
+    assert_eq!(loads(&apply_message(&mut state, show())), 0);
+    apply_message(&mut state, loaded(Err("no connection".into())));
+    assert!(
+        state
+            .toast
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("no connection")
+    );
+    assert_eq!(loads(&apply_message(&mut state, show())), 1);
+
+    let effects = apply_message(&mut state, loaded(Ok(())));
+    let shown = Some(PreviewFont::Online(url.clone()));
+    assert_eq!(state.drawer.as_ref().unwrap().font(), shown);
+    let mut cards = state.filtered_cards().iter();
+    let card = cards.find(|card| card.slug == "clash-display").unwrap();
+    assert_eq!((card.font(), card.package_url()), (shown, None));
+    let renders = |effect: &AppEffect| matches!(effect, AppEffect::RenderCardSpecimen { slug, .. } if slug == "clash-display");
+    assert!(effects.iter().any(renders));
+}
+
+#[test]
 fn an_install_shows_progress_and_can_be_cancelled_and_retried() {
     let mut state = browse_online();
     let slug = "clash-display".to_string();

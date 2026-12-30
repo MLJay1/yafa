@@ -21,7 +21,7 @@ use crate::theme::{
     hairline, menu_style, on_accent, shade, slim_scrollbar_style, text_muted, text_primary,
     tile_style,
 };
-use crate::tooltip::tip;
+use crate::tooltip::{Side, tip, with_tooltip};
 
 /// Height of a [`view_toggle_switch`].
 pub(crate) const TOGGLE_HEIGHT: f32 = 24.0;
@@ -323,6 +323,41 @@ pub(crate) fn preview_note(state: &AppState, font: Option<&PreviewFont>) -> Opti
     } else {
         None
     }
+}
+
+/// Stands where the picture of a font is missing, if that won't change by waiting. If its family
+/// has to be downloaded for one, the user can ask for that. See [`FontSourceOffer::package_url`].
+///
+/// [`FontSourceOffer::package_url`]: yafa_sources::FontSourceOffer::package_url
+pub(crate) fn missing_preview<'a>(
+    state: &AppState,
+    font: Option<&PreviewFont>,
+    package_url: Option<&str>,
+    size: f32,
+    color: Color,
+) -> Option<Element<'a, Message>> {
+    let note = |note| text(note).size(size).color(color).wrapping(Wrapping::None);
+    let Some(url) = package_url else {
+        return Some(note(preview_note(state, font)?).into());
+    };
+    if state.loading_packages.contains(url) {
+        return Some(note("Loading preview…").into());
+    }
+    let label = text("Show Preview")
+        .size(size)
+        .font(label_font(false))
+        .color(text_primary())
+        .wrapping(Wrapping::None);
+    let show = button(label)
+        .padding([3, 9])
+        .on_press(Message::ShowPackage(url.to_string()))
+        .style(ghost_btn_style(false));
+    Some(with_tooltip(
+        show,
+        "This source has no previews. Downloads the font without installing it",
+        None,
+        Side::Below,
+    ))
 }
 
 pub(crate) fn vertical_divider<'a>() -> Element<'a, Message> {

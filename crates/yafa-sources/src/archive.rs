@@ -3,11 +3,15 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Cursor, Read};
 use std::path::{Component, Path, PathBuf};
 
 use lzma_rust2::XzReader;
-use yafa_core::{FontFormat, NerdFontVariant, is_windows_reserved_name};
+use yafa_core::{
+    FontFormat, FontStyle, NerdFontVariant, is_windows_reserved_name, parse_font_bytes,
+};
+use zip::ZipArchive;
+use zip::result::ZipError;
 
 use crate::error::{Result, SourceError};
 
@@ -21,6 +25,8 @@ const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Maximum number of files extracted from a single archive to prevent inode exhaustion.
 const MAX_EXTRACTED_ENTRIES: usize = 4096;
+/// Families have fewer, and reading all fonts of a big collection would take too long.
+const MAX_COMPARED_FONTS: usize = 200;
 
 /// Reader wrapper that errors once total bytes read exceed `limit`, stopping decompression bombs
 /// even when individual tar entries are skipped.
@@ -82,6 +88,50 @@ pub fn nerd_font_variant(filename: &str) -> Option<NerdFontVariant> {
     } else {
         None
     }
+}
+
+/// The font in a `.zip` that shows best what its family looks like: rather a regular than a bold,
+/// italic or narrow one.
+pub(crate) fn plainest_font_in_zip(archive: &[u8]) -> Result<Vec<u8>> {
+    let damaged = |e: ZipError| SourceError::Parse(format!("the archive is damaged: {e}"));
+    let mut zip = ZipArchive::new(Cursor::new(archive)).map_err(damaged)?;
+    let mut best: Option<((bool, u32, u16), Vec<u8>)> = None;
+    let mut fonts = 0;
+    for index in 0..zip.len() {
+        let entry = zip.by_index(index).map_err(damaged)?;
+        let is_font = entry.name().is_ok_and(|name| {
+            let extension = Path::new(&*name).extension().and_then(|ext| ext.to_str());
+            extension.is_some_and(FontFormat::is_supported_font_extension)
+        });
+        if !is_font || entry.size() > MAX_ENTRY_BYTES {
+            continue;
+        }
+        fonts += 1;
+        if fonts > MAX_COMPARED_FONTS {
+            break;
+        }
+        // The size above is only what the archive claims.
+        let mut bytes = Vec::new();
+        let read = entry.take(MAX_ENTRY_BYTES).read_to_end(&mut bytes);
+        // Archives from a Mac have files that only look like fonts.
+        let Some(font) = read
+            .ok()
+            .and_then(|_| parse_font_bytes(&bytes).ok())
+            .and_then(|faces| faces.into_iter().next())
+        else {
+            continue;
+        };
+        let place = (
+            font.style != FontStyle::Normal,
+            (font.width - 100.0).abs() as u32,
+            font.weight.abs_diff(400),
+        );
+        if best.as_ref().is_none_or(|(best, _)| place < *best) {
+            best = Some((place, bytes));
+        }
+    }
+    best.map(|(_, bytes)| bytes)
+        .ok_or_else(|| SourceError::Parse("the download contained no desktop fonts".into()))
 }
 
 /// Returns the number of fonts unpacked.

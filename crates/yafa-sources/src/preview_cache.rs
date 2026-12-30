@@ -8,11 +8,13 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::archive::plainest_font_in_zip;
 use crate::error::{Result, SourceError};
 use crate::http::{HttpClient, HttpRequestHeaders};
 use crate::install::{
     fetch_gf_download_list, is_gf_download_list, to_desktop_font, woff2_alternative,
 };
+use crate::model::MergedCatalogFamily;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -133,7 +135,8 @@ impl PreviewCache {
     /// Returns the cached preview font for `url`, downloading it first if necessary.
     ///
     /// `url` may be the font itself, a Google Fonts stylesheet naming it, or a Google Fonts
-    /// download list with a `#variable` or `#variable-italic` ending.
+    /// download list with a `#variable` or `#variable-italic` ending. It can also be a `.zip` of
+    /// the whole family, but nobody should have to wait for that without asking for it.
     pub async fn get_or_fetch_preview(&self, url: &str, http: &dyn HttpClient) -> Result<PathBuf> {
         let key = Self::key(url);
         let cache = self.clone();
@@ -163,6 +166,20 @@ impl PreviewCache {
         tokio::task::spawn_blocking(move || cache.put(&key, &bytes))
             .await
             .map_err(|e| SourceError::Parse(format!("preview cache write task failed: {e}")))?
+    }
+
+    /// Makes use of the packages that were downloaded for a preview, see
+    /// [`FontSourceOffer::package_url`].
+    pub fn add_known_previews(&self, families: &mut [MergedCatalogFamily]) {
+        for family in families {
+            for offer in family.offers_mut() {
+                if let Some(url) = offer.package_url()
+                    && self.entry_path(&Self::key(url)).is_file()
+                {
+                    offer.preview_font_url = Some(url.to_string());
+                }
+            }
+        }
     }
 
     /// Forgets the preview font for `url`, e.g. because it turned out to be damaged.
@@ -331,19 +348,27 @@ async fn fetch_preview_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>>
     };
     match extract_css_font_url(&body, url) {
         Some(font_url) => fetch_font(&font_url, http).await,
-        None => decompress_if_woff2(body).await,
+        None => unpack_font(body).await,
     }
 }
 
 async fn fetch_font(url: &str, http: &dyn HttpClient) -> Result<Vec<u8>> {
-    decompress_if_woff2(fetch(url, http).await?).await
+    unpack_font(fetch(url, http).await?).await
 }
 
-async fn decompress_if_woff2(bytes: Vec<u8>) -> Result<Vec<u8>> {
-    if bytes.starts_with(b"wOF2") {
-        tokio::task::spawn_blocking(move || to_desktop_font(bytes))
+async fn unpack_font(bytes: Vec<u8>) -> Result<Vec<u8>> {
+    let is_zip = bytes.starts_with(b"PK");
+    if is_zip || bytes.starts_with(b"wOF2") {
+        let unpack = move || {
+            to_desktop_font(if is_zip {
+                plainest_font_in_zip(&bytes)?
+            } else {
+                bytes
+            })
+        };
+        tokio::task::spawn_blocking(unpack)
             .await
-            .map_err(|e| SourceError::Parse(format!("WOFF2 decode task failed: {e}")))?
+            .map_err(|e| SourceError::Parse(format!("unpacking the preview failed: {e}")))?
     } else {
         to_desktop_font(bytes)
     }

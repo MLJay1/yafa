@@ -492,6 +492,12 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
         Message::PreviewFailed(font) => {
             state.failed_previews.insert(font);
         }
+        Message::ShowPackage(url) => {
+            if state.loading_packages.insert(url.clone()) {
+                effects.push(AppEffect::LoadPackage(url));
+            }
+        }
+        Message::PackageLoaded { url, result } => state.package_loaded(url, result, &mut effects),
         Message::DrawerSpecimenRendered { font, bitmap } => {
             state.drawer_specimen_rendered(font, bitmap)
         }

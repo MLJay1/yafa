@@ -3,10 +3,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use common::{TestFontSpec, build_test_font, build_zip};
 use tempfile::TempDir;
+use yafa_core::FontStyle;
 use yafa_sources::{
     BoxFuture, CacheStats, HttpClient, HttpRequestHeaders, HttpResponse, PreviewCache, Result,
 };
+
+#[path = "../../yafa-core/tests/common/mod.rs"]
+mod common;
 
 /// Ten bytes that start like a TrueType font.
 const FONT: &[u8] = b"\x00\x01\x00\x00font-a";
@@ -220,4 +225,41 @@ fn preview_cache_stats_and_clear_report_and_empty_cache() {
     assert!(cache_dir.is_dir());
     assert_eq!(cache.stats(), CacheStats::default());
     assert_eq!(cache.clear().unwrap(), CacheStats::default());
+}
+
+#[tokio::test]
+async fn the_plainest_font_of_a_package_is_the_preview() {
+    let font = |weight, style, width_class| {
+        build_test_font(&TestFontSpec {
+            weight,
+            style,
+            width_class,
+            ..TestFontSpec::default()
+        })
+    };
+    let regular = font(400, FontStyle::Normal, 5);
+    let package = build_zip(&[
+        ("__MACOSX/._A.ttf", b"no font"),
+        ("A-Italic.ttf", &font(400, FontStyle::Italic, 5)),
+        ("A-Narrow.ttf", &font(400, FontStyle::Normal, 3)),
+        ("A-Bold.ttf", &font(700, FontStyle::Normal, 5)),
+        ("A-Regular.ttf", &regular),
+        ("license.txt", b"Free"),
+    ]);
+    let tmp = TempDir::new().unwrap();
+    let cache = PreviewCache::new(tmp.path().to_path_buf(), 1024 * 1024);
+    let fetch = |payload| {
+        let hits = Arc::default();
+        let http = CountingHttp { hits, payload };
+        let cache = cache.clone();
+        async move {
+            cache
+                .get_or_fetch_preview("https://example.com/a", &http)
+                .await
+        }
+    };
+    let nothing = build_zip(&[("readme.txt", b"Hello")]);
+    assert!(fetch(nothing).await.is_err());
+    let shown = fetch(package).await.unwrap();
+    assert_eq!(std::fs::read(shown).unwrap(), regular);
 }

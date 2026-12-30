@@ -27,8 +27,8 @@ use yafa_sources::{
     ALL_PROVIDERS, AppVersion, DEFAULT_CATALOG_TTL_SECS, DownloadProgress, DownloadedBundle,
     FontLibraryProvider, FontProvider, FontSourceOffer, FontSquirrelProvider, FontshareProvider,
     FontsourceProvider, GoogleFontsProvider, HttpRequestHeaders, IndieFoundriesProvider,
-    InstallRequest, InstalledVersion, LinkedFonts, NerdFontsProvider, PreviewCache,
-    ReqwestHttpClient, UpdateStatus, check_for_updates, commit_provider_fetch_result,
+    InstallRequest, InstalledVersion, LinkedFonts, MergedCatalogFamily, NerdFontsProvider,
+    PreviewCache, ReqwestHttpClient, UpdateStatus, check_for_updates, commit_provider_fetch_result,
     download_linked, download_offer_bundle, fonts_behind, ingest_downloaded_bundle,
     load_merged_catalog, newest_release, upstream_version,
 };
@@ -549,7 +549,7 @@ impl YafaApp {
                 let load = move || {
                     let db = CacheDb::open(&paths.cache_db).map_err(|e| e.to_string())?;
                     // What is installed is filled in when the catalog is shown.
-                    load_merged_catalog(&db, &YafaState::default()).map_err(|e| e.to_string())
+                    load_catalog(&db, &paths, &YafaState::default())
                 };
                 Task::future(async move {
                     let loaded = tokio::task::spawn_blocking(load).await;
@@ -1129,6 +1129,20 @@ impl YafaApp {
                         .await
                         .and_then(|inner| inner);
                     Message::FontsImported(imported)
+                })
+            }
+            AppEffect::LoadPackage(url) => {
+                let loader = self.preview_loader();
+                Task::future(async move {
+                    let result = match &loader.cache {
+                        Some(cache) => cache
+                            .get_or_fetch_preview(&url, loader.http.as_ref())
+                            .await
+                            .map(|_| ())
+                            .map_err(|err| err.to_string()),
+                        None => Err("there is no folder for previews".to_string()),
+                    };
+                    Message::PackageLoaded { url, result }
                 })
             }
             AppEffect::FindLinkedFonts(link) => {
@@ -2222,13 +2236,24 @@ async fn sync_catalog(
             }
         }
         Ok(CatalogSyncResult {
-            families: load_merged_catalog(&db, &yafa_state).map_err(|e| e.to_string())?,
+            families: load_catalog(&db, &paths, &yafa_state)?,
             attempted,
             failures,
         })
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn load_catalog(
+    db: &CacheDb,
+    paths: &YafaPaths,
+    state: &YafaState,
+) -> Result<Vec<MergedCatalogFamily>, String> {
+    let mut families = load_merged_catalog(db, state).map_err(|e| e.to_string())?;
+    // Only looks for files, so the size limit doesn't matter.
+    PreviewCache::new(paths.preview_cache_dir.clone(), u64::MAX).add_known_previews(&mut families);
+    Ok(families)
 }
 
 /// The time of the last [`check_all_fonts`] is kept among those of the catalogs.

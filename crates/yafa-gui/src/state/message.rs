@@ -283,6 +283,12 @@ pub enum Message {
         epoch: u64,
     },
     PreviewFailed(PreviewFont),
+    /// Download the family at this address, only to show it.
+    ShowPackage(String),
+    PackageLoaded {
+        url: String,
+        result: Result<(), String>,
+    },
     DrawerSpecimenRendered {
         font: PreviewFont,
         bitmap: SpecimenBitmap,
@@ -708,6 +714,7 @@ pub enum AppEffect {
         allow_woff2: bool,
     },
     PickImportFolderDialog,
+    LoadPackage(String),
     /// Ask what can be downloaded behind a link.
     FindLinkedFonts(String),
     DownloadLinked(Box<LinkedFonts>),

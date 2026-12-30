@@ -286,6 +286,8 @@ pub struct AppState {
     pub in_flight_renders: HashMap<String, u64>,
     /// Fonts that could not be shown. They are tried again after a refresh or a click.
     pub failed_previews: HashSet<PreviewFont>,
+    /// Addresses of families that are being downloaded only to show them.
+    pub loading_packages: HashSet<String>,
     pub render_epoch: u64,
     /// How many pixels the display shows per unit of length.
     pub scale_factor: f32,
@@ -423,6 +425,7 @@ impl AppState {
             specimen_lru_tick: 0,
             in_flight_renders: HashMap::new(),
             failed_previews: HashSet::new(),
+            loading_packages: HashSet::new(),
             render_epoch: 1,
             scale_factor: 1.0,
             drawer: None,

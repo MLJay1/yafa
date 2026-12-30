@@ -32,7 +32,7 @@ use crate::theme::{
 };
 use crate::tooltip::{Side, tip, with_tooltip};
 use crate::widgets::{
-    Picture, active_hint, horizontal, preview_note, slim_scrollable, specimen_image,
+    Picture, active_hint, horizontal, missing_preview, slim_scrollable, specimen_image,
     style_dropdown, truncate_label, view_toggle_switch,
 };
 
@@ -481,14 +481,15 @@ fn view_specimen<'a>(
             .wrapping(Wrapping::None)
     };
     let size = state.effective_render_font_size();
-    let content = if let Some(note) = preview_note(state, card.font().as_ref()) {
-        let (name, note) = (
-            plain((size * 0.64).clamp(14.0, 44.0), look.colors.text_muted),
-            text(note)
-                .size(10)
-                .color(look.colors.text_muted)
-                .wrapping(Wrapping::None),
-        );
+    let missing = missing_preview(
+        state,
+        card.font().as_ref(),
+        card.package_url(),
+        10.0,
+        look.colors.text_muted,
+    );
+    let content = if let Some(note) = missing {
+        let name = plain((size * 0.64).clamp(14.0, 44.0), look.colors.text_muted);
         let content: Element<'a, Message> = if state.layout().is_list() {
             row![name, note]
                 .spacing(10)
@@ -776,8 +777,15 @@ fn view_editor<'a>(
     input_id: &Id,
     look: CardLook,
 ) -> Element<'a, Message> {
-    if let Some(note) = preview_note(state, preview.font().as_ref()) {
-        return container(text(note).size(12).color(look.colors.text_muted))
+    let card = state
+        .cached_cards
+        .iter()
+        .find(|card| card.id == preview.card_id);
+    let package_url = card.and_then(|card| card.package_url());
+    let font = preview.font();
+    let color = look.colors.text_muted;
+    if let Some(note) = missing_preview(state, font.as_ref(), package_url, 12.0, color) {
+        return container(note)
             .width(Length::Fill)
             .center_y(Length::Fill)
             .padding(Padding::from([0.0, TEXT_INSET]))

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use yafa_core::slugify_family;
 use yafa_os::SystemFontEntry;
-use yafa_sources::LocalStatus;
+use yafa_sources::{FontSourceOffer, LocalStatus};
 
 use super::{
     AppEffect, AppState, CardPreviewState, CardSpecimen, FontCardItem, MAX_INSTALL_LIST_HEIGHT,
@@ -279,6 +279,60 @@ impl AppState {
             effects.push(AppEffect::FocusCardPreviewInput);
             effects.extend(self.active_preview_render_effect());
         }
+    }
+
+    /// Shows a font wherever its preview was missing until now.
+    pub(super) fn package_loaded(
+        &mut self,
+        url: String,
+        result: Result<(), String>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        if !self.loading_packages.remove(&url) {
+            return;
+        }
+        let is_it = |offer: &FontSourceOffer| offer.package_url() == Some(&url);
+        let mut name = None;
+        for family in &mut self.online_families {
+            let mut is_found = false;
+            for offer in family.offers_mut().filter(|offer| is_it(offer)) {
+                is_found = true;
+                if result.is_ok() {
+                    offer.preview_font_url = Some(url.clone());
+                }
+            }
+            if is_found {
+                name = Some(family.name.clone());
+            }
+        }
+        if let Err(problem) = result {
+            let font = name.as_deref().unwrap_or("the font");
+            self.report_failure(format!("No preview of {font}: {problem}"));
+            return;
+        }
+        if let Some(preview) = &mut self.active_preview
+            && preview.font().is_none()
+            && self
+                .cached_cards
+                .iter()
+                .any(|card| card.id == preview.card_id && card.package_url() == Some(&url))
+        {
+            preview.default_online_url = Some(url.clone());
+            effects.extend(self.active_preview_render_effect());
+        }
+        if let Some(drawer) = &mut self.drawer
+            && drawer.package_url() == Some(&url)
+        {
+            for offer in drawer.offers.iter_mut().filter(|offer| is_it(offer)) {
+                offer.preview_font_url = Some(url.clone());
+            }
+            drawer.online_preview_url = Some(url.clone());
+            effects.extend(self.drawer_render_effect());
+            effects.extend(self.drawer_inspect_effect());
+            effects.extend(self.drawer_coverage_effect());
+        }
+        self.rebuild_filtered_cards();
+        effects.extend(self.schedule_visible_renders());
     }
 
     /// Shows the new files of the font whose preview is being edited.

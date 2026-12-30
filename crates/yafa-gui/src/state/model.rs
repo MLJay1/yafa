@@ -523,6 +523,15 @@ impl FontCardItem {
             self.online_preview_url.as_ref(),
         )
     }
+
+    /// See [`FontSourceOffer::package_url`].
+    pub fn package_url(&self) -> Option<&str> {
+        if self.font().is_some() {
+            return None;
+        }
+        let offers = self.primary_offer.iter().chain(&self.alternative_sources);
+        offers.filter_map(FontSourceOffer::package_url).next()
+    }
 }
 
 /// A font pinned into the side-by-side / heading-body comparison tray.
@@ -881,6 +890,15 @@ impl DrawerState {
             PreviewFont::Local { path, .. } => Some(path),
             PreviewFont::Online(_) => None,
         }
+    }
+
+    /// See [`FontSourceOffer::package_url`].
+    pub fn package_url(&self) -> Option<&str> {
+        if self.font().is_some() {
+            return None;
+        }
+        let chosen = self.selected_offer().into_iter().chain(&self.offers);
+        chosen.filter_map(FontSourceOffer::package_url).next()
     }
 
     /// The offer that shows what `offer` looks like: another one, if it has no preview itself.

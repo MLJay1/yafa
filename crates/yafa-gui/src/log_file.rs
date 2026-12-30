@@ -195,6 +195,10 @@ pub fn line_about(message: &Message) -> Option<String> {
             result: Err(problem),
             ..
         } => Line::new("link-failed").problem(problem),
+        Message::PackageLoaded {
+            result: Err(problem),
+            ..
+        } => Line::new("preview-download-failed").problem(problem),
         Message::LinkedFontsFound {
             result: Err(problem),
             ..

@@ -486,6 +486,27 @@ impl Lab {
         self.release();
     }
 
+    /// Both clicks at once. Only two within 300 ms are a double click, and on a busy computer it
+    /// can take longer to draw everything in between.
+    fn double_click(&mut self, x: f32, y: f32) {
+        self.move_to(x, y);
+        let left = mouse::Button::Left;
+        let click = [
+            mouse::Event::ButtonPressed(left),
+            mouse::Event::ButtonReleased(left),
+        ];
+        let events = [click, click].concat();
+        let events: Vec<Event> = events.into_iter().map(Event::Mouse).collect();
+        let mut messages = Vec::new();
+        self.with_ui(|ui, renderer, cursor| {
+            let mut clipboard = clipboard::Null;
+            let _ = ui.update(&events, cursor, renderer, &mut clipboard, &mut messages);
+        });
+        for message in messages {
+            self.send(message);
+        }
+    }
+
     fn right_click(&mut self, x: f32, y: f32) {
         self.move_to(x, y);
         let right = mouse::Button::Right;
@@ -973,8 +994,7 @@ async fn cards_are_selected_with_the_mouse_like_files() {
 #[tokio::test]
 async fn a_double_click_on_a_name_opens_the_overview() {
     let mut lab = library_lab().await;
-    lab.click(SECOND_NAME.0, SECOND_NAME.1);
-    lab.click(SECOND_NAME.0, SECOND_NAME.1);
+    lab.double_click(SECOND_NAME.0, SECOND_NAME.1);
     assert_eq!(lab.state.drawer.as_ref().unwrap().slug, "lato");
 }
 
@@ -1043,7 +1063,7 @@ async fn with_editing_turned_off_a_preview_is_part_of_the_card() {
     lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
     assert_eq!(lab.edited_text(), None);
     assert_eq!(lab.selected(), ["jetbrains-mono"]);
-    lab.click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
+    lab.double_click(FIRST_PREVIEW.0, FIRST_PREVIEW.1);
     assert!(lab.state.drawer.is_some());
 }
 
@@ -1307,6 +1327,14 @@ async fn snapshots_of_online_fonts() {
     // Overview of an online font while it is being installed
     lab.send(Message::OpenDrawer("online:anomaly-mono".into()));
     lab.capture("14_online_overview.png");
+
+    // A font that has to be downloaded for a preview
+    lab.send(Message::OpenDrawer("online:hack-nerd-font".into()));
+    lab.capture("182_show_preview.png");
+    lab.send(Message::ShowPackage(
+        "https://example.com/hack-nerd-font.zip".into(),
+    ));
+    lab.capture("183_loading_preview.png");
 }
 
 #[tokio::test]

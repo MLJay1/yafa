@@ -29,8 +29,8 @@ use crate::theme::{
 };
 use crate::tooltip::tip;
 use crate::widgets::{
-    OverviewPictures, Picture, active_hint, caption, dropdown, horizontal, label_btn, modal,
-    modal_panel, preview_note, section_divider, slider_reset, small_btn, specimen_image,
+    OverviewPictures, Picture, active_hint, caption, dropdown, horizontal, label_btn,
+    missing_preview, modal, modal_panel, section_divider, slider_reset, small_btn, specimen_image,
     style_dropdown, view_toggle_switch,
 };
 
@@ -438,22 +438,27 @@ pub(crate) fn view_overview_modal<'a>(
         OverviewMode::Waterfall => Length::Shrink,
     };
     let img_height = if is_paragraph { 188.0 } else { 140.0 };
-    let preview: Element<'a, Message> =
-        if let Some(note) = preview_note(state, drawer.font().as_ref()) {
-            text(note).size(14).color(canvas.text_muted).into()
-        } else if is_waterfall {
-            view_waterfall(&pictures.waterfall, alignment, canvas)
-        } else if let Some(handle) = pictures.specimen {
-            specimen_image(handle, alignment)
-                .height(Length::Fixed(img_height))
-                .into()
-        } else {
-            text(&drawer.modal_text)
-                .size(drawer.modal_size_px.clamp(14.0, 64.0))
-                .wrapping(Wrapping::WordOrGlyph)
-                .color(canvas.text_primary)
-                .into()
-        };
+    let preview: Element<'a, Message> = if let Some(note) = missing_preview(
+        state,
+        drawer.font().as_ref(),
+        drawer.package_url(),
+        13.0,
+        canvas.text_muted,
+    ) {
+        note
+    } else if is_waterfall {
+        view_waterfall(&pictures.waterfall, alignment, canvas)
+    } else if let Some(handle) = pictures.specimen {
+        specimen_image(handle, alignment)
+            .height(Length::Fixed(img_height))
+            .into()
+    } else {
+        text(&drawer.modal_text)
+            .size(drawer.modal_size_px.clamp(14.0, 64.0))
+            .wrapping(Wrapping::WordOrGlyph)
+            .color(canvas.text_primary)
+            .into()
+    };
 
     let modes = OverviewMode::ALL.map(|mode| {
         let is_active = drawer.mode == mode;
