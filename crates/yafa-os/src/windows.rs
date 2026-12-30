@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::windows::ffi::OsStrExt;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::OnceLock;
 
 use directories::BaseDirs;
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, LocalFree,
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME, LocalFree,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     AddFontResourceW, DEFAULT_CHARSET, EnumFontFamiliesExW, GetDC, LOGFONTW, ReleaseDC,
@@ -24,8 +25,9 @@ use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW,
-    RegOpenKeyExW, RegSetValueExW,
+    RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_FONTCHANGE,
 };
@@ -36,7 +38,7 @@ use crate::font_files::{files_in, is_font_file, list_managed};
 use crate::sync::{files_match, remove_dir_if_empty};
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, SystemFontOrigin, not_removable,
+    OsFontManager, Removal, SystemFontOrigin, not_removable,
 };
 use crate::win_path::{self, to_wide_null};
 
@@ -353,11 +355,46 @@ impl OsFontManager for WindowsFontManager {
             .collect())
     }
 
-    /// Only what lies directly in the font folder of the user, where Windows puts the fonts that
-    /// are not installed for all users. Subfolders belong to other font managers.
-    fn can_remove_system_font(&self, path: &Path) -> bool {
-        let folder = path.parent().map(win_path::key);
-        folder.is_some() && folder == self.yafa_fonts_dir.parent().map(win_path::key)
+    /// Yafa's own fonts leave no trace in it, although they are registered in the same place.
+    fn system_fonts_stamp(&self) -> Option<u64> {
+        let mut stamp = DefaultHasher::new();
+        let user_fonts = self.yafa_fonts_dir.parent()?;
+        for folder in [windows_system_fonts_dir().as_path(), user_fonts] {
+            let time = fs::metadata(folder).and_then(|meta| meta.modified());
+            time.ok().hash(&mut stamp);
+        }
+        if let Some(hkey) =
+            open_reg_key(HKEY_LOCAL_MACHINE, DEFAULT_FONTS_REG_SUBKEY, KEY_READ).ok()?
+        {
+            last_change(RegKeyGuard(hkey).0).hash(&mut stamp);
+        }
+        if let Some(hkey) = open_reg_key(HKEY_CURRENT_USER, &self.registry_subkey, KEY_READ).ok()? {
+            let _guard = RegKeyGuard(hkey);
+            let own = format!("{}\\", win_path::key(&self.yafa_fonts_dir));
+            let values = enum_reg_string_values(hkey).ok()?.into_iter();
+            let mut paths: Vec<String> = values
+                .map(|(_, path)| win_path::key(Path::new(&path)))
+                .filter(|path| !path.starts_with(&own))
+                .collect();
+            paths.sort();
+            paths.hash(&mut stamp);
+        }
+        Some(stamp.finish())
+    }
+
+    /// Directly in the font folder of the user is where Windows puts the fonts that are not
+    /// installed for all users. Subfolders belong to other font managers.
+    fn removal_of(&self, path: &Path) -> Removal {
+        let Some(folder) = path.parent().map(win_path::key) else {
+            return Removal::Never;
+        };
+        if Some(&folder) == self.yafa_fonts_dir.parent().map(win_path::key).as_ref() {
+            Removal::Allowed
+        } else if folder == win_path::key(&windows_system_fonts_dir()) && !came_with_windows(path) {
+            Removal::NeedsAdmin
+        } else {
+            Removal::Never
+        }
     }
 
     fn remove_system_font(
@@ -365,58 +402,26 @@ impl OsFontManager for WindowsFontManager {
         path: &Path,
         trash: &mut dyn FnMut(&Path) -> Result<()>,
     ) -> Result<()> {
-        // Every program that loaded the font as well has to let go of it once.
-        const MAX_LOADED: usize = 32;
-
-        if !self.can_remove_system_font(path) {
+        if self.removal_of(path) != Removal::Allowed {
             return Err(not_removable(path));
         }
-        let access = KEY_READ | KEY_WRITE;
-        let reg_key = open_reg_key(HKEY_CURRENT_USER, &self.registry_subkey, access)?;
-        let _guard = reg_key.map(RegKeyGuard);
-        let mut entries = Vec::new();
-        if let Some(hkey) = reg_key {
-            entries = enum_reg_string_values(hkey)?;
-            let key = win_path::key(path);
-            entries.retain(|(_, value)| win_path::key(Path::new(value)) == key);
-        }
+        let folder = windows_system_fonts_dir();
+        unregister_and_remove(
+            HKEY_CURRENT_USER,
+            &self.registry_subkey,
+            &folder,
+            path,
+            trash,
+        )
+    }
 
-        let unregister = || {
-            for (name, _) in &entries {
-                let wide_name = to_wide_null(name);
-                let status =
-                    unsafe { RegDeleteValueW(reg_key.unwrap_or_default(), wide_name.as_ptr()) };
-                if !matches!(status, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND) {
-                    return Err(OsError::Win32 {
-                        operation: "RegDeleteValueW",
-                        code: status,
-                    });
-                }
-            }
-            Ok(())
-        };
-        let wide_path = to_wide_null(path);
-        let mut was_loaded = false;
-        let result = unregister().and_then(|()| {
-            for _ in 0..MAX_LOADED {
-                if unsafe { RemoveFontResourceW(wide_path.as_ptr()) } == 0 {
-                    break;
-                }
-                was_loaded = true;
-            }
-            trash(path)
-        });
-        if result.is_err() {
-            if let Some(hkey) = reg_key {
-                for (name, value) in &entries {
-                    let _ = set_reg_sz(hkey, name, value);
-                }
-            }
-            if was_loaded {
-                unsafe { AddFontResourceW(wide_path.as_ptr()) };
-            }
+    fn remove_for_everyone(&self, paths: &[PathBuf]) -> Result<()> {
+        let is_not_ours =
+            |path: &&PathBuf| path.exists() && self.removal_of(path) != Removal::NeedsAdmin;
+        match paths.iter().find(is_not_ours) {
+            Some(path) => Err(not_removable(path)),
+            None => crate::admin::remove_for_everyone(paths),
         }
-        result
     }
 
     fn flush_os_cache(&self) -> Result<()> {
@@ -434,6 +439,65 @@ impl OsFontManager for WindowsFontManager {
         }
         Ok(())
     }
+}
+
+/// Takes a font away from all programs and lets `remove` have its file. If that fails, everything
+/// is as before. File names without a folder in the registry refer to `fonts_folder`.
+pub(crate) fn unregister_and_remove(
+    root: HKEY,
+    subkey: &str,
+    fonts_folder: &Path,
+    path: &Path,
+    remove: &mut dyn FnMut(&Path) -> Result<()>,
+) -> Result<()> {
+    // Every program that loaded the font as well has to let go of it once.
+    const MAX_LOADED: usize = 32;
+
+    let reg_key = open_reg_key(root, subkey, KEY_READ | KEY_WRITE)?;
+    let _guard = reg_key.map(RegKeyGuard);
+    let mut entries = Vec::new();
+    if let Some(hkey) = reg_key {
+        entries = enum_reg_string_values(hkey)?;
+        let key = win_path::key(path);
+        entries.retain(|(_, value)| win_path::key(&fonts_folder.join(value)) == key);
+    }
+
+    let unregister = || {
+        for (name, _) in &entries {
+            let wide_name = to_wide_null(name);
+            let status =
+                unsafe { RegDeleteValueW(reg_key.unwrap_or_default(), wide_name.as_ptr()) };
+            if !matches!(status, ERROR_SUCCESS | ERROR_FILE_NOT_FOUND) {
+                return Err(OsError::Win32 {
+                    operation: "RegDeleteValueW",
+                    code: status,
+                });
+            }
+        }
+        Ok(())
+    };
+    let wide_path = to_wide_null(path);
+    let mut was_loaded = false;
+    let result = unregister().and_then(|()| {
+        for _ in 0..MAX_LOADED {
+            if unsafe { RemoveFontResourceW(wide_path.as_ptr()) } == 0 {
+                break;
+            }
+            was_loaded = true;
+        }
+        remove(path)
+    });
+    if result.is_err() {
+        if let Some(hkey) = reg_key {
+            for (name, value) in &entries {
+                let _ = set_reg_sz(hkey, name, value);
+            }
+        }
+        if was_loaded {
+            unsafe { AddFontResourceW(wide_path.as_ptr()) };
+        }
+    }
+    result
 }
 
 /// Checks whether Windows GDI currently enumerates `family_name` as a loaded font family.
@@ -635,11 +699,44 @@ fn expand_env_strings(input: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
+/// Asks Windows, because every program can change the environment variables of the user.
+pub(crate) fn windows_dir() -> PathBuf {
+    let mut buffer = [0_u16; 512];
+    // SAFETY: The size is the one of the buffer.
+    let len =
+        unsafe { GetSystemWindowsDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    match buffer.get(..len) {
+        Some(path) if len > 0 => PathBuf::from(OsString::from_wide(path)),
+        _ => PathBuf::from(r"C:\Windows"),
+    }
+}
+
 fn windows_system_fonts_dir() -> PathBuf {
-    std::env::var_os("WINDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
-        .join("Fonts")
+    windows_dir().join("Fonts")
+}
+
+/// When something in this key was changed last.
+fn last_change(hkey: HKEY) -> Option<(u32, u32)> {
+    let mut time = FILETIME::default();
+    let none = ptr::null_mut;
+    // SAFETY: Everything but the time may be left out.
+    let status = unsafe {
+        RegQueryInfoKeyW(
+            hkey,
+            ptr::null_mut(),
+            none(),
+            ptr::null(),
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            none(),
+            &mut time,
+        )
+    };
+    (status == ERROR_SUCCESS).then_some((time.dwHighDateTime, time.dwLowDateTime))
 }
 
 /// Classifies a discovered Windows font as built-in OS (`OsBundled`) or pre-existing
@@ -647,18 +744,29 @@ fn windows_system_fonts_dir() -> PathBuf {
 ///
 /// - Fonts outside `%WINDIR%\Fonts` (e.g. `%LOCALAPPDATA%\Microsoft\Windows\Fonts` or custom
 ///   HKCU paths) are always `UserInstalled`.
-/// - Fonts inside `%WINDIR%\Fonts` owned by `NT SERVICE\TrustedInstaller` are `OsBundled`;
-///   files owned by users, Administrators, or third-party installers (`SYSTEM`) are `UserInstalled`.
+/// - Fonts inside `%WINDIR%\Fonts` are `OsBundled` if they [`came_with_windows`].
 fn classify_windows_font_origin(path: &Path, windows_fonts_sep: &str) -> SystemFontOrigin {
     let norm = win_path::key(path);
     if !norm.starts_with(windows_fonts_sep) {
         return SystemFontOrigin::UserInstalled;
     }
 
-    match is_owned_by_trusted_installer(path) {
-        Some(true) | None => SystemFontOrigin::OsBundled,
-        Some(false) => SystemFontOrigin::UserInstalled,
+    if came_with_windows(path) {
+        SystemFontOrigin::OsBundled
+    } else {
+        SystemFontOrigin::UserInstalled
     }
+}
+
+/// Whether a file in the font folder of Windows is a part of Windows. Those belong to
+/// `NT SERVICE\TrustedInstaller`, while the files of users, administrators and installers
+/// (`SYSTEM`) don't. In case of doubt it is a part of Windows.
+pub(crate) fn came_with_windows(path: &Path) -> bool {
+    // These have the wrong owner.
+    const OTHERS: [&str; 2] = ["cascadiacode.ttf", "cascadiamono.ttf"];
+    let name = path.file_name().unwrap_or_default();
+    OTHERS.iter().any(|other| name.eq_ignore_ascii_case(other))
+        || is_owned_by_trusted_installer(path) != Some(false)
 }
 
 /// Process-lifetime parsed binary SID for `NT SERVICE\TrustedInstaller`, avoiding per-file
@@ -711,4 +819,20 @@ fn is_owned_by_trusted_installer(path: &Path) -> Option<bool> {
         LocalFree(sd as _);
     }
     result
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+
+    pub(crate) fn write_value(root: HKEY, subkey: &str, name: &str, value: &str) {
+        let hkey = RegKeyGuard(create_or_open_reg_key(root, subkey).unwrap());
+        set_reg_sz(hkey.0, name, value).unwrap();
+    }
+
+    pub(crate) fn read_values(root: HKEY, subkey: &str) -> Vec<String> {
+        let hkey = RegKeyGuard(open_reg_key(root, subkey, KEY_READ).unwrap().unwrap());
+        let values = enum_reg_string_values(hkey.0).unwrap();
+        values.into_iter().map(|(_, value)| value).collect()
+    }
 }

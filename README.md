@@ -34,7 +34,7 @@
 - Activate and deactivate single fonts or whole collections, without administrator rights.
 - Use collections, favorites, tags and notes. Export a collection as a `.zip` file.
 - Import `.ttf`, `.otf` and `.ttc` files, folders and `.zip` archives. `.woff2` files can be converted during import (off by default).
-- Move fonts that you installed without Yafa into the library.
+- Move fonts that you installed without Yafa into the library. Only for fonts that are installed for everyone, Windows asks for administrator rights.
 
 **Customize**
 - Combine eight themes with twelve color palettes, light and dark.
@@ -124,7 +124,7 @@ Yafa has no accounts, no tracking and no telemetry. It connects to the sources t
 | `Delete` | Uninstall selected fonts |
 | `Ctrl+Z` | Undo the last change to active fonts, favorites, tags or collections |
 | `Ctrl+I` | Import fonts |
-| `Ctrl+R` or `F5` | Refresh all font lists |
+| `Ctrl+R` or `F5` | Look for new and changed fonts |
 | `Ctrl+Shift+C` | Switch between list and columns |
 | `Ctrl+Shift+L` | Light or dark previews |
 | `Ctrl+Shift+M` | Open or close Compare |

@@ -11,7 +11,7 @@ mod windows_tests {
         CacheDb, CollisionPolicy, FontFormat, YafaPaths, YafaState, reconcile_startup,
     };
     use yafa_os::{
-        ActivationTarget, OsFontManager, SystemFontOrigin, WindowsFontManager,
+        ActivationTarget, OsFontManager, Removal, SystemFontOrigin, WindowsFontManager,
         is_font_family_loaded_in_gdi, process_pending_cleanup, sync_active_fonts,
     };
 
@@ -77,12 +77,12 @@ mod windows_tests {
             fonts.join(r"other\Inter.ttf"),
             source,
         ] {
-            assert!(!manager.can_remove_system_font(&other));
+            assert_eq!(manager.removal_of(&other), Removal::Never);
             let removed = manager.remove_system_font(&other, &mut |_| panic!("not its business"));
             assert!(removed.is_err());
         }
 
-        assert!(manager.can_remove_system_font(&font));
+        assert_eq!(manager.removal_of(&font), Removal::Allowed);
         let refused = manager.remove_system_font(&font, &mut |_| {
             assert!(!is_registered());
             Err(yafa_os::OsError::Config("in use".into()))

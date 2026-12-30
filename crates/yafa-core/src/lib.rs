@@ -31,7 +31,7 @@ pub use export::{ExportReport, export_collection_zip, export_families_zip};
 pub use fsutil::is_windows_reserved_name;
 pub use ingest::{
     CollisionPolicy, Discard, FamilyCollision, IngestNotice, IngestOptions, IngestReport,
-    InstallFamily, KnownFonts, ingest_path, ingest_with_options, library_copy_of,
+    InstallFamily, KnownFonts, ingest_path, ingest_with_options, library_copy_of, sha256_hex,
 };
 pub use license::is_license_page;
 pub use metadata::{parse_font_bytes, parse_font_file};

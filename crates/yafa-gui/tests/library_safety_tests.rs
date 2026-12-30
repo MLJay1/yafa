@@ -23,7 +23,7 @@ use yafa_gui::{
 };
 use yafa_os::{
     ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont, OsFontManager,
-    SystemFontOrigin,
+    Removal, SystemFontOrigin,
 };
 use yafa_sources::{FontSourceOffer, InstalledVersion, ProviderKind, UpdateStatus};
 
@@ -91,6 +91,25 @@ impl OsFontManager for FakeOs {
         trash: &mut dyn FnMut(&Path) -> yafa_os::Result<()>,
     ) -> yafa_os::Result<()> {
         trash(path)
+    }
+    fn removal_of(&self, path: &Path) -> Removal {
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with("Everyone") {
+            Removal::NeedsAdmin
+        } else {
+            Removal::Allowed
+        }
+    }
+    fn remove_for_everyone(&self, paths: &[PathBuf]) -> yafa_os::Result<()> {
+        if self.1.lock().unwrap().contains("permission") {
+            return Err(yafa_os::OsError::NotPermitted);
+        }
+        for path in paths {
+            if !path.ends_with("EveryoneOpen.ttf") {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        Ok(())
     }
     fn flush_os_cache(&self) -> yafa_os::Result<()> {
         Ok(())
@@ -727,6 +746,53 @@ fn a_system_font_is_copied_without_touching_or_activating_it() {
 }
 
 #[test]
+fn fonts_for_everyone_stay_unless_the_user_permits_it_and_the_copy_is_active() {
+    let lab = Lab::used();
+    let system = TempDir::new().unwrap();
+    let install = |slug: &str, file: &str| {
+        let path = system.path().join(file);
+        let font = build_test_font(&TestFontSpec {
+            family: slug.into(),
+            ..Default::default()
+        });
+        fs::write(&path, font).unwrap();
+        SystemFamily {
+            slug: slug.into(),
+            name: slug.into(),
+            files: vec![path],
+        }
+    };
+    let families = [
+        install("shared", "Everyone.ttf"),
+        install("open", "EveryoneOpen.ttf"),
+        install("refused", "EveryoneRefused.ttf"),
+    ];
+    let refuse = |name: &str| lab.os.1.lock().unwrap().insert(name.into());
+    let run = || {
+        let paths = lab.paths.clone();
+        let trash = |_: &Path| panic!("these need permission");
+        let (report, _) =
+            move_system_fonts(paths, &lab.os, &families, trash, |_| {}, |_| {}).unwrap();
+        report
+    };
+    let is_there = || [0, 1, 2].map(|i: usize| families[i].files[0].exists());
+    refuse("EveryoneRefused.ttf");
+
+    refuse("permission");
+    let report = run();
+    assert!(report.is_refused && report.moved.is_empty());
+    assert_eq!(report.in_use, families[..2]);
+    assert_eq!(is_there(), [true; 3]);
+
+    lab.os.1.lock().unwrap().remove("permission");
+    let report = run();
+    assert_eq!(report.moved, ["shared".to_string()].into());
+    assert_eq!(report.in_use, families[1..2]);
+    assert_eq!(is_there(), [false, true, true]);
+    assert!(lab.paths.family_dir("shared").exists());
+}
+
+#[test]
 fn system_fonts_are_only_removed_once_their_copies_are_active() {
     let lab = Lab::used();
     let mut state = lab.saved_state();
@@ -789,7 +855,7 @@ fn system_fonts_are_only_removed_once_their_copies_are_active() {
     };
     let pause = |_| pauses.set(pauses.get() + 1);
     let (report, snap) =
-        move_system_fonts(lab.paths.clone(), &lab.os, &families, trash, pause).unwrap();
+        move_system_fonts(lab.paths.clone(), &lab.os, &families, trash, pause, |_| {}).unwrap();
 
     let names = |dir: &Path| -> BTreeSet<String> {
         let files = fs::read_dir(dir).unwrap();

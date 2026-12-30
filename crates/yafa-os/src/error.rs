@@ -20,6 +20,10 @@ pub enum OsError {
     #[error("another program is using it")]
     InUse,
 
+    /// The user has answered the question for administrator rights with no.
+    #[error("administrator rights were not granted")]
+    NotPermitted,
+
     #[error("command '{command}' failed: {message}")]
     Command { command: String, message: String },
 

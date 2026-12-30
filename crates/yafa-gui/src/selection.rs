@@ -61,9 +61,12 @@ pub enum ConfirmAction {
     Uninstall(Vec<(String, String)>),
     /// Slugs and names of active fonts.
     Deactivate(Vec<(String, String)>),
-    /// Slugs and names of system fonts, and how many others were selected with them.
+    /// Slugs and names of system fonts.
     MoveToLibrary {
         fonts: Vec<(String, String)>,
+        /// How many of them are installed for everyone on this computer.
+        for_everyone: usize,
+        /// How many others were selected with them.
         staying: usize,
     },
     /// Slugs, names and where to get them.
@@ -426,10 +429,8 @@ impl AppState {
                     .filter(|card| self.is_movable(card))
                     .map(|card| (card.slug.clone(), card.name.clone()))
                     .collect();
-                if !fonts.is_empty() {
-                    let staying = selected.len() - fonts.len();
-                    self.confirm = Some(ConfirmAction::MoveToLibrary { fonts, staying });
-                }
+                let staying = selected.len() - fonts.len();
+                self.ask_to_move(fonts, staying);
             }
         }
         effects

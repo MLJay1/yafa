@@ -4,7 +4,7 @@ use std::fs;
 use yafa_core::{CacheDb, FileStamp, SystemFontFile, parse_font_file};
 
 use crate::error::Result;
-use crate::types::{OsFontManager, SystemFontEntry};
+use crate::types::{OsFontManager, Removal, SystemFontEntry, SystemFontOrigin};
 
 /// Lists the faces of all system fonts, except those yafa activated itself.
 ///
@@ -47,7 +47,10 @@ pub fn scan_system_fonts<O: OsFontManager + ?Sized>(
                 faces
             }
         };
-        let is_removable = os.can_remove_system_font(&path);
+        let removal = match origin {
+            SystemFontOrigin::UserInstalled => os.removal_of(&path),
+            SystemFontOrigin::OsBundled => Removal::Never,
+        };
         fonts.extend(faces.into_iter().map(|face| SystemFontEntry {
             family_name: face.family_name,
             subfamily_name: face.subfamily_name,
@@ -61,7 +64,7 @@ pub fn scan_system_fonts<O: OsFontManager + ?Sized>(
             weight: face.weight,
             style: face.style,
             origin,
-            is_removable,
+            removal,
             scripts: face.scripts,
         }));
     }

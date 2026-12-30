@@ -46,8 +46,9 @@ use crate::selection::BATCH_TAG_INPUT_ID;
 use crate::shortcuts::{KeyPress, is_tab_switch};
 use crate::startup::{Curtain, with_handle};
 use crate::state::{
-    AppEffect, AppState, CanvasTheme, CatalogSyncResult, GlyphTile, LibrarySnapshot, Message,
-    PreviewFont, ProviderFailure, RenderedText, Screen, SpecimenBitmap, SyncScope, apply_message,
+    AppEffect, AppState, CanvasTheme, CatalogSyncResult, GlyphTile, LibrarySnapshot, LoadStatus,
+    Message, PreviewFont, ProviderFailure, RenderedText, Screen, SpecimenBitmap, SyncScope,
+    apply_message,
 };
 use crate::theme::app_theme;
 use crate::view;
@@ -64,11 +65,14 @@ const MAX_CONCURRENT_INSTALLS: usize = 3;
 /// How often the library is checked for new files.
 const WATCH_INTERVAL: Duration = Duration::from_millis(900);
 
+/// How often the system is checked for new fonts, which takes about a millisecond.
+const SYSTEM_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Files dropped together arrive one by one, but within this time.
 const DROP_INTERVAL: Duration = Duration::from_millis(200);
 
 const TOAST_DURATION: Duration = Duration::from_secs(6);
-/// For toasts that offer to undo something.
+/// For toasts that offer to do something.
 const UNDO_DURATION: Duration = Duration::from_secs(12);
 
 /// How often the progress of a download is redrawn.
@@ -277,6 +281,13 @@ impl YafaApp {
             };
             subscriptions.push(Subscription::run_with(watch, LibraryWatch::changes));
         }
+        // The first list is being made by then, so nothing is missed.
+        if self.state.screen == Screen::Workspace
+            && self.state.system_fonts_status != LoadStatus::NotStarted
+        {
+            let watch = SystemFontsWatch(Arc::clone(&self.library));
+            subscriptions.push(Subscription::run_with(watch, SystemFontsWatch::changes));
+        }
         Subscription::batch(subscriptions)
     }
 
@@ -347,7 +358,7 @@ impl YafaApp {
             && !toast.is_warning
         {
             let toast = toast.clone();
-            let duration = if toast.undo.is_some() {
+            let duration = if toast.undo.is_some() || !toast.movable.is_empty() {
                 UNDO_DURATION
             } else {
                 TOAST_DURATION
@@ -1155,6 +1166,7 @@ impl YafaApp {
                                 &families,
                                 move_to_trash,
                                 std::thread::sleep,
+                                |_| {},
                             )?;
                             Ok((report, Box::new(access.number(snap))))
                         })
@@ -1826,6 +1838,41 @@ impl LibraryWatch {
                 };
                 if tokio::task::spawn_blocking(poll).await.unwrap_or(false) {
                     let _ = messages.send(Message::LibraryFilesChanged).await;
+                }
+            }
+        })
+    }
+}
+
+/// Reports when fonts were installed or removed without yafa.
+struct SystemFontsWatch(Arc<LibraryAccess>);
+
+impl Hash for SystemFontsWatch {
+    /// There is only one.
+    fn hash<H: Hasher>(&self, _state: &mut H) {}
+}
+
+impl SystemFontsWatch {
+    fn changes(&self) -> impl Stream<Item = Message> + use<> {
+        let library = Arc::clone(&self.0);
+        let look = || PlatformFontManager::new().ok()?.system_fonts_stamp();
+        iced::stream::channel(1, async move |mut messages| {
+            let look = async || tokio::task::spawn_blocking(look).await.ok().flatten();
+            let mut known = look().await;
+            let mut last = known;
+            loop {
+                tokio::time::sleep(SYSTEM_WATCH_INTERVAL).await;
+                // Moving fonts to the library changes the system as well.
+                if library.turn.try_lock().is_err() {
+                    continue;
+                }
+                let now = look().await;
+                // An installer adds its fonts one by one, so it is done once nothing changes.
+                let is_settled = now == last;
+                last = now;
+                if is_settled && now.is_some() && now != known {
+                    known = now;
+                    let _ = messages.send(Message::SystemFontsChanged).await;
                 }
             }
         })

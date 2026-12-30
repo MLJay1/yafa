@@ -1,22 +1,23 @@
 //! Everything that changes which fonts there are: installs, imports, uninstalls, online catalogs
 //! and the library folder itself.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use yafa_core::{
     ActiveMode, ActiveSelection, CollisionPolicy, ExportReport, LibraryIssue, YafaState,
     slugify_family,
 };
+use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily};
 
 use super::{
     AppEffect, AppState, CHECKING_LIBRARY, CatalogSyncResult, LibrarySnapshot, LoadStatus, NavView,
-    PendingCollision, SWITCHING_LIBRARY, SamplePreset, Screen, SyncScope, ToastNotice,
+    PendingCollision, REFRESHING, SWITCHING_LIBRARY, SamplePreset, Screen, SyncScope, ToastNotice,
     default_sort_for_view,
 };
 use crate::edits::UndoStep;
-use crate::installs::{InstallEnd, InstallJob, InstallStatus, plural};
+use crate::installs::{InstallEnd, InstallJob, InstallStatus, listed, plural};
 use crate::library::{MoveReport, Rebuild, SystemFamily, UninstallReport};
 use crate::selection::{ConfirmAction, active_label, name_or_count};
 use crate::watcher::is_managed_drop_source;
@@ -82,6 +83,7 @@ impl AppState {
         self.updates_dismissed = false;
         self.has_checked_updates = false;
         self.checking_update = None;
+        self.is_checking_library = false;
         self.bump_render_epoch();
         self.library_loading = true;
         self.refresh_local_statuses();
@@ -546,9 +548,85 @@ impl AppState {
         }
     }
 
+    /// Takes over a new list of system fonts, and tells about those the user has just added.
+    pub(super) fn system_fonts_scanned(
+        &mut self,
+        fonts: Vec<SystemFontEntry>,
+        effects: &mut Vec<AppEffect>,
+    ) {
+        let known: HashSet<String> = self
+            .system_fonts
+            .iter()
+            .map(|font| slugify_family(&font.family_name))
+            .collect();
+        // By slug, with whether it can be moved.
+        let mut new: BTreeMap<String, (String, bool)> = BTreeMap::new();
+        // Without a list from before, all of them would be new.
+        if !known.is_empty() {
+            for font in &fonts {
+                let slug = slugify_family(&font.family_name);
+                if font.origin == SystemFontOrigin::UserInstalled && !known.contains(&slug) {
+                    new.entry(slug)
+                        .or_insert_with(|| (font.family_name.clone(), false))
+                        .1 |= font.removal != Removal::Never;
+                }
+            }
+        }
+        self.system_fonts_status = LoadStatus::Done;
+        self.system_fonts = fonts;
+        self.system_counts = self.count_system_families();
+        self.rebuild_filtered_cards();
+        effects.extend(self.schedule_visible_renders());
+        self.is_checking_system = false;
+        self.finish_refresh();
+        if new.is_empty() {
+            return;
+        }
+
+        const MAX_LISTED: usize = 3;
+        let names: Vec<&str> = new.values().map(|(name, _)| name.as_str()).collect();
+        let message = match &names[..] {
+            [name] => format!("{name} was installed on this computer."),
+            [..] if names.len() <= MAX_LISTED => {
+                format!("{} were installed on this computer.", listed(&names))
+            }
+            _ => format!("{} new fonts were installed on this computer.", names.len()),
+        };
+        let mut toast = ToastNotice::info(message);
+        toast.movable = new
+            .into_iter()
+            .filter(|(_, (_, is_movable))| *is_movable)
+            .map(|(slug, (name, _))| (slug, name))
+            .collect();
+        self.notify(toast);
+    }
+
+    /// Asks whether these system fonts shall be moved. `staying` others were selected as well.
+    pub(crate) fn ask_to_move(&mut self, fonts: Vec<(String, String)>, staying: usize) {
+        if fonts.is_empty() {
+            return;
+        }
+        let needs_admin: HashSet<String> = self
+            .system_fonts
+            .iter()
+            .filter(|font| font.removal == Removal::NeedsAdmin)
+            .map(|font| slugify_family(&font.family_name))
+            .collect();
+        let for_everyone = fonts
+            .iter()
+            .filter(|(slug, _)| needs_admin.contains(slug))
+            .count();
+        self.confirm = Some(ConfirmAction::MoveToLibrary {
+            fonts,
+            for_everyone,
+            staying,
+        });
+    }
+
     fn move_system_fonts(&mut self, fonts: Vec<(String, String)>, effects: &mut Vec<AppEffect>) {
         let mut files: HashMap<String, BTreeSet<PathBuf>> = HashMap::new();
-        for entry in self.system_fonts.iter().filter(|font| font.is_removable) {
+        let movable = |font: &&SystemFontEntry| font.removal != Removal::Never;
+        for entry in self.system_fonts.iter().filter(movable) {
             files
                 .entry(slugify_family(&entry.family_name))
                 .or_default()
@@ -756,16 +834,40 @@ impl AppState {
     }
 
     pub(super) fn refresh_catalog_pressed(&mut self, effects: &mut Vec<AppEffect>) {
-        if self.is_syncing_catalog || self.library_loading {
+        if self.is_syncing_catalog || self.library_loading || self.is_refreshing() {
             return;
         }
-        self.is_syncing_catalog = true;
         self.failed_previews.clear();
         self.snoozed_collisions.clear();
-        self.status_banner = Some("Refreshing library, system fonts & catalogs…".to_string());
+        self.is_checking_library = true;
+        self.is_checking_system = true;
         effects.push(AppEffect::ReloadLibrary);
         effects.push(AppEffect::ScanSystemFonts);
-        effects.push(AppEffect::SyncCatalog(SyncScope::All));
+        self.status_banner = Some(if self.refreshes_catalog() {
+            self.is_syncing_catalog = true;
+            effects.push(AppEffect::SyncCatalog(SyncScope::All));
+            "Refreshing library, system fonts & catalogs…".to_string()
+        } else {
+            REFRESHING.to_string()
+        });
+    }
+
+    /// Whether Refresh also asks all online sources, which takes a while.
+    pub(crate) fn refreshes_catalog(&self) -> bool {
+        self.active_view == NavView::BrowseOnline
+            && !self.favorites_only
+            && self.selected_collection.is_none()
+    }
+
+    pub(crate) fn is_refreshing(&self) -> bool {
+        self.is_checking_library || self.is_checking_system
+    }
+
+    /// Says that a refresh is done, unless there is something else to say by now.
+    pub(super) fn finish_refresh(&mut self) {
+        if !self.is_refreshing() && self.status_banner.as_deref() == Some(REFRESHING) {
+            self.status_banner = Some("Your library and system fonts are up to date.".to_string());
+        }
     }
 
     pub(super) fn catalog_synced(
@@ -851,6 +953,8 @@ impl AppState {
         self.library_sequence = snapshot.sequence;
         self.library_loading = false;
         self.show_library(*snapshot, effects);
+        self.is_checking_library = false;
+        self.finish_refresh();
         if self.catalog_status == LoadStatus::Done
             && self.online_families.is_empty()
             && !self.has_tried_catalogs

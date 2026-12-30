@@ -7,6 +7,11 @@ use yafa_gui::startup::{OPENS_HIDDEN, choose_graphics_card};
 use yafa_gui::{YafaApp, window_icon};
 
 fn main() -> iced::Result {
+    // Yafa starts itself with administrator rights to remove fonts installed for everyone.
+    if let Some(code) = yafa_os::run_admin_task() {
+        std::process::exit(code);
+    }
+
     // SAFETY: Nothing has started another thread yet.
     unsafe { choose_graphics_card() };
 

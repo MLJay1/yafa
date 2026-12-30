@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use yafa_core::{FamilySummary, LicenseKind, slugify_family};
-use yafa_os::{SystemFontEntry, SystemFontOrigin};
+use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
 use crate::facets::ValueCounts;
@@ -247,7 +247,7 @@ impl AppState {
                     notes: None,
                     source_view: NavView::System,
                     system_origin: Some(origin),
-                    is_movable: entries.iter().any(|e| e.is_removable),
+                    is_movable: entries.iter().any(|e| e.removal != Removal::Never),
                     popularity_score: None,
                     date_added: None,
                     updated_at: 0,

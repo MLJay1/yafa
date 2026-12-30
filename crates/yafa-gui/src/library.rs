@@ -14,7 +14,7 @@ use yafa_core::{
     ingest_with_options, latest_state_backup, library_copy_of, open_library_state, parse_font_file,
     reconcile_library, record_state_backup, replace_library_state,
 };
-use yafa_os::{OsError, OsFontManager, sync_active_fonts};
+use yafa_os::{OsError, OsFontManager, Removal, sync_active_fonts};
 use yafa_sources::{FontSourceOffer, InstalledVersion, UpdateStatus};
 
 use crate::edits::StateEdit;
@@ -842,8 +842,54 @@ pub struct MoveReport {
     pub moved: BTreeSet<String>,
     /// Files that are still where they were, and why.
     pub kept: Vec<(String, String)>,
-    /// Fonts that are in the library now, with the old files that another program has open.
+    /// Fonts that are in the library now, with the old files that could not be removed yet.
     pub in_use: Vec<SystemFamily>,
+    /// The user has not let Yafa remove the fonts of everyone on this computer.
+    pub is_refused: bool,
+}
+
+/// How far [`move_system_fonts`] is. `done` of `total` files are through the current step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveProgress {
+    pub step: MoveStep,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveStep {
+    Copying,
+    Activating,
+    Removing,
+    /// Files are in use.
+    WaitingForPrograms,
+    /// Windows asks the user, and then removes the fonts of everyone.
+    WaitingForPermission,
+}
+
+impl MoveProgress {
+    pub fn detail(&self) -> String {
+        let Self { step, done, total } = self;
+        match step {
+            MoveStep::Copying => format!("Copying {done} of {total} files"),
+            MoveStep::Activating => "Activating the copies".to_string(),
+            MoveStep::Removing => format!("Removing old files, {done} of {total}"),
+            MoveStep::WaitingForPrograms => "Waiting for files in use".to_string(),
+            MoveStep::WaitingForPermission => "Removing with permission".to_string(),
+        }
+    }
+
+    /// Share of the whole move from 0 to 1.
+    pub fn fraction(&self) -> f32 {
+        let part = self.done as f32 / self.total.max(1) as f32;
+        match self.step {
+            MoveStep::Copying => 0.5 * part,
+            MoveStep::Activating => 0.5,
+            MoveStep::Removing => 0.6 + 0.3 * part,
+            MoveStep::WaitingForPrograms => 0.9,
+            MoveStep::WaitingForPermission => 0.95,
+        }
+    }
 }
 
 /// Programs look at all fonts when some are added, and have the old files open meanwhile.
@@ -863,6 +909,10 @@ impl MoveReport {
         };
         if self.moved.is_empty() {
             return ToastNotice::warning(match &self.kept[..] {
+                [] if self.is_refused => format!(
+                    "The fonts are in My Library now, but {kept} are still installed for \
+                     everyone, because Windows did not get your permission."
+                ),
                 [] if in_use > 0 => {
                     format!("Another program is using {kept}. The library notes say what to do.")
                 }
@@ -884,13 +934,15 @@ impl MoveReport {
 ///
 /// They stay available to other apps all the time: a file only goes to `trash` once its copy in
 /// the library is identical and active. Files for which that fails stay installed as they were.
-/// `pause` waits for other programs to close a file.
+/// `pause` waits for other programs to close a file. Fonts of everyone on this computer come
+/// last, because the user has to give permission for them.
 pub fn move_system_fonts(
     paths: YafaPaths,
     os: &dyn OsFontManager,
     families: &[SystemFamily],
     mut trash: impl FnMut(&Path) -> yafa_os::Result<()>,
     mut pause: impl FnMut(Duration),
+    mut progress: impl FnMut(MoveProgress),
 ) -> Result<(MoveReport, LibrarySnapshot), String> {
     let mut state =
         open_library_state(&paths, true).map_err(|p| describe_problem(&p).0.to_string())?;
@@ -907,6 +959,11 @@ pub fn move_system_fonts(
     let mut report = MoveReport::default();
     let mut copied: Vec<(&SystemFamily, &Path)> = Vec::new();
     let mut seen = BTreeSet::new();
+    let total = families
+        .iter()
+        .flat_map(|family| &family.files)
+        .collect::<BTreeSet<_>>()
+        .len();
     for family in families {
         let options = IngestOptions {
             policy: CollisionPolicy::KeepBoth,
@@ -921,7 +978,15 @@ pub fn move_system_fonts(
         for file in &family.files {
             // A collection with several families is among the files of each. Others may have
             // been removed since the fonts were listed.
-            if !seen.insert(file) || !file.exists() {
+            if !seen.insert(file) {
+                continue;
+            }
+            progress(MoveProgress {
+                step: MoveStep::Copying,
+                done: seen.len(),
+                total,
+            });
+            if !file.exists() {
                 continue;
             }
             let mut copy = library_copy_of(file, &known);
@@ -960,6 +1025,8 @@ pub fn move_system_fonts(
     }
 
     // 2. Activate the copies.
+    let mut step = |step, done, total| progress(MoveProgress { step, done, total });
+    step(MoveStep::Activating, 0, copied.len());
     if !copied.is_empty() {
         let saved = save_changes(&paths, &before, &state);
         saved
@@ -976,34 +1043,68 @@ pub fn move_system_fonts(
         .filter(|font| font.is_registered)
         .map(|font| (font.family_slug, font.filename))
         .collect();
-    // Returns whether the file is in use.
-    let mut remove = |family: &SystemFamily, file: &Path| {
+    copied.retain(|(_, file)| {
         let is_replaced = library_copy_of(file, &known)
             .is_some_and(|copy| active.contains(&place_in_library(&copy)));
-        let reason = if is_replaced {
-            match os.remove_system_font(file, &mut trash) {
-                Ok(()) => {
-                    report.moved.insert(family.name.clone());
-                    return false;
-                }
-                Err(OsError::InUse) => return true,
-                Err(err) => format!("In My Library, but the old file could not be removed: {err}"),
+        if !is_replaced {
+            let reason = "The copy in My Library could not be activated.";
+            report.kept.push((file_name(file), reason.to_string()));
+        }
+        is_replaced
+    });
+    let not_removed = |err| format!("In My Library, but the old file could not be removed: {err}");
+    let (for_everyone, mut own): (Vec<_>, Vec<_>) = copied
+        .into_iter()
+        .partition(|(_, file)| os.removal_of(file) == Removal::NeedsAdmin);
+    // Returns whether the file is in use.
+    let mut remove = |family: &SystemFamily, file: &Path| {
+        match os.remove_system_font(file, &mut trash) {
+            Ok(()) => {
+                report.moved.insert(family.name.clone());
             }
-        } else {
-            "The copy in My Library could not be activated.".to_string()
-        };
-        report.kept.push((file_name(file), reason));
+            Err(OsError::InUse) => return true,
+            Err(err) => report.kept.push((file_name(file), not_removed(err))),
+        }
         false
     };
-    copied.retain(|(family, file)| remove(family, file));
+    let (mut done, total) = (0, own.len());
+    own.retain(|(family, file)| {
+        done += 1;
+        step(MoveStep::Removing, done, total);
+        remove(family, file)
+    });
     for duration in PAUSES_FOR_FILES_IN_USE {
-        if copied.is_empty() {
+        if own.is_empty() {
             break;
         }
+        step(MoveStep::WaitingForPrograms, 0, own.len());
         pause(duration);
-        copied.retain(|(family, file)| remove(family, file));
+        own.retain(|(family, file)| remove(family, file));
     }
-    for (family, file) in copied {
+    let mut left = own;
+    if !for_everyone.is_empty() {
+        step(MoveStep::WaitingForPermission, 0, for_everyone.len());
+        let files: Vec<PathBuf> = for_everyone
+            .iter()
+            .map(|(_, file)| file.to_path_buf())
+            .collect();
+        let result = os.remove_for_everyone(&files);
+        report.is_refused = matches!(result, Err(OsError::NotPermitted));
+        let problem = match result {
+            Err(err) if !report.is_refused => Some(not_removed(err)),
+            _ => None,
+        };
+        for (family, file) in for_everyone {
+            if !file.exists() {
+                report.moved.insert(family.name.clone());
+            } else if let Some(problem) = &problem {
+                report.kept.push((file_name(file), problem.clone()));
+            } else {
+                left.push((family, file));
+            }
+        }
+    }
+    for (family, file) in left {
         match report.in_use.last_mut() {
             Some(last) if last.slug == family.slug => last.files.push(file.to_path_buf()),
             _ => report.in_use.push(SystemFamily {

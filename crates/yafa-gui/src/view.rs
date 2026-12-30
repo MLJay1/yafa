@@ -439,13 +439,14 @@ fn view_library_issues(state: &AppState) -> Option<Element<'_, Message>> {
                 list.push(
                     row![
                         column![
-                        text(format!("{} in use by another program", plural(in_use, "old file")))
+                        text(format!("{} could not be removed", plural(in_use, "old file")))
                             .size(12)
                             .color(text_primary()),
                         text(format!(
                             "{fonts}: copied to My Library, but also still installed the old way. \
                              Close programs that show fonts, such as browsers or Office, then \
-                             try again."
+                             try again. For fonts of everyone on this computer, Windows also \
+                             asks for your permission."
                         ))
                         .size(12)
                         .color(text_muted()),
@@ -782,10 +783,19 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     .align_y(Alignment::Center);
 
     // Fixed single-line height + Wrapping::None guarantees zero layout shift between states.
+    let is_refreshing = state.is_syncing_catalog || state.is_refreshing();
     let refresh_label = if state.is_syncing_catalog {
         "Syncing…"
+    } else if is_refreshing {
+        "Checking…"
     } else {
         "Refresh"
+    };
+    let refresh_hint = if state.refreshes_catalog() {
+        "Load the newest online fonts and look for changes in your library and the system"
+    } else {
+        "Look for changes in your library and the system. In Browse Online, this also loads the \
+         newest online fonts."
     };
 
     let status_text = state.status_banner.as_deref().unwrap_or("Ready");
@@ -825,8 +835,7 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
     ]
     .spacing(shape().nav_gap);
 
-    let sidebar_col =
-        column![
+    let sidebar_col = column![
         navigation,
         space::vertical().height(14),
         // The bar gets its own space instead of covering the switches.
@@ -842,7 +851,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             with_tooltip(
                 button(
                     container(
-                        text("Import Fonts…").font(label_font(false))
+                        text("Import Fonts…")
+                            .font(label_font(false))
                             .size(12)
                             .color(text_primary())
                             .wrapping(Wrapping::None)
@@ -873,7 +883,8 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             with_tooltip(
                 button(
                     container(
-                        text("Settings").font(label_font(false))
+                        text("Settings")
+                            .font(label_font(false))
                             .size(12)
                             .color(text_primary())
                             .wrapping(Wrapping::None)
@@ -895,9 +906,10 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
             with_tooltip(
                 button(
                     container(
-                        text(refresh_label).font(label_font(false))
+                        text(refresh_label)
+                            .font(label_font(false))
                             .size(12)
-                            .color(if state.is_syncing_catalog {
+                            .color(if is_refreshing {
                                 accent()
                             } else {
                                 text_primary()
@@ -913,16 +925,16 @@ fn view_sidebar(state: &AppState) -> Element<'_, Message> {
                 .height(Length::Fixed(36.0))
                 .padding([0, 8])
                 .on_press(Message::RefreshCatalogPressed)
-                .style(ghost_btn_style(state.is_syncing_catalog)),
-                "Load the newest online fonts and look for changes in your library and the system",
+                .style(ghost_btn_style(is_refreshing)),
+                refresh_hint,
                 state.shortcut(ShortcutAction::RefreshCatalog),
                 Side::Right,
             ),
         ]
         .spacing(6),
     ]
-        .spacing(6)
-        .height(Length::Fill);
+    .spacing(6)
+    .height(Length::Fill);
 
     container(sidebar_col)
         .width(SIDEBAR_WIDTH)

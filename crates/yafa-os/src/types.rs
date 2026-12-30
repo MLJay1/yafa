@@ -96,6 +96,18 @@ impl SystemFontOrigin {
     }
 }
 
+/// What it takes to remove a system font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Removal {
+    /// It belongs to the system or to another font manager.
+    #[default]
+    Never,
+    /// It was installed for this user only.
+    Allowed,
+    /// It was installed for everyone on this computer.
+    NeedsAdmin,
+}
+
 /// Read-only font discovered from the host OS.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SystemFontEntry {
@@ -111,8 +123,7 @@ pub struct SystemFontEntry {
     pub weight: u16,
     pub style: FontStyle,
     pub origin: SystemFontOrigin,
-    /// See [`OsFontManager::can_remove_system_font`].
-    pub is_removable: bool,
+    pub removal: Removal,
     /// Ids of the writing systems it has letters for.
     pub scripts: BTreeSet<String>,
 }
@@ -145,10 +156,15 @@ pub trait OsFontManager: Send + Sync {
         scan_system_fonts(self, None)
     }
 
-    /// Whether a system font was installed for this user only. Everything else belongs to the
-    /// system or to other programs, and needs administrator rights.
-    fn can_remove_system_font(&self, _path: &Path) -> bool {
-        false
+    /// Changes whenever fonts were installed or removed without `yafa`. Has to be cheap, because
+    /// it is asked for all the time. `None` if that can't be told.
+    fn system_fonts_stamp(&self) -> Option<u64> {
+        None
+    }
+
+    /// What it takes to remove a font that [`Self::system_font_files`] has listed.
+    fn removal_of(&self, _path: &Path) -> Removal {
+        Removal::Never
     }
 
     /// Takes a system font away from all apps and hands its file to `trash`. If that fails, the
@@ -160,6 +176,15 @@ pub trait OsFontManager: Send + Sync {
         _trash: &mut dyn FnMut(&Path) -> Result<()>,
     ) -> Result<()> {
         Err(not_removable(path))
+    }
+
+    /// Removes fonts that were installed for everyone, see [`Removal::NeedsAdmin`]. The system
+    /// asks the user for permission, and this returns once all is done. What could not be
+    /// removed is still there afterwards, as it was before.
+    fn remove_for_everyone(&self, paths: &[PathBuf]) -> Result<()> {
+        paths
+            .first()
+            .map_or(Ok(()), |path| Err(not_removable(path)))
     }
 
     /// Notifies the OS font subsystem of changes (`WM_FONTCHANGE` on Windows, `fc-cache` on Linux).

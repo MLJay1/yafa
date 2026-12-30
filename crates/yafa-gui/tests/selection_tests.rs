@@ -15,7 +15,7 @@ use yafa_gui::{
     AppEffect, AppState, BatchAction, ConfirmAction, MenuEntry, Message, NavView, PendingCollision,
     ToastNotice, apply_message,
 };
-use yafa_os::{SystemFontEntry, SystemFontOrigin};
+use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind};
 
 fn local(slug: &str) -> FamilySummary {
@@ -603,7 +603,7 @@ fn the_menu_fits_the_font_it_is_about() {
     assert_eq!(right_click(&mut state, "a")[1], "Activate");
 
     // System fonts can be copied, unless they are in the library.
-    let entry = |name: &str| system_font(name, &format!("C:/Fonts/{name}.ttf"), false);
+    let entry = |name: &str| system_font(name, &format!("C:/Fonts/{name}.ttf"), Removal::Never);
     let fonts = vec![entry("A"), entry("Other")];
     apply_message(&mut state, Message::SystemFontsScanned(fonts));
     apply_message(&mut state, Message::SelectView(NavView::System));
@@ -624,7 +624,7 @@ fn the_menu_fits_the_font_it_is_about() {
     );
 }
 
-fn system_font(name: &str, path: &str, is_removable: bool) -> SystemFontEntry {
+fn system_font(name: &str, path: &str, removal: Removal) -> SystemFontEntry {
     SystemFontEntry {
         family_name: name.into(),
         subfamily_name: "Regular".into(),
@@ -638,20 +638,25 @@ fn system_font(name: &str, path: &str, is_removable: bool) -> SystemFontEntry {
         weight: 400,
         style: FontStyle::Normal,
         origin: SystemFontOrigin::UserInstalled,
-        is_removable,
+        removal,
         scripts: Default::default(),
     }
 }
 
 #[test]
-fn only_files_of_the_user_are_moved_to_the_library() {
+fn fonts_of_windows_are_not_moved_to_the_library() {
     let mut state = workspace();
     let fonts = vec![
-        system_font("Mine", "C:/Users/me/Mine.ttf", true),
-        system_font("Mine", "C:/Windows/Fonts/Mine.ttf", false),
-        system_font("Theirs", "C:/Windows/Fonts/Theirs.ttf", false),
+        system_font("Mine", "C:/Users/me/Mine.ttf", Removal::Allowed),
+        system_font("Mine", "C:/Windows/Fonts/Mine.ttf", Removal::Never),
+        system_font("Theirs", "C:/Windows/Fonts/Theirs.ttf", Removal::Never),
     ];
+    let known = fonts[2..].to_vec();
+    apply_message(&mut state, Message::SystemFontsScanned(known));
+    assert!(state.toast.is_none(), "the first list has no news");
     apply_message(&mut state, Message::SystemFontsScanned(fonts));
+    let toast = state.toast.clone().unwrap();
+    assert_eq!(toast.movable, [("mine".to_string(), "Mine".to_string())]);
     apply_message(&mut state, Message::SelectView(NavView::System));
     assert!(!right_click(&mut state, "theirs").contains(&"Move to My Library…".to_string()));
     apply_message(&mut state, Message::SelectAllCards);

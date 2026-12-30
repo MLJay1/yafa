@@ -972,6 +972,8 @@ pub struct ToastNotice {
     pub is_warning: bool,
     /// The step that the button in it takes back.
     pub undo: Option<u64>,
+    /// Slugs and names of new system fonts that the button in it moves to the library.
+    pub movable: Vec<(String, String)>,
 }
 
 impl ToastNotice {
@@ -981,6 +983,7 @@ impl ToastNotice {
             message: message.into(),
             is_warning: false,
             undo: None,
+            movable: Vec::new(),
         }
     }
 
@@ -990,6 +993,7 @@ impl ToastNotice {
             message: message.into(),
             is_warning: true,
             undo: None,
+            movable: Vec::new(),
         }
     }
 

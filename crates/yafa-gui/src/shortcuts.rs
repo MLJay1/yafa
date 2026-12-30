@@ -100,7 +100,7 @@ impl ShortcutAction {
             Self::ToggleCanvasTheme => "Light or dark previews",
             Self::OpenCompare => "Open or close Compare",
             Self::ImportFonts => "Import fonts",
-            Self::RefreshCatalog => "Refresh all font lists",
+            Self::RefreshCatalog => "Look for new and changed fonts",
             Self::OpenSettings => "Open or close Settings",
             Self::ShowShortcuts => "Show this overview of shortcuts",
             Self::Undo => "Undo the last change",

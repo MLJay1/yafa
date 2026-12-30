@@ -7,11 +7,11 @@ use std::process::Command;
 use directories::BaseDirs;
 
 use crate::error::{OsError, Result};
-use crate::font_files::{files_in, is_font_file, list_managed};
+use crate::font_files::{files_in, is_font_file, list_managed, stamp_of_folders};
 use crate::sync::remove_dir_if_empty;
 use crate::types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, SystemFontOrigin, not_removable,
+    OsFontManager, Removal, SystemFontOrigin, not_removable,
 };
 
 /// Linux font activation manager using symlinks under `~/.local/share/fonts/yafa/`
@@ -145,20 +145,38 @@ impl OsFontManager for LinuxFontManager {
             .collect())
     }
 
+    /// A font that comes or goes changes the time of its folder.
+    fn system_fonts_stamp(&self) -> Option<u64> {
+        let base = BaseDirs::new()?;
+        let folders = [
+            Some(PathBuf::from("/usr/share/fonts")),
+            Some(PathBuf::from("/usr/local/share/fonts")),
+            Some(base.home_dir().join(".fonts")),
+            self.yafa_fonts_dir.parent().map(Path::to_path_buf),
+        ];
+        let folders = folders.into_iter().flatten();
+        Some(stamp_of_folders(folders, &self.yafa_fonts_dir))
+    }
+
     /// Fonts in the folders of the user. A linked folder, such as one managed by Nix, only looks
     /// as if it was there.
-    fn can_remove_system_font(&self, path: &Path) -> bool {
+    fn removal_of(&self, path: &Path) -> Removal {
         let Some(folder) = path.parent().and_then(|dir| dir.canonicalize().ok()) else {
-            return false;
+            return Removal::Never;
         };
         let data_fonts = self.yafa_fonts_dir.parent().map(Path::to_path_buf);
         let home_fonts = BaseDirs::new().map(|base| base.home_dir().join(".fonts"));
-        !path.starts_with(&self.yafa_fonts_dir)
+        let is_of_user = !path.starts_with(&self.yafa_fonts_dir)
             && [data_fonts, home_fonts]
                 .into_iter()
                 .flatten()
                 .filter_map(|dir| dir.canonicalize().ok())
-                .any(|dir| folder.starts_with(dir))
+                .any(|dir| folder.starts_with(dir));
+        if is_of_user {
+            Removal::Allowed
+        } else {
+            Removal::Never
+        }
     }
 
     /// Being in the folder is all it takes to be available.
@@ -167,7 +185,7 @@ impl OsFontManager for LinuxFontManager {
         path: &Path,
         trash: &mut dyn FnMut(&Path) -> Result<()>,
     ) -> Result<()> {
-        if !self.can_remove_system_font(path) {
+        if self.removal_of(path) != Removal::Allowed {
             return Err(not_removable(path));
         }
         trash(path)

@@ -18,6 +18,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Called during a download with the bytes received so far and, if known, the total size.
 pub type ByteProgress<'a> = dyn Fn(u64, Option<u64>) + Send + Sync + 'a;
 
+/// How Yafa introduces itself to servers.
+const PROGRAM: &str = concat!("yafa/", env!("CARGO_PKG_VERSION"));
+
 /// Largest response kept in memory (catalogs and previews).
 const MAX_BODY_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -198,7 +201,7 @@ fn header(resp: &reqwest::Response, name: HeaderName) -> Option<String> {
 impl HttpClient for ReqwestHttpClient {
     fn file_info<'a>(&'a self, url: &'a str) -> BoxFuture<'a, Result<FileInfo>> {
         Box::pin(async move {
-            let request = self.client.head(url).header(USER_AGENT, "yafa/0.1");
+            let request = self.client.head(url).header(USER_AGENT, PROGRAM);
             let resp = request.send().await.map_err(|e| request_error(url, &e))?;
             require_ok_status(resp.status().as_u16(), url)?;
             Ok(FileInfo {
@@ -217,7 +220,7 @@ impl HttpClient for ReqwestHttpClient {
         headers: &'a HttpRequestHeaders,
     ) -> BoxFuture<'a, Result<HttpResponse>> {
         Box::pin(async move {
-            let mut req = self.client.get(url).header(USER_AGENT, "yafa/0.1");
+            let mut req = self.client.get(url).header(USER_AGENT, PROGRAM);
             if let Some(etag) = &headers.if_none_match {
                 req = req.header(IF_NONE_MATCH, etag);
             }
@@ -255,7 +258,7 @@ impl HttpClient for ReqwestHttpClient {
             let mut resp = self
                 .client
                 .get(url)
-                .header(USER_AGENT, "yafa/0.1")
+                .header(USER_AGENT, PROGRAM)
                 .send()
                 .await
                 .map_err(|e| request_error(url, &e))?;

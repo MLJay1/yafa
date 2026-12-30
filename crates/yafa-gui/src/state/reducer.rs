@@ -507,6 +507,7 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             state.activation_problem = problem;
         }
         Message::SyncFailed(err) => {
+            state.is_checking_library = false;
             state.notify(ToastNotice::warning(err));
         }
         Message::CatalogLoaded(result) => state.catalog_loaded(result, &mut effects),
@@ -519,13 +520,17 @@ fn reduce(state: &mut AppState, message: Message) -> Vec<AppEffect> {
             }
         }
         // What is known from before is still the best there is.
-        Message::SystemFontsScanFailed => state.system_fonts_status = LoadStatus::Done,
-        Message::SystemFontsScanned(fonts) => {
+        Message::SystemFontsScanFailed => {
             state.system_fonts_status = LoadStatus::Done;
-            state.system_fonts = fonts;
-            state.system_counts = state.count_system_families();
-            state.rebuild_filtered_cards();
-            effects.extend(state.schedule_visible_renders());
+            state.is_checking_system = false;
+            state.finish_refresh();
+        }
+        Message::SystemFontsScanned(fonts) => state.system_fonts_scanned(fonts, &mut effects),
+        Message::SystemFontsChanged => effects.push(AppEffect::ScanSystemFonts),
+        Message::MoveFoundFonts => {
+            if let Some(toast) = state.toast.take() {
+                state.ask_to_move(toast.movable, 0);
+            }
         }
         Message::LibraryIndexRead(snapshot) => {
             // Nothing can be saved before the library has been checked as well.

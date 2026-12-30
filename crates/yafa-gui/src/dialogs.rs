@@ -47,6 +47,12 @@ pub fn view_toast(state: &AppState) -> Option<Element<'_, Message>> {
             Side::Below,
         ));
     }
+    if !toast.movable.is_empty() {
+        content = content.push(tip(
+            small_btn("Move to My Library…", Message::MoveFoundFonts, true),
+            "Let Yafa take care of them. Other apps keep them.",
+        ));
+    }
     content = content.push(small_btn("Dismiss", Message::DismissToast, false));
 
     Some(opaque(
@@ -497,11 +503,29 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
             "Deactivate",
             hairline_hover(),
         ),
-        ConfirmAction::MoveToLibrary { staying, .. } => {
+        ConfirmAction::MoveToLibrary {
+            fonts,
+            for_everyone,
+            staying,
+        } => {
             let mut detail = "Yafa copies the files into your library and activates them, so \
                               your other apps keep these fonts. The old files then go to the \
                               Recycle Bin."
                 .to_string();
+            if *for_everyone > 0 {
+                let which = match (fonts.len(), *for_everyone) {
+                    (1, _) => "it is".to_string(),
+                    (all, count) if all == count => "they are".to_string(),
+                    (_, 1) => "one of them is".to_string(),
+                    (_, count) => format!("{count} of them are"),
+                };
+                detail.push_str(&format!(
+                    "\n\nWindows will ask for your permission, because {which} installed for \
+                     everyone on this computer. Other people who use it lose what you move. \
+                     Programs that bring their own fonts, such as LibreOffice, may install them \
+                     again with an update."
+                ));
+            }
             if *staying > 0 {
                 let others = plural(*staying, "other selected font");
                 let (verb, them) = if *staying == 1 {
@@ -510,8 +534,8 @@ pub fn view_confirm_modal(action: &ConfirmAction) -> Element<'_, Message> {
                     ("stay", "them")
                 };
                 detail.push_str(&format!(
-                    "\n\n{others} {verb} as before, because Windows or another program \
-                     installed {them} for everyone on this computer."
+                    "\n\n{others} {verb} as before, because the system or another \
+                     program needs {them} there."
                 ));
             }
             (

@@ -64,6 +64,7 @@ pub const MAX_COMPARE_FONTS: usize = 3;
 /// Shown until the library has been read.
 const SWITCHING_LIBRARY: &str = "Switching library folder…";
 const CHECKING_LIBRARY: &str = "Checking your library…";
+const REFRESHING: &str = "Checking your library and system fonts…";
 
 pub(crate) const SIDEBAR_WIDTH: f32 = 232.0;
 /// Beside font cards that don't reach to the edges, in line with what is above them.
@@ -229,6 +230,9 @@ pub struct AppState {
     pub catalog_status: LoadStatus,
     pub system_fonts_status: LoadStatus,
     pub is_syncing_catalog: bool,
+    /// The user has asked to look for changes in the library, and in the system.
+    pub(crate) is_checking_library: bool,
+    pub(crate) is_checking_system: bool,
     pub provider_failures: Vec<ProviderFailure>,
     pub local_families: Vec<FamilySummary>,
     pub local_preview_files: HashMap<String, PathBuf>,
@@ -352,6 +356,8 @@ impl AppState {
             catalog_status: LoadStatus::NotStarted,
             system_fonts_status: LoadStatus::NotStarted,
             is_syncing_catalog: false,
+            is_checking_library: false,
+            is_checking_system: false,
             provider_failures: Vec::new(),
             local_families: Vec::new(),
             local_preview_files: HashMap::new(),

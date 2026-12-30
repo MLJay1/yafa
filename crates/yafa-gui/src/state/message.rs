@@ -183,6 +183,10 @@ pub enum Message {
         slugs: Vec<String>,
         result: Result<(MoveReport, Box<LibrarySnapshot>), String>,
     },
+    /// Fonts were installed or removed by someone else.
+    SystemFontsChanged,
+    /// The button in the toast about new system fonts.
+    MoveFoundFonts,
     /// All files dropped together have arrived.
     ImportDropped,
     LibraryFilesChanged,
@@ -473,6 +477,7 @@ impl Message {
                 | Self::ResetAllShortcuts
                 | Self::ForgetMissingFonts
                 | Self::RetryMove
+                | Self::MoveFoundFonts
                 | Self::AcceptConfirm
                 | Self::FileDropped(_)
                 | Self::ImportFilesPressed

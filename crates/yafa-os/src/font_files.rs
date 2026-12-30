@@ -26,6 +26,28 @@ pub(crate) fn files_in(dir: &Path, max_depth: usize) -> impl Iterator<Item = Pat
         .map(walkdir::DirEntry::into_path)
 }
 
+/// A number for the times of all folders in `roots`, without what is in `excluded`.
+#[cfg(any(not(target_os = "windows"), test))]
+pub(crate) fn stamp_of_folders(roots: impl IntoIterator<Item = PathBuf>, excluded: &Path) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut stamp = DefaultHasher::new();
+    for root in roots {
+        let folders = WalkDir::new(root)
+            .follow_links(true)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|entry| entry.file_type().is_dir() && entry.path() != excluded);
+        for folder in folders.flatten() {
+            folder.path().hash(&mut stamp);
+            // Windows updates the time in the list of its parent folder late.
+            let time = fs::metadata(folder.path()).and_then(|meta| meta.modified());
+            time.ok().hash(&mut stamp);
+        }
+    }
+    stamp.finish()
+}
+
 /// The entries of yafa's own folder for active fonts, which has a folder for each family.
 /// Links count even if the file they lead to is gone.
 pub(crate) fn list_managed(
@@ -65,7 +87,27 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{files_in, is_font_file, list_managed};
+    use super::{files_in, is_font_file, list_managed, stamp_of_folders};
+
+    #[test]
+    fn fonts_that_come_and_go_change_the_stamp() {
+        let dir = TempDir::new().unwrap();
+        let yafa = dir.path().join("yafa");
+        fs::create_dir_all(dir.path().join("a/b")).unwrap();
+        fs::create_dir_all(&yafa).unwrap();
+        let stamp = || stamp_of_folders([dir.path().to_path_buf()], &yafa);
+        let before = stamp();
+        // Some file systems count time in coarse steps.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(yafa.join("Own.ttf"), "").unwrap();
+        assert_eq!(stamp(), before);
+        fs::write(dir.path().join("a/b/New.ttf"), "").unwrap();
+        let with_font = stamp();
+        assert_ne!(with_font, before);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::remove_file(dir.path().join("a/b/New.ttf")).unwrap();
+        assert_ne!(stamp(), with_font);
+    }
 
     #[test]
     fn lists_the_files_of_each_family() {

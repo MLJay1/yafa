@@ -38,7 +38,7 @@ use yafa_gui::{
     Picture, PreviewFont, ProviderFailure, Rebuild, RenderedText, SettingsPage, SortOrder,
     SpecimenBitmap, SystemFamily, ToastNotice, apply_message,
 };
-use yafa_os::{SystemFontEntry, SystemFontOrigin};
+use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_render::{FontRenderer, RenderRequest, RenderedSpecimen};
 use yafa_sources::{
     CacheStats, CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily,
@@ -708,7 +708,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
-            is_removable: true,
+            removal: Removal::Allowed,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -724,7 +724,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
-            is_removable: true,
+            removal: Removal::NeedsAdmin,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -740,7 +740,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
-            is_removable: true,
+            removal: Removal::Allowed,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -756,7 +756,7 @@ fn build_demo_state() -> AppState {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
-            is_removable: false,
+            removal: Removal::Never,
             scripts: Default::default(),
         },
     ];
@@ -2249,6 +2249,11 @@ async fn snapshots_of_the_context_menu() {
     ))));
     lab.capture("152_move_to_library_confirm.png");
     lab.send(Message::CancelConfirm);
+    let fonts = build_demo_state().system_fonts;
+    lab.send(Message::SystemFontsScanned(fonts[3..].to_vec()));
+    lab.send(Message::SystemFontsScanned(fonts));
+    lab.capture("153_new_system_fonts.png");
+    lab.send(Message::DismissToast);
 
     // More collections than fit.
     let mut state = build_state_with_collections();

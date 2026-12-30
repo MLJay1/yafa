@@ -14,6 +14,8 @@ mod win_path;
 pub mod window;
 
 #[cfg(target_os = "windows")]
+mod admin;
+#[cfg(target_os = "windows")]
 mod registry;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -30,10 +32,12 @@ pub use system_fonts::scan_system_fonts;
 pub use trash::move_to_trash;
 pub use types::{
     ActivationFailure, ActivationReport, ActivationTarget, DeactivationReport, ManagedActiveFont,
-    OsFontManager, SyncReport, SystemFontEntry, SystemFontOrigin,
+    OsFontManager, Removal, SyncReport, SystemFontEntry, SystemFontOrigin,
 };
 pub use window::{is_on_a_screen, set_cloaked, set_taskbar_icon};
 
+#[cfg(target_os = "windows")]
+pub use admin::run_admin_task;
 #[cfg(target_os = "windows")]
 pub use windows::{
     DEFAULT_FONTS_REG_SUBKEY, WindowsFontManager as PlatformFontManager, WindowsFontManager,
@@ -42,3 +46,9 @@ pub use windows::{
 
 #[cfg(target_os = "linux")]
 pub use linux::{LinuxFontManager as PlatformFontManager, LinuxFontManager};
+
+/// Yafa never needs administrator rights here.
+#[cfg(not(target_os = "windows"))]
+pub fn run_admin_task() -> Option<i32> {
+    None
+}

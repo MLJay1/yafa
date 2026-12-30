@@ -11,7 +11,7 @@ use yafa_gui::{
     ProviderFailure, SamplePreset, Screen, SettingsPage, SortOrder, SpecimenBitmap, SyncScope,
     SystemOriginFilter, apply_message,
 };
-use yafa_os::{SystemFontEntry, SystemFontOrigin};
+use yafa_os::{Removal, SystemFontEntry, SystemFontOrigin};
 use yafa_sources::{
     CatalogStyle, DownloadProgress, FontSourceOffer, LocalStatus, MergedCatalogFamily, ProviderKind,
 };
@@ -720,7 +720,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
-            is_removable: false,
+            removal: Removal::Never,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -736,7 +736,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 700,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::OsBundled,
-            is_removable: false,
+            removal: Removal::Never,
             scripts: Default::default(),
         },
         SystemFontEntry {
@@ -752,7 +752,7 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
             weight: 400,
             style: FontStyle::Normal,
             origin: SystemFontOrigin::UserInstalled,
-            is_removable: false,
+            removal: Removal::Never,
             scripts: Default::default(),
         },
     ];
@@ -835,11 +835,15 @@ fn system_fonts_origin_filter_and_cross_source_favorites_and_collections() {
     apply_message(&mut state, Message::SetSortOrder(SortOrder::Alphabetical));
     assert_eq!(state.sort_order, SortOrder::ReverseAlphabetical);
 
-    // Refresh reloads both local library/system fonts and online catalogs.
-    let refresh_eff = apply_message(&mut state, Message::RefreshCatalogPressed);
-    assert!(refresh_eff.contains(&AppEffect::ReloadLibrary));
-    assert!(refresh_eff.contains(&AppEffect::ScanSystemFonts));
-    assert!(refresh_eff.contains(&AppEffect::SyncCatalog(SyncScope::All)));
+    // Refresh only asks the online sources where their fonts are shown.
+    let local = [AppEffect::ReloadLibrary, AppEffect::ScanSystemFonts];
+    let mut library = state.clone();
+    apply_message(&mut library, Message::SelectView(NavView::MyLibrary));
+    let effects = apply_message(&mut library, Message::RefreshCatalogPressed);
+    assert_eq!(effects, local);
+    let effects = apply_message(&mut state, Message::RefreshCatalogPressed);
+    assert_eq!(effects[..2], local);
+    assert_eq!(effects[2..], [AppEffect::SyncCatalog(SyncScope::All)]);
 }
 
 fn browse_online() -> AppState {
@@ -1694,7 +1698,7 @@ fn a_system_font_is_copied_once_with_all_its_files() {
         weight: 400,
         style: FontStyle::Normal,
         origin: SystemFontOrigin::UserInstalled,
-        is_removable: false,
+        removal: Removal::Never,
         scripts: Default::default(),
     };
     let fonts = vec![
