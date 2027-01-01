@@ -1,6 +1,11 @@
 /target
 /dist
+
+# Local only: plan, notes
+*.local.md
 /.local
+
+# Leftovers of tools and systems
 **/*.rs.bk
 .DS_Store
 Thumbs.db
